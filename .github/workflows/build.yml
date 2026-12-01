@@ -464,7 +464,7 @@ jobs:
       # The latest published DMG is the compatibility baseline. Compare actual
       # Mach-O deployment targets and enabled Cargo bins; mount read-only.
       - name: Verify macOS DMG payload and minimum system version
-        if: matrix.target == 'macos'
+        if: matrix.target == 'macos' && github.repository == 'axpdev-lab/aeroftp'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -473,8 +473,8 @@ jobs:
           set -euo pipefail
           baseline_dir="${RUNNER_TEMP}/aeroftp-dmg-baseline"
           mkdir -p "$baseline_dir"
-          baseline_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
-          if [[ -z "$baseline_tag" ]]; then
+          baseline_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)
+          if [[ -z "$baseline_tag" || "$baseline_tag" == "null" ]]; then
             echo "No published release yet in $GITHUB_REPOSITORY; skipping baseline DMG comparison."
             exit 0
           fi
