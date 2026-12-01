@@ -194,10 +194,10 @@ jobs:
           # macOS 15 packages both architectures successfully. Pin the image
           # for reproducibility before macos-14 brownouts. Intel still uses a
           # real target triple so the bundle contains every Cargo binary.
-          - platform: macos-15
+          - platform: macos-26
             target: macos
             arch: aarch64
-          - platform: macos-15
+          - platform: macos-26
             target: macos
             arch: x64
 
