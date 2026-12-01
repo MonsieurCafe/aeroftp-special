@@ -1,0 +1,80 @@
+name: Publish Release From Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow run ID containing the built artifacts"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (e.g. v4.2.8-special.1)"
+        required: true
+        default: v4.2.8-special.1
+        type: string
+      title:
+        description: "Release title"
+        required: true
+        default: "AeroFTP Special v4.2.8"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download platform artifacts from build run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloaded release-files
+          for prefix in aeroftp-windows aeroftp-macos-aarch64 aeroftp-macos-x64 aeroftp-linux; do
+            echo "Downloading ${prefix}-* from run ${RUN_ID}..."
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern "${prefix}-*" --dir downloaded || echo "Notice: no artifact matched ${prefix}-*"
+          done
+          find downloaded -type f \( -name '*.zip' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp -v {} release-files/ \;
+          ls -lh release-files/
+          if [ -z "$(ls -A release-files)" ]; then
+            echo "::error::No release files found in run ${RUN_ID}"
+            exit 1
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          NOTES=$(cat <<EOF
+          Binaires compilés depuis le run Actions #${RUN_ID} (Windows, macOS & Linux).
+
+          ### Nouveautés de ce fork
+          - Détection automatique des URLs FTP / FTPS / FTPES / SFTP / SCP dans le champ Serveur (hôte, port, login, mot de passe, protocole et fragments \`#port:tcp#port:udp\`)
+          - Connexion FTP normale sans chiffrement par défaut
+          - Support du **Port Knocking** (TCP / UDP) pour FTP, FTPS, SFTP et SCP
+          - 5 icônes **Kocka** (Bleu, Magenta, Orange, Rouge, Vert) intégrées par défaut
+
+          ### Téléchargements
+          - **Windows** : ZIP portable (\`AeroFTP-*-portable-windows-x64.zip\`), installateur \`.exe\` ou \`.msi\`
+          - **macOS** : \`.dmg\` Apple Silicon (\`aarch64\`) ou Intel (\`x64\`) — *au premier lancement si Gatekeeper bloque : \`xattr -rd com.apple.quarantine /Applications/AeroFTP.app\`*
+          - **Linux** : \`.deb\`, \`.rpm\` ou \`.AppImage\`
+          EOF
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            gh release upload "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "Creating new release $TAG..."
+            gh release create "$TAG" release-files/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target main \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
