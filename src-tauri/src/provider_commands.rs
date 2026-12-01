@@ -1904,6 +1904,13 @@ pub struct ProviderConnectionParams {
     /// (absent or false: the control connection's peer, #1506 Requested 188).
     #[serde(default)]
     pub trust_pasv_address: Option<bool>,
+    /// FTP/FTPS/SFTP: optional port knocking before dialing the server.
+    #[serde(default)]
+    pub port_knocking_enabled: Option<bool>,
+    #[serde(default)]
+    pub port_knocking_sequence: Option<String>,
+    #[serde(default)]
+    pub port_knocking_protocol: Option<String>,
     /// Swift only. Accept a catalog-issued cleartext object-store endpoint after
     /// an HTTPS Keystone session. Absent or false means the downgrade guard is
     /// armed, which is the default for every profile that does not ask for it.
@@ -2278,6 +2285,28 @@ impl ProviderConnectionParams {
             }
             if self.trust_pasv_address == Some(true) {
                 extra.insert("trust_pasv_address".to_string(), "true".to_string());
+            }
+        }
+
+        // Port knocking for FTP, FTPS, SFTP, and SCP
+        if matches!(
+            provider_type,
+            ProviderType::Ftp | ProviderType::Ftps | ProviderType::Sftp | ProviderType::Scp
+        ) && self.port_knocking_enabled == Some(true)
+        {
+            extra.insert("port_knocking_enabled".to_string(), "true".to_string());
+            if let Some(ref seq) = self.port_knocking_sequence {
+                if !seq.trim().is_empty() {
+                    extra.insert("port_knocking_sequence".to_string(), seq.trim().to_string());
+                }
+            }
+            if let Some(ref proto) = self.port_knocking_protocol {
+                if !proto.trim().is_empty() {
+                    extra.insert(
+                        "port_knocking_protocol".to_string(),
+                        proto.trim().to_string(),
+                    );
+                }
             }
         }
 
@@ -20298,6 +20327,9 @@ mod tests {
             tls_mode: None,
             verify_cert: None,
             trust_pasv_address: None,
+            port_knocking_enabled: None,
+            port_knocking_sequence: None,
+            port_knocking_protocol: None,
             allow_cleartext_storage: None,
             allow_cleartext_endpoint: None,
             two_factor_code: None,

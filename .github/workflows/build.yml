@@ -473,7 +473,11 @@ jobs:
           set -euo pipefail
           baseline_dir="${RUNNER_TEMP}/aeroftp-dmg-baseline"
           mkdir -p "$baseline_dir"
-          baseline_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          baseline_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [[ -z "$baseline_tag" ]]; then
+            echo "No published release yet in $GITHUB_REPOSITORY; skipping baseline DMG comparison."
+            exit 0
+          fi
           echo "Comparing against latest published release: $baseline_tag"
           gh release download "$baseline_tag" --repo "$GITHUB_REPOSITORY" \
             --pattern "*_${PACKAGE_ARCH}.dmg" --dir "$baseline_dir"
@@ -644,7 +648,7 @@ jobs:
           # the delta-update file, and makes appimagetool generate the .zsync
           # file. The zsync glob matches the productName_version_amd64 file
           # name Tauri produces.
-          UPDATE_INFO="gh-releases-zsync|axpdev-lab|aeroftp|latest|AeroFTP_*_amd64.AppImage.zsync"
+          UPDATE_INFO="gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|AeroFTP_*_amd64.AppImage.zsync"
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run \
             --runtime-file runtime-x86_64 \
             -u "$UPDATE_INFO" \
@@ -845,7 +849,7 @@ jobs:
             # Sigstore and published among the release assets.
             src-tauri/target/release/bundle/appimage/*.AppImage.zsync
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 14
 
       - name: Upload Windows installers
         if: matrix.target == 'windows'
@@ -857,7 +861,7 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/AeroFTP-*-portable-*.zip
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 14
 
       - name: Upload macOS installers
         if: matrix.target == 'macos'
@@ -866,7 +870,7 @@ jobs:
           name: aeroftp-macos-${{ matrix.arch }}-${{ github.sha }}
           path: src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 14
 
   # Tag publication is a separate job so a v* tag cannot sign/upload while
   # linux-validate is still red. Packaging stays parallel with validation.
@@ -1340,7 +1344,7 @@ jobs:
     # like a token or identifier problem and is neither. The implicit success()
     # on `needs` is what makes this enough.
     needs: [linux-validate, build-and-release, publish-github-release]
-    if: ${{ startsWith(github.ref, 'refs/tags/') && needs.linux-validate.result == 'success' }}
+    if: ${{ github.repository == 'axpdev-lab/aeroftp' && startsWith(github.ref, 'refs/tags/') && needs.linux-validate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Publish to WinGet
@@ -1375,7 +1379,7 @@ jobs:
     # public state. continue-on-error keeps a FlatPark outage from marking the
     # release run red; the daily poll still picks the release up.
     needs: [linux-validate, build-and-release, publish-github-release]
-    if: ${{ startsWith(github.ref, 'refs/tags/') && needs.linux-validate.result == 'success' }}
+    if: ${{ github.repository == 'axpdev-lab/aeroftp' && startsWith(github.ref, 'refs/tags/') && needs.linux-validate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: {}
     continue-on-error: true

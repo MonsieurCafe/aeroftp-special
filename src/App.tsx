@@ -8236,6 +8236,9 @@ const App: React.FC = () => {
       verify_cert: loadedCertificateCheck(effectiveParams.options),
       base_path: webdavConnectBasePath(protocol, effectiveParams.options),
       trust_pasv_address: loadedOptionOn(effectiveParams.options, 'trustPasvAddress'),
+      port_knocking_enabled: effectiveParams.options?.portKnockingEnabled === true,
+      port_knocking_sequence: effectiveParams.options?.portKnockingSequence || null,
+      port_knocking_protocol: effectiveParams.options?.portKnockingProtocol || 'tcp',
       allow_cleartext_endpoint: loadedOptionOn(effectiveParams.options, 'allowCleartextEndpoint'),
       allow_cleartext_storage: loadedOptionOn(effectiveParams.options, 'allowCleartextStorage'),
       two_factor_code: effectiveParams.options?.two_factor_code || null,
@@ -8526,9 +8529,20 @@ const App: React.FC = () => {
     humanLog.logRaw('activity.listing_complete', 'INFO', { path, count: String(count) }, 'success'));
 
   // SEC-P1-06: TOFU host key check: returns true if key is accepted or already known
-  const checkSftpHostKey = async (host: string, port: number, connectScope?: ConnectScope): Promise<boolean> => {
+  const checkSftpHostKey = async (
+    host: string,
+    port: number,
+    connectScope?: ConnectScope,
+    options?: ConnectionParams['options'],
+  ): Promise<boolean> => {
     try {
-      const info = await invoke<HostKeyInfo>('sftp_check_host_key', { host, port });
+      const info = await invoke<HostKeyInfo>('sftp_check_host_key', {
+        host,
+        port,
+        portKnockingEnabled: options?.portKnockingEnabled === true,
+        portKnockingSequence: options?.portKnockingSequence || null,
+        portKnockingProtocol: options?.portKnockingProtocol || 'tcp',
+      });
       if (info.status === 'known') return true;
       if (info.status === 'error') {
         notify.error('Host key error', `Could not verify host key for ${host}:${port}`);
@@ -9208,7 +9222,7 @@ const App: React.FC = () => {
         // it as it was.
         if (isSshProtocol(protocol)) {
           const target = normalizeProviderConnectionParams(effectiveParams);
-          const accepted = await checkSftpHostKey(target.server, target.port || 22);
+          const accepted = await checkSftpHostKey(target.server, target.port || 22, undefined, target.options);
           if (!accepted) { setLoading(false); return; }
           // A newer connect began while the prompt was open: it owns the
           // workspace, so this one ends here, leaving its connection alone.
@@ -9437,6 +9451,9 @@ const App: React.FC = () => {
         ...(effectiveParams as unknown as Record<string, unknown>),
         // #1506 Requested 188: the PASV address opt-in rides with the legacy command.
         trustPasvAddress: loadedOptionOn(effectiveParams.options, 'trustPasvAddress'),
+        portKnockingEnabled: effectiveParams.options?.portKnockingEnabled === true,
+        portKnockingSequence: effectiveParams.options?.portKnockingSequence || null,
+        portKnockingProtocol: effectiveParams.options?.portKnockingProtocol || 'tcp',
       }, undefined, ftpReceipt));
       const ftpReplacedAt = ftpReceipt.mark!;
       if (ftpConnLogId) humanLog.updateEntry(ftpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: ftpIp || effectiveParams.server, port: String(effectiveParams.port || 21) }) });
@@ -9720,7 +9737,7 @@ const App: React.FC = () => {
     // left the target tab showing over the previous tab's live connection.
     if (isSshProtocol(targetSession.connectionParams?.protocol)) {
       const target = normalizeProviderConnectionParams(targetSession.connectionParams);
-      const accepted = await connectScope.step(() => checkSftpHostKey(target.server, target.port || 22, connectScope));
+      const accepted = await connectScope.step(() => checkSftpHostKey(target.server, target.port || 22, connectScope, target.options));
       if (!accepted) { if (fromParked) leaveNothingActive(); return false; }
     }
 
@@ -10020,6 +10037,9 @@ const App: React.FC = () => {
         await connectScope.step(() => runConnect('connect_ftp', {
           ...(targetSession.connectionParams as unknown as Record<string, unknown>),
           trustPasvAddress: loadedOptionOn(targetSession.connectionParams.options, 'trustPasvAddress'),
+          portKnockingEnabled: targetSession.connectionParams.options?.portKnockingEnabled === true,
+          portKnockingSequence: targetSession.connectionParams.options?.portKnockingSequence || null,
+          portKnockingProtocol: targetSession.connectionParams.options?.portKnockingProtocol || 'tcp',
         }, connectScope, switchReceipt));
         switchReplacedAt = switchReceipt.mark!.replacements;
 
@@ -10589,6 +10609,9 @@ const App: React.FC = () => {
             verify_cert: loadedCertificateCheck(cloudServer.options),
             base_path: webdavConnectBasePath(protocol, cloudServer.options),
             trust_pasv_address: loadedOptionOn(cloudServer.options, 'trustPasvAddress'),
+            port_knocking_enabled: cloudServer.options?.portKnockingEnabled === true,
+            port_knocking_sequence: cloudServer.options?.portKnockingSequence || null,
+            port_knocking_protocol: cloudServer.options?.portKnockingProtocol || 'tcp',
             allow_cleartext_endpoint: loadedOptionOn(cloudServer.options, 'allowCleartextEndpoint'),
             allow_cleartext_storage: loadedOptionOn(cloudServer.options, 'allowCleartextStorage'),
             two_factor_code: cloudServer.options?.two_factor_code || null,
@@ -10600,7 +10623,9 @@ const App: React.FC = () => {
           // A rejected key ends the connect as a cancel: no failure toast, and
           // the callers restore the previous session or reopen the cloud panel.
           if (isSshProtocol(protocol)) {
-            const accepted = await checkSftpHostKey(providerParams.server, providerParams.port);
+            const accepted = await (cloudServer.options?.portKnockingEnabled
+              ? checkSftpHostKey(providerParams.server, providerParams.port, undefined, cloudServer.options)
+              : checkSftpHostKey(providerParams.server, providerParams.port));
             if (!accepted) throw new Error(CONNECT_CANCELLED_MARKER);
             if (!ownsPhase()) throw new Error(AEROCLOUD_OPEN_SUPERSEDED);
           }
@@ -10620,6 +10645,10 @@ const App: React.FC = () => {
             username: cloudServer.username || '',
             password: cloudPassword,
             protocol,
+            trustPasvAddress: loadedOptionOn(cloudServer.options, 'trustPasvAddress'),
+            portKnockingEnabled: cloudServer.options?.portKnockingEnabled === true,
+            portKnockingSequence: cloudServer.options?.portKnockingSequence || null,
+            portKnockingProtocol: cloudServer.options?.portKnockingProtocol || 'tcp',
           };
           await endCurrentConnection();
           if (!ownsPhase()) throw new Error(AEROCLOUD_OPEN_SUPERSEDED);
@@ -21804,7 +21833,7 @@ const App: React.FC = () => {
                     // known_hosts), asked before the current connection
                     // ends, so a refused key leaves it as it was.
                     if (isSshProtocol(normalizedParams.protocol)) {
-                      const accepted = await connectScope.step(() => checkSftpHostKey(normalizedParams.server, normalizedParams.port || 22, connectScope));
+                      const accepted = await connectScope.step(() => checkSftpHostKey(normalizedParams.server, normalizedParams.port || 22, connectScope, normalizedParams.options));
                       if (!accepted) return 'pending_human' as const;
                       // A newer connect began while the prompt was open: it
                       // owns the workspace, so this one ends here.
@@ -21999,7 +22028,13 @@ const App: React.FC = () => {
                   const savedFtpProto = params.protocol || 'ftp';
                   const { resolvedIp: savedFtpIp, connectingLogId: savedFtpConnLogId } = await connectScope.step(() => logConnectionSteps(params.server, params.port || 21, savedFtpProto));
                   const savedFtpReceipt: ConnectReceipt = { phase: connectPhase };
-                  await connectUnderRow(savedFtpConnLogId, () => connectScope.step(() => runConnect('connect_ftp', params as unknown as Record<string, unknown>, connectScope, savedFtpReceipt)));
+                  await connectUnderRow(savedFtpConnLogId, () => connectScope.step(() => runConnect('connect_ftp', {
+                    ...(params as unknown as Record<string, unknown>),
+                    trustPasvAddress: loadedOptionOn(params.options, 'trustPasvAddress'),
+                    portKnockingEnabled: params.options?.portKnockingEnabled === true,
+                    portKnockingSequence: params.options?.portKnockingSequence || null,
+                    portKnockingProtocol: params.options?.portKnockingProtocol || 'tcp',
+                  }, connectScope, savedFtpReceipt)));
                   const savedFtpReplacedAt = savedFtpReceipt.mark!;
                   if (savedFtpConnLogId) humanLog.updateEntry(savedFtpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: savedFtpIp || params.server, port: String(params.port || 21) }) });
                   // Clear standalone connect-failure marker (#180 / 4486730822).

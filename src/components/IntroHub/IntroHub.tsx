@@ -353,16 +353,17 @@ export function IntroHub(props: IntroHubProps) {
             if (updatedProfile && params.protocol && params.protocol !== updatedProfile.protocol) {
                 updatedProfile = { ...updatedProfile, protocol: params.protocol, port: params.port || updatedProfile.port };
             }
+            const nextProtocol = params.protocol || ft.protocol;
             // Only derive label from server if user hasn't set a connection name
-            if (ft.userLabel) return { ...ft, connectionParams: params, editingProfile: updatedProfile };
+            if (ft.userLabel) return { ...ft, protocol: nextProtocol, connectionParams: params, editingProfile: updatedProfile };
             // Derive label from server field: strip protocol prefix, take hostname only
             const raw = params.server?.trim() || '';
-            const cleaned = raw.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+            const cleaned = raw.replace(/^(?:https?|ftps?|ftpes|sftp|scp):\/\//i, '').split('/')[0].split('@').pop()!.split(':')[0];
             const provider = ft.providerId ? getProviderById(ft.providerId) : undefined;
             const defaultCleaned = provider?.defaults?.server?.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
             const isDefault = !cleaned || raw === provider?.defaults?.server || cleaned === defaultCleaned;
             const label = isDefault ? ft.defaultLabel : cleaned;
-            return { ...ft, connectionParams: params, editingProfile: updatedProfile, label };
+            return { ...ft, protocol: nextProtocol, connectionParams: params, editingProfile: updatedProfile, label };
         }));
     }, []);
 

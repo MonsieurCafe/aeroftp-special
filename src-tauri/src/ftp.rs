@@ -95,6 +95,7 @@ pub struct FtpConnectionSpec {
     /// dials its data connections as the browsing one does (#1506 Requested
     /// 188).
     pub trust_pasv_address: bool,
+    pub port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 pub struct FtpManager {
@@ -113,6 +114,7 @@ pub struct FtpManager {
     /// Use the address a PASV reply names (off by default, see
     /// `FtpConfig::trust_pasv_address`).
     trust_pasv_address: bool,
+    port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 #[allow(dead_code)]
@@ -159,6 +161,7 @@ impl FtpManager {
             timeouts: FtpTimeoutConfig::default(),
             abandoned_command: false,
             trust_pasv_address: false,
+            port_knocking: None,
         }
     }
 
@@ -167,12 +170,18 @@ impl FtpManager {
         self.trust_pasv_address = trust;
     }
 
+    /// Optional port knocking sequence executed before dialing the FTP control socket.
+    pub fn set_port_knocking(&mut self, config: Option<crate::port_knock::PortKnockConfig>) {
+        self.port_knocking = config;
+    }
+
     /// Take the per-connection settings of `spec` (timeouts and PASV-address
     /// trust) before `connect`, as every pooled session does, so a transfer
     /// connection behaves like the session it was derived from.
     pub fn apply_connection_spec(&mut self, spec: &FtpConnectionSpec) {
         self.timeouts = spec.timeouts;
         self.trust_pasv_address = spec.trust_pasv_address;
+        self.port_knocking = spec.port_knocking.clone();
     }
 
     /// Apply GUI transfer timeout to connection-oriented FTP operations.
@@ -209,6 +218,7 @@ impl FtpManager {
             initial_path: self.current_path.clone(),
             timeouts: self.timeouts,
             trust_pasv_address: self.trust_pasv_address,
+            port_knocking: self.port_knocking.clone(),
         })
     }
 
@@ -227,6 +237,13 @@ impl FtpManager {
         } else {
             format!("{}:21", server)
         };
+
+        if let Some(ref knock) = self.port_knocking {
+            knock
+                .execute(&server_addr)
+                .await
+                .map_err(FtpManagerError::ConnectionError)?;
+        }
 
         // Connect with timeout
         let stream = tokio::time::timeout(

@@ -13,8 +13,11 @@ import { connectionProfileDefaults } from '../../providers/connectionManifest';
  */
 export function newFormTabOptions(protocol: string, providerId?: string): Record<string, unknown> {
     const provider = providerId ? getProviderById(providerId) : undefined;
+    const manifestDefaults = connectionProfileDefaults(protocol).options;
     return {
-        ...connectionProfileDefaults(protocol).options,
+        ...manifestDefaults,
+        // Plain FTP defaults to unencrypted ('none') unless a preset explicitly sets tlsMode.
+        ...(protocol === 'ftp' && !provider?.defaults?.tls_mode ? { tlsMode: 'none' } : {}),
         pathStyle: provider?.defaults?.pathStyle,
         // Template presets (IBM COS, Wasabi, MEGA S4) get the region the
         // form preselects and the endpoint built from it, as on selection.

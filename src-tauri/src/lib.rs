@@ -87,6 +87,7 @@ mod mcp_client_sandbox;
 mod mcp_client_schema;
 mod mcp_client_transport;
 mod openai_responses;
+pub mod port_knock;
 #[cfg(test)]
 mod rar5_hardlink_tests;
 #[cfg(target_os = "linux")]
@@ -2407,6 +2408,12 @@ pub struct ConnectionParams {
     /// connections" option (#1506 Requested 188); absent means off.
     #[serde(default, alias = "trustPasvAddress")]
     trust_pasv_address: bool,
+    #[serde(default, alias = "portKnockingEnabled")]
+    port_knocking_enabled: bool,
+    #[serde(default, alias = "portKnockingSequence")]
+    port_knocking_sequence: Option<String>,
+    #[serde(default, alias = "portKnockingProtocol")]
+    port_knocking_protocol: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -4519,6 +4526,11 @@ async fn connect_ftp_inner(
         .ftp_connection_generation
         .fetch_add(1, Ordering::SeqCst);
     ftp_manager.set_trust_pasv_address(params.trust_pasv_address);
+    ftp_manager.set_port_knocking(crate::port_knock::PortKnockConfig::from_params(
+        params.port_knocking_enabled,
+        params.port_knocking_sequence.as_deref(),
+        params.port_knocking_protocol.as_deref(),
+    ));
 
     let do_connect = async {
         ftp_manager
@@ -5890,6 +5902,9 @@ mod legacy_ftp_generation_tests {
             password: "p".to_string(),
             connect_token: None,
             trust_pasv_address: false,
+            port_knocking_enabled: false,
+            port_knocking_sequence: None,
+            port_knocking_protocol: None,
         }
     }
 

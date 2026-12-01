@@ -5752,7 +5752,11 @@ impl ProviderFactory {
         match config.provider_type {
             ProviderType::Ftp | ProviderType::Ftps => {
                 let ftp_config = FtpConfig::from_provider_config(config)?;
-                Ok(Box::new(FtpProvider::new(ftp_config)))
+                let mut provider = FtpProvider::new(ftp_config);
+                provider.set_port_knocking(crate::port_knock::PortKnockConfig::from_extra(
+                    &config.extra,
+                ));
+                Ok(Box::new(provider))
             }
             ProviderType::WebDav => {
                 let webdav_config = WebDavConfig::from_provider_config(config)?;
@@ -5766,11 +5770,18 @@ impl ProviderFactory {
                 let sftp_config = SftpConfig::from_provider_config(config)?;
                 let mut provider = SftpProvider::new(sftp_config);
                 provider.set_scp_fallback(sftp::scp_fallback_allowed(config));
+                provider.set_port_knocking(crate::port_knock::PortKnockConfig::from_extra(
+                    &config.extra,
+                ));
                 Ok(Box::new(provider))
             }
             ProviderType::Scp => {
                 let scp_config = SftpConfig::from_provider_config(config)?;
-                Ok(Box::new(scp::provider::ScpProvider::new(scp_config)))
+                let mut provider = scp::provider::ScpProvider::new(scp_config);
+                provider.set_port_knocking(crate::port_knock::PortKnockConfig::from_extra(
+                    &config.extra,
+                ));
+                Ok(Box::new(provider))
             }
             ProviderType::AeroCloud => {
                 // AeroCloud uses FTP internally but is configured via CloudPanel

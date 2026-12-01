@@ -294,8 +294,8 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/GitHubPagesBrowser.tsx': ['GitHub Pages', 'HTTPS', 'CNAME'],
     // A sample hex key.
     'src/components/HashForgeTab.tsx': ['0123...cdef', 'MD5', 'SHA-1', 'SHA-256', 'SHA-512', 'BLAKE3', 'Argon2id'],
-    // Image format names.
-    'src/components/IconPickerDialog.tsx': ['SVG, PNG, JPG, WEBP, GIF, ICO'],
+    // Image format names and Kocka brand category label.
+    'src/components/IconPickerDialog.tsx': ['SVG, PNG, JPG, WEBP, GIF, ICO', 'Kocka'],
     // Protocol ids, cipher names and the Nextcloud OCS API badge.
     'src/components/IntroHub/ServerCard.tsx': ['MTP', 'XSalsa20-Poly1305', 'AES-256-GCM-SIV', 'API OCS'],
     // A protocol and a store name.
@@ -309,6 +309,8 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/Preview/controls/AudioMixer.tsx': ['// EQ'],
     // The OpenGL visualizer mode.
     'src/components/Preview/controls/WebGLVisualizer.tsx': ['GL'],
+    // Network transport protocols for port knocking.
+    'src/components/ProtocolSelector.tsx': ['TCP', 'UDP'],
     // Provider names as logo alt text.
     'src/components/ProviderLogos.tsx': [
         'Koofr', 'OpenDrive', 'Filebase', 'Tigris', 'Fastly', 'Coritan', 'Neon', 'Puter', 'Yandex Disk', 'Proton Drive', 'Jianguoyun', 'PixelUnion', 'Twake Drive',

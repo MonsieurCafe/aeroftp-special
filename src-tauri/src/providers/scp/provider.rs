@@ -80,6 +80,7 @@ pub struct ScpProvider {
     /// The time of what the last download read, for a caller that saw the
     /// object move (see `take_download_time`).
     download_time: crate::providers::multi_thread::DownloadTime,
+    port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 impl ScpProvider {
@@ -99,7 +100,12 @@ impl ScpProvider {
             multi_thread_streams: 1,
             multi_thread_cutoff: MULTI_THREAD_CUTOFF_DEFAULT,
             download_time: Default::default(),
+            port_knocking: None,
         }
+    }
+
+    pub fn set_port_knocking(&mut self, config: Option<crate::port_knock::PortKnockConfig>) {
+        self.port_knocking = config;
     }
 
     /// SCP mode on a connection another provider made and keeps. `config`
@@ -420,6 +426,12 @@ impl StorageProvider for ScpProvider {
             self.config.host,
             self.config.port
         );
+        if let Some(ref knock) = self.port_knocking {
+            knock
+                .execute(&self.config.host)
+                .await
+                .map_err(ProviderError::ConnectionFailed)?;
+        }
         let handle = ssh_login_pinned(
             &self.config,
             false,
@@ -942,6 +954,7 @@ impl StorageProvider for ScpProvider {
             multi_thread_streams: 1,
             multi_thread_cutoff: self.multi_thread_cutoff,
             download_time: Default::default(),
+            port_knocking: self.port_knocking.clone(),
         }))
     }
 

@@ -1499,6 +1499,7 @@ pub struct SftpProvider {
     /// Set while this connection runs in SCP mode: every operation goes to
     /// it, and every capability is its answer.
     scp: Option<Box<ScpProvider>>,
+    port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 impl SftpProvider {
@@ -1535,12 +1536,17 @@ impl SftpProvider {
             resume_in_place: false,
             scp_fallback: true,
             scp: None,
+            port_knocking: None,
         }
     }
 
     /// Whether a server with no SFTP may be reached over SCP instead.
     pub fn set_scp_fallback(&mut self, allowed: bool) {
         self.scp_fallback = allowed;
+    }
+
+    pub fn set_port_knocking(&mut self, config: Option<crate::port_knock::PortKnockConfig>) {
+        self.port_knocking = config;
     }
 
     /// True while this connection runs in SCP mode because its server has no
@@ -2998,6 +3004,13 @@ impl StorageProvider for SftpProvider {
         {
             let _ = private_key.set(key);
         }
+        if let Some(ref knock) = self.port_knocking {
+            knock
+                .execute(&self.config.host)
+                .await
+                .map_err(ProviderError::ConnectionFailed)?;
+        }
+
         let handle = ssh_login_pinned(
             &self.config,
             self.compression_enabled,

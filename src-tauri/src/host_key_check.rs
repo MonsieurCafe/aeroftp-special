@@ -169,7 +169,21 @@ impl Handler for ProbeHandler {
 /// Probe a host's SSH key without authenticating.
 /// Returns the key status, fingerprint, and algorithm.
 #[tauri::command]
-pub async fn sftp_check_host_key(host: String, port: u16) -> Result<HostKeyInfo, String> {
+pub async fn sftp_check_host_key(
+    host: String,
+    port: u16,
+    port_knocking_enabled: Option<bool>,
+    port_knocking_sequence: Option<String>,
+    port_knocking_protocol: Option<String>,
+) -> Result<HostKeyInfo, String> {
+    if let Some(knock) = crate::port_knock::PortKnockConfig::from_params(
+        port_knocking_enabled.unwrap_or(false),
+        port_knocking_sequence.as_deref(),
+        port_knocking_protocol.as_deref(),
+    ) {
+        knock.execute(&host).await?;
+    }
+
     let result = Arc::new(Mutex::new(None::<HostKeyInfo>));
     let handler = ProbeHandler {
         host: host.clone(),
@@ -426,7 +440,7 @@ mod tests {
             drop(stream);
         });
 
-        let error = sftp_check_host_key("127.0.0.1".to_string(), port)
+        let error = sftp_check_host_key("127.0.0.1".to_string(), port, None, None, None)
             .await
             .unwrap_err();
         server.await.unwrap();

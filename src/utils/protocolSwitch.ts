@@ -19,6 +19,9 @@ export const optionsAcrossSshSwitch = (options?: ProviderOptions | null): Provid
         timeout: options?.timeout,
         manualTotalBytes: options?.manualTotalBytes,
         autoScanUsedOnConnect: options?.autoScanUsedOnConnect,
+        portKnockingEnabled: options?.portKnockingEnabled,
+        portKnockingSequence: options?.portKnockingSequence,
+        portKnockingProtocol: options?.portKnockingProtocol,
     };
     return options?.allowScpFallback === false ? { ...kept, allowScpFallback: false } : kept;
 };

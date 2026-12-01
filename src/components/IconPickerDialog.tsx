@@ -44,6 +44,36 @@ const POPULARITY_PRIORITY: Record<string, number> = {
 const CUSTOM_ICONS_KEY = 'aeroftp-custom-icons';
 const SHIPPED_SORT_KEY = 'aeroftp-icon-picker-sort';
 
+function createProviderImageLogo(src: string, alt: string): React.FC<{ size?: number }> {
+    const Logo: React.FC<{ size?: number }> = ({ size = 24 }) => (
+        <img
+            src={src}
+            alt={alt}
+            width={size}
+            height={size}
+            style={{ objectFit: 'contain' }}
+        />
+    );
+    Logo.displayName = alt.replace(/\s+/g, '');
+    return Logo;
+}
+
+export const KOCKA_SHIPPED_ICONS: ReadonlyArray<{
+    key: string;
+    name: string;
+    src: string;
+    Logo: React.FC<{ size?: number }>;
+}> = [
+    { key: 'kocka-bleu', name: 'Kocka Bleu', src: '/icons/providers/logo-kocka-cube-bleu.png' },
+    { key: 'kocka-magenta', name: 'Kocka Magenta', src: '/icons/providers/logo-kocka-cube-magenta.png' },
+    { key: 'kocka-orange', name: 'Kocka Orange', src: '/icons/providers/logo-kocka-cube-orange.png' },
+    { key: 'kocka-rouge', name: 'Kocka Rouge', src: '/icons/providers/logo-kocka-cube-rouge.png' },
+    { key: 'kocka-vert', name: 'Kocka Vert', src: '/icons/providers/logo-kocka-cube-verte.png' },
+].map((entry) => ({
+    ...entry,
+    Logo: createProviderImageLogo(entry.src, entry.name),
+}));
+
 type ShippedSort = 'popularity' | 'alphabetical';
 
 function loadShippedSort(): ShippedSort {
@@ -260,9 +290,16 @@ export function IconPickerDialog({ onSelect, onClose, currentIcon, detectedFavic
         const categories = buildDiscoverCategories();
         const result: Array<{
             id: string;
-            labelKey: string;
+            labelKey?: string;
+            label?: string;
             items: Array<{ key: string; name: string; Logo: React.FC<{ size?: number }> }>;
-        }> = [];
+        }> = [
+            {
+                id: 'kocka',
+                label: 'Kocka',
+                items: KOCKA_SHIPPED_ICONS.map(({ key, name, Logo }) => ({ key, name, Logo })),
+            },
+        ];
 
         const seenKeys = new Set<string>();
         for (const cat of categories) {
@@ -590,7 +627,7 @@ export function IconPickerDialog({ onSelect, onClose, currentIcon, detectedFavic
                             filteredShipped.map(cat => (
                                 <div key={cat.id} className="mb-5 last:mb-0">
                                     <h4 className="text-[11px] uppercase tracking-wider font-semibold text-gray-400 dark:text-gray-500 mb-2 px-1">
-                                        {t(cat.labelKey)}
+                                        {cat.label ?? t(cat.labelKey!)}
                                     </h4>
                                     <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
                                         {cat.items.map(it => (

@@ -55,6 +55,7 @@ import { OAuthConnect } from './OAuthConnect';
 import { AlertDialog } from './Dialogs';
 import { IconPickerDialog } from './IconPickerDialog';
 import { optionsAcrossSshSwitch, presetFitsProtocol, storedPresetForSave, SWITCHABLE_PROTOCOLS } from '../utils/protocolSwitch';
+import { applyParsedConnectionUrl, parseConnectionUrl } from '../utils/connectionUrlParser';
 import { getProviderById, resolveS3Endpoint, resolveProfileS3Location, presetDefaultS3Region, parseS3EndpointParams, ProviderConfig } from '../providers';
 import { isBlompAuthUrl, swiftOptionsForAuthUrl } from './swiftAuthUrl';
 import { getProviderDocsUrl, PROVIDER_DOCS_INDEX } from '../providers/docsLinks';
@@ -1422,7 +1423,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             : connectionParams.options, protocol) as ProviderOptions;
         // Persist default tlsMode for FTP/FTPS so saved servers show correct badge
         if ((protocol === 'ftp' || protocol === 'ftps') && !optionsToSave.tlsMode) {
-            optionsToSave.tlsMode = protocol === 'ftps' ? 'implicit' : 'explicit';
+            optionsToSave.tlsMode = protocol === 'ftps' ? 'implicit' : 'none';
         }
         // TOTP 2FA codes are single-use and rotate every 30 seconds, so they
         // must never be stored in the saved profile. Re-using yesterday's code
@@ -1781,6 +1782,18 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             onFormSaved?.();
         } else {
             // Connect mode: just connect without saving
+            if (SWITCHABLE_PROTOCOLS.includes(protocol as ProviderType)) {
+                const parsed = parseConnectionUrl(connectionParams.server);
+                if (parsed) {
+                    const nextParams = applyParsedConnectionUrl(connectionParams, parsed);
+                    onConnectionParamsChange(nextParams);
+                    if (parsed.remoteDir) {
+                        onQuickConnectDirsChange({ ...quickConnectDirs, remoteDir: parsed.remoteDir });
+                    }
+                    onConnect(nextParams);
+                    return;
+                }
+            }
             onConnect();
         }
     };
@@ -2593,7 +2606,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 ...(presetFits ? {} : { providerId: undefined }),
                 protocol: newProtocol,
                 port: sameSshServer ? connectionParams.port || getDefaultPort(newProtocol) : getDefaultPort(newProtocol),
-                options: sameSshServer ? optionsAcrossSshSwitch(connectionParams.options) : {},
+                options: sameSshServer
+                    ? optionsAcrossSshSwitch(connectionParams.options)
+                    : (newProtocol === 'ftp' ? { tlsMode: 'none' } : newProtocol === 'ftps' ? { tlsMode: 'implicit' } : {}),
             });
             return;
         }
@@ -2750,7 +2765,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             protocol: newProtocol,
             port: protocolDefaults.port || getDefaultPort(newProtocol),
             providerId: protocolDefaults.providerId,
-            options: protocolDefaults.options || {},
+            options: newProtocol === 'ftp'
+                ? { ...(protocolDefaults.options || {}), tlsMode: 'none' }
+                : (protocolDefaults.options || {}),
         });
         onQuickConnectDirsChange({ remoteDir: '', localDir: '' });
     };
@@ -6281,6 +6298,24 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     />
                                                 </div>
                                             );
+                                            const applyPastedConnectionUrl = (rawValue: string): boolean => {
+                                                if (hasPresetServer || !SWITCHABLE_PROTOCOLS.includes(protocol as ProviderType)) return false;
+                                                const parsed = parseConnectionUrl(rawValue);
+                                                if (!parsed) return false;
+                                                const nextParams = applyParsedConnectionUrl(connectionParams, parsed);
+                                                if (editingProfileId) {
+                                                    const presetId = selectedProviderId || connectionParams.providerId;
+                                                    if (!presetFitsProtocol(presetId ? getProviderById(presetId)?.protocol : undefined, parsed.protocol)) {
+                                                        setSelectedProviderId(null);
+                                                        nextParams.providerId = undefined;
+                                                    }
+                                                }
+                                                onConnectionParamsChange(nextParams);
+                                                if (parsed.remoteDir) {
+                                                    onQuickConnectDirsChange({ ...quickConnectDirs, remoteDir: parsed.remoteDir });
+                                                }
+                                                return true;
+                                            };
                                             return (
                                                 <div className="flex gap-2">
                                                     <div className="flex-1 min-w-0">
@@ -6292,7 +6327,22 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                         <input
                                                             type="text"
                                                             value={connectionParams.server}
-                                                            onChange={(e) => onConnectionParamsChange({ ...connectionParams, server: e.target.value })}
+                                                            onPaste={(e) => {
+                                                                const pasted = e.clipboardData?.getData('text');
+                                                                if (pasted && applyPastedConnectionUrl(pasted)) {
+                                                                    e.preventDefault();
+                                                                }
+                                                            }}
+                                                            onChange={(e) => {
+                                                                const nextValue = e.target.value;
+                                                                if (nextValue.length - connectionParams.server.length > 2 && applyPastedConnectionUrl(nextValue)) {
+                                                                    return;
+                                                                }
+                                                                onConnectionParamsChange({ ...connectionParams, server: nextValue });
+                                                            }}
+                                                            onBlur={(e) => {
+                                                                applyPastedConnectionUrl(e.target.value);
+                                                            }}
                                                             className={`w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm ${hasPresetServer ? 'opacity-70 cursor-not-allowed' : ''}`}
                                                             placeholder={getServerPlaceholder()}
                                                             readOnly={!!hasPresetServer}

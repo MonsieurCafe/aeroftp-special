@@ -735,6 +735,10 @@ interface ProtocolFieldsProps {
         tlsMode?: FtpTlsMode;
         verifyCert?: boolean;
         trustPasvAddress?: boolean;
+        // Port knocking (FTP, FTPS, SFTP, SCP)
+        portKnockingEnabled?: boolean;
+        portKnockingSequence?: string;
+        portKnockingProtocol?: 'tcp' | 'udp';
         // WebDAV local-bridge presets (Filen Desktop, MEGAcmd)
         webdavScheme?: 'http' | 'https' | 'auto';
     };
@@ -777,6 +781,57 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
     // "Rendered fewer hooks than expected" (minified error #300). See #336.
     const [sshOpen, setSshOpen] = useState(
         !!(options.private_key_path || options.key_passphrase) || selectedProviderId === 'sourceforge'
+    );
+
+    const renderPortKnockingFields = () => (
+        <div className="space-y-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+            <Checkbox
+                checked={options.portKnockingEnabled === true}
+                onChange={(enabled) => onChange({
+                    ...options,
+                    portKnockingEnabled: enabled,
+                    portKnockingProtocol: options.portKnockingProtocol || 'tcp',
+                })}
+                disabled={disabled}
+                label={<span className="text-sm">{t('protocol.portKnocking')}</span>}
+            />
+            {options.portKnockingEnabled === true && (
+                <div className="space-y-1.5 pl-6">
+                    <div className="flex gap-2">
+                        <div className="flex-1 min-w-0">
+                            <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                                {t('protocol.portKnockingSequence')}
+                            </label>
+                            <input
+                                type="text"
+                                value={options.portKnockingSequence || ''}
+                                onChange={(e) => onChange({ ...options, portKnockingSequence: e.target.value })}
+                                disabled={disabled}
+                                placeholder="06646 44419 12345"
+                                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-mono"
+                            />
+                        </div>
+                        <div className="w-24">
+                            <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                                {t('protocol.portKnockingProtocol')}
+                            </label>
+                            <select
+                                value={options.portKnockingProtocol || 'tcp'}
+                                onChange={(e) => onChange({ ...options, portKnockingProtocol: e.target.value as 'tcp' | 'udp' })}
+                                disabled={disabled}
+                                className="w-full px-2.5 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm"
+                            >
+                                <option value="tcp">TCP</option>
+                                <option value="udp">UDP</option>
+                            </select>
+                        </div>
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {t('protocol.portKnockingHelp')}
+                    </p>
+                </div>
+            )}
+        </div>
     );
 
     if (isSshProtocol(protocol)) {
@@ -889,6 +944,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                         <p className="mt-1 text-xs text-gray-500">{t('protocol.allowScpFallbackHint')}</p>
                     </div>
                 )}
+                {renderPortKnockingFields()}
             </div>
         );
     }
@@ -1548,7 +1604,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
     }
 
     if (protocol === 'ftp' || protocol === 'ftps') {
-        const defaultTlsMode = protocol === 'ftps' ? 'implicit' : 'explicit';
+        const defaultTlsMode = protocol === 'ftps' ? 'implicit' : 'none';
         const currentTlsMode = options.tlsMode || defaultTlsMode;
         const showInsecureWarning = currentTlsMode === 'none';
 
@@ -1599,6 +1655,8 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                     label={<span className="text-sm">{t('protocol.trustPasvAddress')}</span>}
                 />
                 <p className="text-xs text-gray-500 dark:text-gray-400 -mt-1">{t('protocol.trustPasvAddressHelp')}</p>
+
+                {renderPortKnockingFields()}
 
                 {/* Insecure warning: only when user explicitly chooses plain FTP */}
                 {showInsecureWarning && (

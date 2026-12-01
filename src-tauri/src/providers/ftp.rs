@@ -268,6 +268,7 @@ pub struct FtpProvider {
     /// `~/...` scope both anchor under it. `None` when that `PWD` failed (the
     /// connect does not fail for it) or before the first connect.
     login_folder: Option<String>,
+    port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 /// The error for a server that did not accept the explicit TLS upgrade, the
@@ -354,7 +355,12 @@ impl FtpProvider {
             restart_unsupported: false,
             abandoned_command: Arc::default(),
             login_folder: None,
+            port_knocking: None,
         }
+    }
+
+    pub fn set_port_knocking(&mut self, config: Option<crate::port_knock::PortKnockConfig>) {
+        self.port_knocking = config;
     }
 
     /// Get mutable reference to the FTP stream, returning error if not connected
@@ -2073,6 +2079,13 @@ impl StorageProvider for FtpProvider {
     }
 
     async fn connect(&mut self) -> Result<(), ProviderError> {
+        if let Some(ref knock) = self.port_knocking {
+            knock
+                .execute(&self.config.host)
+                .await
+                .map_err(ProviderError::ConnectionFailed)?;
+        }
+
         let addr = format!("{}:{}", self.config.host, self.config.port);
         let domain = self.config.host.clone();
 

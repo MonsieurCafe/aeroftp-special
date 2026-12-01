@@ -162,6 +162,10 @@ pub fn normalize_profile_option_key(key: &str) -> &str {
         "verifyCert" => "verify_cert",
         // FTP passive data address opt-in (#1506 Requested 188).
         "trustPasvAddress" => "trust_pasv_address",
+        // Port knocking for FTP, FTPS, SFTP, and SCP profiles.
+        "portKnockingEnabled" => "port_knocking_enabled",
+        "portKnockingSequence" => "port_knocking_sequence",
+        "portKnockingProtocol" => "port_knocking_protocol",
         // Swift: the GUI stores `options.allowCleartextStorage`; the provider
         // reads `allow_cleartext_storage_endpoint`. Without this line a saved
         // profile loaded outside the GUI keeps the camelCase key, the provider
