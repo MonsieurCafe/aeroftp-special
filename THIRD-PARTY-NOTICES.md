@@ -24,15 +24,15 @@ source version and its SHA-256.
 
 ## Licensing Exceptions
 
-- **UnRAR (`unrar_sys`):** RAR extraction uses the UnRAR source code by Alexander Roshal (through the unrar crate, vendored unrar_sys), distributed under its own license, which allows it to be used and redistributed but forbids using it to re-create the RAR compression algorithm. AeroFTP only extracts RAR archives and never creates them. The UnRAR license is not a free-software license, and it is not GPL-compatible. For the full text of the UnRAR license, see [Notice Entry 617](#exception-unrar-sys).
+- **UnRAR (`unrar_sys`):** RAR extraction uses the UnRAR source code by Alexander Roshal (through the unrar crate, vendored unrar_sys), distributed under its own license, which allows it to be used and redistributed but forbids using it to re-create the RAR compression algorithm. AeroFTP only extracts RAR archives and never creates them. The UnRAR license is not a free-software license, and it is not GPL-compatible. For the full text of the UnRAR license, see [Notice Entry 611](#exception-unrar-sys).
 
 ---
 
 ## Summary of Components
 
-- **Rust (Cargo) Production Crates:** 1165
-- **Node.js / Web (npm) Production Packages:** 131
-- **Total Listed Components:** 1296
+- **Rust (Cargo) Production Crates:** 1158
+- **Node.js / Web (npm) Production Packages:** 130
+- **Total Listed Components:** 1288
 
 ---
 
@@ -47,33 +47,33 @@ source version and its SHA-256.
 | aead | 0.6.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits) |
 | aerovault | 0.7.0 | MPL-2.0 | [Link](https://github.com/axpdev-lab/aerovault) |
 | aes | 0.8.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
-| aes | 0.9.3 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
+| aes | 0.9.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
 | aes-gcm | 0.10.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/AEADs) |
 | aes-gcm | 0.11.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/AEADs) |
 | aes-gcm-siv | 0.11.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/AEADs) |
 | aes-kw | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/key-wraps/tree/aes-kw) |
 | aes-siv | 0.7.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/AEADs) |
-| ahash | 0.7.8 | MIT OR Apache-2.0 | [Link](https://github.com/tkaitchuck/ahash) |
-| ahash | 0.8.12 | MIT OR Apache-2.0 | [Link](https://github.com/tkaitchuck/ahash) |
+| ahash | 0.7.9 | MIT OR Apache-2.0 | [Link](https://github.com/tkaitchuck/ahash) |
+| ahash | 0.8.16 | MIT OR Apache-2.0 | [Link](https://github.com/tkaitchuck/ahash) |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/aho-corasick) |
 | alloc-no-stdlib | 2.0.4 | BSD-3-Clause | [Link](https://github.com/dropbox/rust-alloc-no-stdlib) |
 | alloc-stdlib | 0.2.4 | BSD-3-Clause | [Link](https://github.com/dropbox/rust-alloc-no-stdlib) |
-| allocator-api2 | 0.2.21 | MIT OR Apache-2.0 | [Link](https://github.com/zakarumych/allocator-api2) |
+| allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | [Link](https://github.com/zakarumych/allocator-api2) |
 | ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/ambient-authority) |
 | android_log-sys | 0.3.2 | MIT OR Apache-2.0 | [Link](https://github.com/rust-mobile/android_log-sys-rs) |
 | android_logger | 0.15.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-mobile/android_logger-rs) |
-| android_system_properties | 0.1.6 | MIT OR Apache-2.0 | [Link](https://github.com/nical/android_system_properties) |
-| anstream | 1.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| anstyle | 1.0.14 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| anstyle-parse | 1.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| anstyle-query | 1.1.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| anyhow | 1.0.104 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/anyhow) |
+| android_system_properties | 0.1.7 | MIT OR Apache-2.0 | [Link](https://github.com/nical/android_system_properties) |
+| anstream | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| anstyle | 1.0.15 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| anstyle-parse | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| anstyle-query | 1.1.6 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| anstyle-wincon | 3.0.12 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| anyhow | 1.0.105 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/anyhow) |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/1Password/arboard) |
-| arc-swap | 1.9.2 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/arc-swap) |
+| arc-swap | 1.9.5 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/arc-swap) |
 | argon2 | 0.5.3 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/password-hashes/tree/master/argon2) |
 | argon2 | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/password-hashes) |
-| arrayvec | 0.7.8 | MIT OR Apache-2.0 | [Link](https://github.com/bluss/arrayvec) |
+| arrayvec | 0.7.9 | MIT OR Apache-2.0 | [Link](https://github.com/bluss/arrayvec) |
 | asn1-rs | 0.7.2 | MIT OR Apache-2.0 | [Link](https://github.com/rusticata/asn1-rs.git) |
 | asn1-rs-derive | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/rusticata/asn1-rs.git) |
 | asn1-rs-impl | 0.2.0 | MIT/Apache-2.0 | [Link](https://github.com/rusticata/asn1-rs.git) |
@@ -81,25 +81,24 @@ source version and its SHA-256.
 | async-channel | 2.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-channel) |
 | async-executor | 1.14.1 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-executor) |
 | async-io | 2.6.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-io) |
-| async-lock | 3.4.2 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-lock) |
-| async-process | 2.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-process) |
-| async-recursion | 1.1.1 | MIT OR Apache-2.0 | [Link](https://github.com/dcchut/async-recursion) |
-| async-signal | 0.2.14 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-signal) |
-| async-task | 4.7.1 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-task) |
-| async-trait | 0.1.92 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/async-trait) |
+| async-lock | 3.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-lock) |
+| async-process | 2.6.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-process) |
+| async-recursion | 1.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/dcchut/async-recursion) |
+| async-signal | 0.2.15 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-signal) |
+| async-task | 4.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/async-task) |
+| async-trait | 0.1.95 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/async-trait) |
 | async_io_stream | 0.3.3 | Unlicense | [Link](https://github.com/najamelan/async_io_stream) |
 | atk | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk3-rs) |
 | atk-sys | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk3-rs) |
 | atomic-polyfill | 1.0.3 | MIT OR Apache-2.0 | [Link](https://github.com/embassy-rs/atomic-polyfill) |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/atomic-waker) |
-| attohttpc | 0.30.1 | MPL-2.0 | [Link](https://github.com/sbstp/attohttpc) |
 | auto-launch | 0.5.0 | MIT | [Link](https://github.com/zzzgydi/auto-launch.git) |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | [Link](https://github.com/cuviper/autocfg) |
-| aws-lc-rs | 1.18.2 | ISC AND (Apache-2.0 OR ISC) | [Link](https://github.com/aws/aws-lc-rs) |
-| aws-lc-sys | 0.46.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | [Link](https://github.com/aws/aws-lc-rs) |
+| aws-lc-rs | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | [Link](https://github.com/aws/aws-lc-rs) |
+| aws-lc-sys | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | [Link](https://github.com/aws/aws-lc-rs) |
 | axum | 0.8.9 | MIT | [Link](https://github.com/tokio-rs/axum) |
 | axum-core | 0.5.6 | MIT | [Link](https://github.com/tokio-rs/axum) |
-| backon | 1.6.0 | Apache-2.0 | [Link](https://github.com/Xuanwo/backon) |
+| backon | 1.7.0 | Apache-2.0 | [Link](https://github.com/Xuanwo/backon) |
 | bao-tree | 0.16.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/bao-tree) |
 | base16ct | 0.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/base16ct) |
 | base16ct | 1.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
@@ -112,17 +111,16 @@ source version and its SHA-256.
 | bcrypt-pbkdf | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/password-hashes) |
 | binary-merge | 0.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/rklaehn/binary-merge) |
 | bindgen | 0.72.1 | BSD-3-Clause | [Link](https://github.com/rust-lang/rust-bindgen) |
-| bindgen | 0.73.2 | BSD-3-Clause | [Link](https://github.com/rust-lang/rust-bindgen) |
 | bit-set | 0.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/contain-rs/bit-set) |
 | bit-vec | 0.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/contain-rs/bit-vec) |
-| bitfields | 1.0.3 | MIT | [Link](https://github.com/gregorygaines/bitfields-rs) |
-| bitfields-impl | 1.0.3 | MIT | [Link](https://github.com/gregorygaines/bitfields-rs) |
+| bitfields | 3.2.5 | MIT | [Link](https://github.com/gregorygaines/bitfields-rs) |
+| bitfields-impl | 3.2.5 | MIT | [Link](https://github.com/gregorygaines/bitfields-rs) |
 | bitflags | 1.3.2 | MIT/Apache-2.0 | [Link](https://github.com/bitflags/bitflags) |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | [Link](https://github.com/bitflags/bitflags) |
 | bitvec | 1.1.1 | MIT | [Link](https://github.com/bitvecto-rs/bitvec) |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | blake2 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
-| blake3 | 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | [Link](https://github.com/BLAKE3-team/BLAKE3) |
+| blake3 | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | [Link](https://github.com/BLAKE3-team/BLAKE3) |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | block-padding | 0.3.3 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
@@ -133,18 +131,18 @@ source version and its SHA-256.
 | blowfish | 0.9.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
 | brotli | 8.0.4 | BSD-3-Clause AND MIT | [Link](https://github.com/dropbox/rust-brotli) |
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | [Link](https://github.com/dropbox/rust-brotli-decompressor) |
-| bstr | 1.13.1 | MIT OR Apache-2.0 | [Link](https://github.com/BurntSushi/bstr) |
-| buffer-redux | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/dignifiedquire/buffer-redux) |
-| bumpalo | 3.20.3 | MIT OR Apache-2.0 | [Link](https://github.com/fitzgen/bumpalo) |
+| bstr | 1.14.0 | MIT OR Apache-2.0 | [Link](https://github.com/BurntSushi/bstr) |
+| buffer-redux | 2.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/dignifiedquire/buffer-redux) |
+| bumpalo | 3.20.4 | MIT OR Apache-2.0 | [Link](https://github.com/fitzgen/bumpalo) |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/Lokathor/bytemuck) |
-| byteorder | 1.5.0 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/byteorder) |
+| byteorder | 1.5.1 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/byteorder) |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | [Link](https://github.com/image-rs/byteorder-lite) |
 | bytes | 1.12.2 | MIT | [Link](https://github.com/tokio-rs/bytes) |
 | bzip2 | 0.6.1 | MIT OR Apache-2.0 | [Link](https://github.com/trifectatechfoundation/bzip2-rs) |
 | cairo-rs | 0.18.5 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
 | cairo-sys-rs | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
 | camellia | 0.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
-| camino | 1.2.5 | MIT OR Apache-2.0 | [Link](https://github.com/camino-rs/camino) |
+| camino | 1.2.6 | MIT OR Apache-2.0 | [Link](https://github.com/camino-rs/camino) |
 | cap-primitives | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/cap-std) |
 | cap-std | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/cap-std) |
 | cargo-platform | 0.1.9 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cargo) |
@@ -154,42 +152,41 @@ source version and its SHA-256.
 | castaway | 0.2.4 | MIT | [Link](https://github.com/sagebind/castaway) |
 | cbc | 0.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-modes) |
 | cbc | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-modes) |
-| cc | 1.4.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cc-rs) |
+| cc | 1.13.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cc-rs) |
 | cesu8 | 1.1.0 | Apache-2.0/MIT | [Link](https://github.com/emk/cesu8-rs) |
 | cexpr | 0.6.0 | Apache-2.0/MIT | [Link](https://github.com/jethrogb/rust-cexpr) |
 | cfb | 0.7.3 | MIT | [Link](https://github.com/mdsteele/rust-cfb) |
 | cfb-mode | 0.8.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-modes) |
 | cfg-expr | 0.15.8 | MIT OR Apache-2.0 | [Link](https://github.com/EmbarkStudios/cfg-expr) |
-| cfg-if | 1.0.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cfg-if) |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cfg-if) |
 | cfg_aliases | 0.1.1 | MIT | [Link](https://github.com/katharostech/cfg_aliases) |
 | cfg_aliases | 0.2.2 | MIT | [Link](https://github.com/katharostech/cfg_aliases) |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/stream-ciphers) |
 | chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/AEADs) |
-| chrono | 0.4.45 | MIT OR Apache-2.0 | [Link](https://github.com/chronotope/chrono) |
+| chrono | 0.4.46 | MIT OR Apache-2.0 | [Link](https://github.com/chronotope/chrono) |
 | cipher | 0.4.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits) |
 | cipher | 0.5.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits) |
 | clang-sys | 1.9.1 | Apache-2.0 | [Link](https://github.com/KyleMayes/clang-sys) |
-| clap | 4.6.9 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
-| clap_builder | 4.6.7 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
+| clap | 4.6.10 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
+| clap_builder | 4.6.10 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
 | clap_complete | 4.6.12 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
 | clap_derive | 4.6.9 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
-| clap_lex | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
-| clipboard-win | 5.4.3 | BSL-1.0 | [Link](https://github.com/DoumanAsh/clipboard-win) |
+| clap_lex | 1.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/clap-rs/clap) |
+| clipboard-win | 5.5.0 | BSL-1.0 | [Link](https://github.com/DoumanAsh/clipboard-win) |
 | cmac | 0.7.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/MACs) |
 | cmake | 0.1.58 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cmake-rs) |
 | cmov | 0.5.4 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/utils) |
 | cobs | 0.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/jamesmunns/cobs.rs) |
 | color_quant | 1.1.0 | MIT | [Link](https://github.com/image-rs/color_quant.git) |
-| colorchoice | 1.0.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
-| combine | 4.6.8 | MIT | [Link](https://github.com/Marwes/combine) |
+| colorchoice | 1.0.6 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/anstyle.git) |
+| combine | 4.6.9 | MIT | [Link](https://github.com/Marwes/combine) |
 | compact_str | 0.9.1 | MIT | [Link](https://github.com/ParkMyCar/compact_str) |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/concurrent-queue) |
-| console | 0.16.4 | MIT | [Link](https://github.com/console-rs/console) |
-| const-oid | 0.10.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
+| console | 0.16.7 | MIT | [Link](https://github.com/console-rs/console) |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | const-oid | 0.9.6 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/const-oid) |
 | constant_time_eq | 0.3.1 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [Link](https://github.com/cesarb/constant_time_eq) |
-| constant_time_eq | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [Link](https://github.com/cesarb/constant_time_eq) |
-| constant_time_eq | 0.6.1 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [Link](https://codeberg.org/cesarb/constant_time_eq) |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [Link](https://codeberg.org/cesarb/constant_time_eq) |
 | convert_case | 0.10.0 | MIT | [Link](https://github.com/rutrum/convert-case) |
 | cookie | 0.18.3 | MIT OR Apache-2.0 | [Link](https://github.com/SergioBenitez/cookie-rs) |
 | cordyceps | 0.3.5 | MIT | [Link](https://github.com/hawkw/mycelium) |
@@ -204,11 +201,9 @@ source version and its SHA-256.
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | crc | 3.4.0 | MIT OR Apache-2.0 | [Link](https://github.com/mrhooray/crc-rs.git) |
 | crc-catalog | 2.5.0 | MIT OR Apache-2.0 | [Link](https://github.com/akhilles/crc-catalog.git) |
-| crc24 | 0.1.6 | MIT/Apache-2.0 | [Link](https://github.com/sellibitze/crc24-rs.git) |
-| crc32fast | 1.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/srijs/rust-crc32fast) |
+| crc32fast | 1.5.6 | MIT OR Apache-2.0 | [Link](https://github.com/srijs/rust-crc32fast) |
 | critical-section | 1.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-embedded/critical-section) |
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | [Link](https://github.com/crossbeam-rs/crossbeam) |
-| crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 | [Link](https://github.com/crossbeam-rs/crossbeam) |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | [Link](https://github.com/crossbeam-rs/crossbeam) |
 | crossterm | 0.29.0 | MIT | [Link](https://github.com/crossterm-rs/crossterm) |
 | crossterm_winapi | 0.9.1 | MIT | [Link](https://github.com/crossterm-rs/crossterm-winapi) |
@@ -225,10 +220,10 @@ source version and its SHA-256.
 | ctor-proc-macro | 0.0.7 | Apache-2.0 OR MIT | [Link](https://github.com/mmastrac/rust-ctor) |
 | ctr | 0.10.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-modes) |
 | ctr | 0.9.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-modes) |
-| ctrlc | 3.5.3 | MIT/Apache-2.0 | [Link](https://github.com/Detegr/rust-ctrlc.git) |
+| ctrlc | 3.5.4 | MIT OR Apache-2.0 | [Link](https://github.com/Detegr/rust-ctrlc.git) |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/utils) |
-| curve25519-dalek | 4.1.3 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
-| curve25519-dalek | 5.1.0 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
+| curve25519-dalek | 4.1.4 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
+| curve25519-dalek | 5.1.1 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | [Link](https://github.com/dalek-cryptography/curve25519-dalek) |
 | cx448 | 0.1.1 | BSD-3-Clause | [Link](https://github.com/dignifiedquire/cx448) |
 | darling | 0.20.11 | MIT | [Link](https://github.com/TedDriggs/darling) |
@@ -243,14 +238,14 @@ source version and its SHA-256.
 | data-encoding-macro-internal | 0.1.19 | MIT | [Link](https://github.com/ia0/data-encoding) |
 | dbl | 0.3.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | dbus | 0.9.12 | Apache-2.0/MIT | [Link](https://github.com/diwic/dbus-rs) |
-| dbus-secret-service | 4.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/brotskydotcom/dbus-secret-service.git) |
+| dbus-secret-service | 4.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/open-source-cooperative/dbus-secret-service.git) |
 | deflate64 | 0.1.12 | MIT | [Link](https://github.com/anatawa12/deflate64-rs) |
 | delegate | 0.13.5 | MIT OR Apache-2.0 | [Link](https://github.com/kobzol/rust-delegate) |
 | der | 0.7.10 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/der) |
-| der | 0.8.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
+| der | 0.8.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | der-parser | 10.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/rusticata/der-parser.git) |
-| der_derive | 0.7.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/der/derive) |
-| deranged | 0.5.8 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/deranged) |
+| der_derive | 0.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
+| deranged | 0.5.9 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/deranged) |
 | derive_builder | 0.20.2 | MIT OR Apache-2.0 | [Link](https://github.com/colin-kiegel/rust-derive-builder) |
 | derive_builder_core | 0.20.2 | MIT OR Apache-2.0 | [Link](https://github.com/colin-kiegel/rust-derive-builder) |
 | derive_builder_macro | 0.20.2 | MIT OR Apache-2.0 | [Link](https://github.com/colin-kiegel/rust-derive-builder) |
@@ -282,28 +277,28 @@ source version and its SHA-256.
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/dyn-clone) |
 | eax | 0.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/AEADs) |
 | ecdsa | 0.16.9 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures/tree/master/ecdsa) |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures) |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures) |
 | ed25519 | 2.2.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures/tree/master/ed25519) |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures) |
 | ed25519-dalek | 2.2.0 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) |
-| either | 1.18.0 | MIT OR Apache-2.0 | [Link](https://github.com/rayon-rs/either) |
+| either | 1.19.0 | MIT OR Apache-2.0 | [Link](https://github.com/rayon-rs/either) |
 | elliptic-curve | 0.13.8 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits/tree/master/elliptic-curve) |
-| elliptic-curve | 0.14.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits) |
-| embed-resource | 3.0.11 | MIT | [Link](https://github.com/nabijaczleweli/rust-embed-resource) |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits) |
+| embed-resource | 3.0.12 | MIT | [Link](https://github.com/nabijaczleweli/rust-embed-resource) |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 | [Link](https://github.com/nvzqz/embed-plist-rs) |
 | encode_unicode | 1.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/tormol/encode_unicode) |
-| encoding_rs | 0.8.41 | (Apache-2.0 OR MIT) AND BSD-3-Clause | [Link](https://github.com/hsivonen/encoding_rs) |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | [Link](https://github.com/hsivonen/encoding_rs) |
 | endi | 1.1.1 | MIT | [Link](https://github.com/zeenix/endi) |
-| enum-assoc | 1.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/Eolu/enum-assoc) |
+| enum-assoc | 1.4.2 | MIT OR Apache-2.0 | [Link](https://github.com/Eolu/enum-assoc) |
 | enum_dispatch | 0.3.13 | MIT OR Apache-2.0 | [Link](https://gitlab.com/antonok/enum_dispatch) |
 | enumflags2 | 0.7.12 | MIT OR Apache-2.0 | [Link](https://github.com/meithecatte/enumflags2) |
 | enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | [Link](https://github.com/meithecatte/enumflags2) |
 | env_filter | 0.1.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-cli/env_logger) |
-| equivalent | 1.0.2 | Apache-2.0 OR MIT | [Link](https://github.com/indexmap-rs/equivalent) |
+| equivalent | 1.0.3 | Apache-2.0 OR MIT | [Link](https://github.com/indexmap-rs/equivalent) |
 | erased-serde | 0.3.31 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/erased-serde) |
-| erased-serde | 0.4.10 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/erased-serde) |
-| errno | 0.3.14 | MIT OR Apache-2.0 | [Link](https://github.com/lambda-fairy/rust-errno) |
+| erased-serde | 0.4.11 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/erased-serde) |
+| errno | 0.3.15 | MIT OR Apache-2.0 | [Link](https://github.com/lambda-fairy/rust-errno) |
 | error-code | 3.4.0 | BSL-1.0 | [Link](https://github.com/DoumanAsh/error-code) |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/event-listener) |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/event-listener-strategy) |
@@ -322,8 +317,8 @@ source version and its SHA-256.
 | file-id | 0.2.3 | MIT OR Apache-2.0 | [Link](https://github.com/notify-rs/notify.git) |
 | filedescriptor | 0.8.3 | MIT | [Link](https://github.com/wezterm/wezterm) |
 | filetime | 0.2.30 | MIT/Apache-2.0 | [Link](https://github.com/alexcrichton/filetime) |
-| find-msvc-tools | 0.1.12 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cc-rs) |
-| fixedbitset | 0.5.7 | MIT OR Apache-2.0 | [Link](https://github.com/petgraph/fixedbitset) |
+| find-msvc-tools | 0.1.17 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/cc-rs) |
+| fixedbitset | 0.5.9 | MIT OR Apache-2.0 | [Link](https://github.com/petgraph/fixedbitset) |
 | flagset | 0.4.7 | Apache-2.0 | [Link](https://github.com/enarx/flagset) |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/flate2-rs) |
 | fnv | 1.0.7 | Apache-2.0 / MIT | [Link](https://github.com/servo/rust-fnv) |
@@ -335,18 +330,18 @@ source version and its SHA-256.
 | foreign-types-shared | 0.1.1 | MIT/Apache-2.0 | [Link](https://github.com/sfackler/foreign-types) |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | [Link](https://github.com/sfackler/foreign-types) |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | [Link](https://github.com/servo/rust-url) |
-| fs-set-times | 0.20.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/fs-set-times) |
+| fs-set-times | 0.20.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/fs-set-times) |
 | fs_extra | 1.3.0 | MIT | [Link](https://github.com/webdesus/fs_extra) |
 | funty | 2.0.0 | MIT | [Link](https://github.com/myrrlyn/funty) |
 | fuser | 0.17.0 | MIT | [Link](https://github.com/cberner/fuser) |
 | futures | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
-| futures-buffered | 0.2.13 | MIT | [Link](https://github.com/conradludgate/futures-buffered) |
+| futures-buffered | 0.2.14 | MIT | [Link](https://github.com/conradludgate/futures-buffered) |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
 | futures-concurrency | 7.7.1 | MIT OR Apache-2.0 | [Link](https://github.com/yoshuawuyts/futures-concurrency) |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
 | futures-executor | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
-| futures-lite | 2.6.1 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/futures-lite) |
+| futures-lite | 2.7.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/futures-lite) |
 | futures-macro | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/futures-rs) |
@@ -366,7 +361,8 @@ source version and its SHA-256.
 | gethostname | 1.1.0 | Apache-2.0 | [Link](https://codeberg.org/swsnr/gethostname.rs.git) |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/getrandom) |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/getrandom) |
-| getrandom | 0.4.3 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/getrandom) |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/getrandom) |
+| getset | 0.1.7 | MIT | [Link](https://github.com/jbaublitz/getset) |
 | ghash | 0.5.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/universal-hashes) |
 | ghash | 0.6.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/universal-hashes) |
 | gif | 0.14.2 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image-gif) |
@@ -376,9 +372,8 @@ source version and its SHA-256.
 | glib-macros | 0.18.5 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
 | glib-sys | 0.18.1 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
 | glob | 0.3.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/glob) |
-| globset | 0.4.21 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/ripgrep/tree/master/crates/globset) |
-| gloo-timers | 0.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/rustwasm/gloo/tree/master/crates/timers) |
-| gloo-timers | 0.4.0 | MIT OR Apache-2.0 | [Link](https://github.com/rustwasm/gloo/tree/master/crates/timers) |
+| globset | 0.4.22 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/ripgrep/tree/master/crates/globset) |
+| gloo-timers | 0.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/rustwasm/gloo/tree/master/crates/timers) |
 | gobject-sys | 0.18.0 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
 | gopenpgp-sys | 0.3.9 | MIT | [Link](https://github.com/ProtonMail/proton-crypto-rs) |
 | group | 0.13.0 | MIT/Apache-2.0 | [Link](https://github.com/zkcrypto/group) |
@@ -386,14 +381,13 @@ source version and its SHA-256.
 | gtk | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk3-rs) |
 | gtk-sys | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk3-rs) |
 | gtk3-macros | 0.18.2 | MIT | [Link](https://github.com/gtk-rs/gtk3-rs) |
-| h2 | 0.4.20 | MIT | [Link](https://github.com/hyperium/h2) |
+| h2 | 0.4.21 | MIT | [Link](https://github.com/hyperium/h2) |
 | half | 2.7.1 | MIT OR Apache-2.0 | [Link](https://github.com/VoidStarKat/half-rs) |
 | hash32 | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/japaric/hash32) |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
-| hashbrown | 0.16.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
-| hashbrown | 0.17.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
+| hashbrown | 0.17.2 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/hashbrown) |
 | hashlink | 0.9.1 | MIT OR Apache-2.0 | [Link](https://github.com/kyren/hashlink) |
 | heapless | 0.7.17 | MIT OR Apache-2.0 | [Link](https://github.com/japaric/heapless) |
 | heck | 0.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/withoutboats/heck) |
@@ -401,72 +395,72 @@ source version and its SHA-256.
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 | [Link](https://github.com/hermit-os/hermit-rs) |
 | hex | 0.4.3 | MIT OR Apache-2.0 | [Link](https://github.com/KokaKiwi/rust-hex) |
 | hex-literal | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
-| hickory-proto | 0.26.3 | MIT OR Apache-2.0 | [Link](https://github.com/hickory-dns/hickory-dns) |
+| hickory-proto | 0.26.4 | MIT OR Apache-2.0 | [Link](https://github.com/hickory-dns/hickory-dns) |
 | hkdf | 0.12.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/KDFs/) |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/KDFs/) |
 | hmac | 0.12.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/MACs) |
 | hmac | 0.13.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/MACs) |
 | hound | 3.5.1 | Apache-2.0 | [Link](https://github.com/ruuda/hound) |
 | html5ever | 0.38.0 | MIT OR Apache-2.0 | [Link](https://github.com/servo/html5ever) |
-| http | 1.5.0 | MIT OR Apache-2.0 | [Link](https://github.com/hyperium/http) |
+| http | 1.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/hyperium/http) |
 | http-body | 1.1.0 | MIT | [Link](https://github.com/hyperium/http-body) |
 | http-body-util | 0.1.5 | MIT | [Link](https://github.com/hyperium/http-body) |
-| http-range | 0.1.5 | MIT | [Link](https://github.com/bancek/rust-http-range.git) |
+| http-range | 0.1.6 | MIT | [Link](https://github.com/bancek/rust-http-range.git) |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | [Link](https://github.com/seanmonstar/httparse) |
 | httpdate | 1.0.3 | MIT OR Apache-2.0 | [Link](https://github.com/pyfisch/httpdate) |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hybrid-array) |
-| hyper | 1.12.0 | MIT | [Link](https://github.com/hyperium/hyper) |
-| hyper-rustls | 0.27.9 | Apache-2.0 OR ISC OR MIT | [Link](https://github.com/rustls/hyper-rustls) |
+| hyper | 1.13.1 | MIT | [Link](https://github.com/hyperium/hyper) |
+| hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | [Link](https://github.com/rustls/hyper-rustls) |
 | hyper-tls | 0.6.0 | MIT/Apache-2.0 | [Link](https://github.com/hyperium/hyper-tls) |
-| hyper-util | 0.1.21 | MIT | [Link](https://github.com/hyperium/hyper-util) |
+| hyper-util | 0.1.22 | MIT | [Link](https://github.com/hyperium/hyper-util) |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | [Link](https://github.com/strawlab/iana-time-zone) |
 | iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/strawlab/iana-time-zone) |
 | ico | 0.5.0 | MIT | [Link](https://github.com/mdsteele/rust-ico) |
-| icu_collections | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_locale_core | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_normalizer | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_normalizer_data | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_properties | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_properties_data | 2.3.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| icu_provider | 2.3.1 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_collections | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_locale_core | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_normalizer | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_normalizer_data | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_properties | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_properties_data | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| icu_provider | 2.4.0 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
 | idea | 0.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/block-ciphers) |
 | ident_case | 1.0.1 | MIT/Apache-2.0 | [Link](https://github.com/TedDriggs/ident_case) |
 | identity-hash | 0.1.0 | Apache-2.0 OR MIT | [Link](https://github.com/offsetting/identity-hash) |
 | idna | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/servo/rust-url/) |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT | [Link](https://github.com/hsivonen/idna_adapter) |
-| igd-next | 0.17.1 | MIT | [Link](https://github.com/dariusc93/rust-igd) |
+| igd-next | 0.18.0 | MIT | [Link](https://github.com/dariusc93/rust-igd) |
 | image | 0.25.10 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image) |
-| image-webp | 0.2.4 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image-webp) |
+| image-webp | 0.2.5 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image-webp) |
 | image_hasher | 3.1.1 | MIT OR Apache-2.0 | [Link](http://github.com/qarmin/img_hash) |
 | indexmap | 1.9.3 | Apache-2.0 OR MIT | [Link](https://github.com/bluss/indexmap) |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT | [Link](https://github.com/indexmap-rs/indexmap) |
 | indicatif | 0.18.6 | MIT | [Link](https://github.com/console-rs/indicatif) |
-| indoc | 2.0.7 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/indoc) |
+| indoc | 2.0.8 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/indoc) |
 | infer | 0.19.0 | MIT | [Link](https://github.com/bojand/infer) |
 | inotify | 0.11.5 | ISC | [Link](https://github.com/hannobraun/inotify-rs) |
 | inotify-sys | 0.1.8 | ISC | [Link](https://github.com/hannobraun/inotify-sys) |
 | inout | 0.1.4 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
-| inout | 0.2.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
+| inout | 0.2.6 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | inplace-vec-builder | 0.1.1 | MIT OR Apache-2.0 | [Link](https://github.com/rklaehn/inplace-vec-builder) |
-| instability | 0.3.13 | MIT | [Link](https://github.com/ratatui/instability) |
+| instability | 0.3.14 | MIT | [Link](https://github.com/ratatui/instability) |
 | instant | 0.1.13 | BSD-3-Clause | [Link](https://github.com/sebcrozet/instant) |
-| io-extras | 0.19.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/io-extras) |
+| io-extras | 0.19.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/io-extras) |
 | io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/io-lifetimes) |
-| io-lifetimes | 3.0.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/io-lifetimes) |
+| io-lifetimes | 3.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/io-lifetimes) |
 | ipconfig | 0.3.4 | MIT/Apache-2.0 | [Link](https://github.com/liranringel/ipconfig) |
-| ipnet | 2.12.2 | MIT OR Apache-2.0 | [Link](https://github.com/krisprice/ipnet) |
-| iroh | 1.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
-| iroh-base | 1.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
+| ipnet | 2.12.3 | MIT OR Apache-2.0 | [Link](https://github.com/krisprice/ipnet) |
+| iroh | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
+| iroh-base | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
 | iroh-blobs | 0.103.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-blobs) |
-| iroh-dns | 1.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
+| iroh-dns | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
 | iroh-docs | 0.101.0 | MIT/Apache-2.0 | [Link](https://github.com/n0-computer/iroh-docs) |
 | iroh-gossip | 0.101.0 | MIT/Apache-2.0 | [Link](https://github.com/n0-computer/iroh-gossip) |
 | iroh-io | 0.6.2 | Apache-2.0 OR MIT | [Link](https://github.com/n0-computer/iroh) |
 | iroh-mainline-address-lookup | 0.4.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-address-lookups) |
 | iroh-mdns-address-lookup | 0.4.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-address-lookups) |
-| iroh-metrics | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-metrics) |
+| iroh-metrics | 1.0.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-metrics) |
 | iroh-metrics-derive | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-metrics) |
-| iroh-relay | 1.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
+| iroh-relay | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
 | iroh-tickets | 1.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-tickets) |
 | iroh-util | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh-util) |
 | irpc | 0.17.0 | Apache-2.0/MIT | [Link](https://github.com/n0-computer/irpc) |
@@ -474,14 +468,19 @@ source version and its SHA-256.
 | is-docker | 0.2.0 | MIT | [Link](https://github.com/TheLarkInn/is-docker) |
 | is-wsl | 0.4.0 | MIT | [Link](https://github.com/TheLarkInn/is-wsl) |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Link](https://github.com/polyfill-rs/is_terminal_polyfill) |
-| itertools | 0.10.5 | MIT/Apache-2.0 | [Link](https://github.com/rust-itertools/itertools) |
+| itertools | 0.13.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-itertools/itertools) |
 | itertools | 0.14.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-itertools/itertools) |
-| itoa | 1.0.18 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/itoa) |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/itoa) |
 | javascriptcore-rs | 1.1.2 | MIT | [Link](https://github.com/tauri-apps/javascriptcore-rs) |
 | javascriptcore-rs-sys | 1.1.1 | MIT | [Link](https://github.com/tauri-apps/javascriptcore-rs) |
-| jiff | 1.0.2 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
-| jiff-core | 1.0.1 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
-| jiff-static | 1.0.2 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff | 0.2.46 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff | 1.1.0 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-core | 0.1.8 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-core | 1.1.0 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-static | 0.2.46 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-static | 1.1.0 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-tzdb | 0.1.10 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
+| jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/jiff) |
 | jni | 0.21.1 | MIT/Apache-2.0 | [Link](https://github.com/jni-rs/jni-rs) |
 | jni | 0.22.4 | MIT OR Apache-2.0 | [Link](https://github.com/jni-rs/jni-rs) |
 | jni-macros | 0.22.4 | MIT OR Apache-2.0 | [Link](https://github.com/jni-rs/jni-rs) |
@@ -489,12 +488,12 @@ source version and its SHA-256.
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/jni-rs/jni-sys) |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/jni-rs/jni-sys) |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/jobserver-rs) |
-| js-sys | 0.3.105 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
+| js-sys | 0.3.107 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
 | json-patch | 3.0.1 | MIT/Apache-2.0 | [Link](https://github.com/idubrov/json-patch) |
 | jsonptr | 0.6.3 | MIT OR Apache-2.0 | [Link](https://github.com/chanced/jsonptr) |
 | jsonwebtoken | 10.4.0 | MIT | [Link](https://github.com/Keats/jsonwebtoken) |
 | k256 | 0.13.4 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves/tree/master/k256) |
-| kasuari | 0.4.12 | MIT OR Apache-2.0 | [Link](https://github.com/ratatui/kasuari) |
+| kasuari | 0.4.13 | MIT OR Apache-2.0 | [Link](https://github.com/ratatui/kasuari) |
 | keccak | 0.1.6 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/sponges/tree/master/keccak) |
 | keccak | 0.2.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/sponges) |
 | kem | 0.3.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits) |
@@ -502,34 +501,34 @@ source version and its SHA-256.
 | keyring | 3.6.3 | MIT OR Apache-2.0 | [Link](https://github.com/hwchen/keyring-rs.git) |
 | kqueue | 1.2.1 | MIT | [Link](https://gitlab.com/rust-kqueue/rust-kqueue) |
 | kqueue-sys | 1.1.2 | MIT | [Link](https://gitlab.com/rust-kqueue/rust-kqueue-sys) |
-| lazy-regex | 3.6.1 | MIT | [Link](https://github.com/Canop/lazy-regex) |
-| lazy-regex-proc_macros | 3.6.1 | MIT | [Link](https://github.com/Canop/lazy-regex/tree/main/src/proc_macros) |
+| lazy-regex | 3.6.2 | MIT | [Link](https://github.com/Canop/lazy-regex) |
+| lazy-regex-proc_macros | 3.6.2 | MIT | [Link](https://github.com/Canop/lazy-regex/tree/main/src/proc_macros) |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang-nursery/lazy-static.rs) |
 | libappindicator | 0.9.0 | Apache-2.0 OR MIT | n/a |
 | libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT | n/a |
-| libbz2-rs-sys | 0.2.5 | bzip2-1.0.6 | [Link](https://github.com/trifectatechfoundation/libbzip2-rs) |
-| libc | 0.2.191 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/libc) |
+| libbz2-rs-sys | 0.2.7 | bzip2-1.0.6 | [Link](https://github.com/trifectatechfoundation/libbzip2-rs) |
+| libc | 0.2.192 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/libc) |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT | [Link](https://github.com/diwic/dbus-rs) |
 | libloading | 0.7.4 | ISC | [Link](https://github.com/nagisa/rust_libloading/) |
 | libloading | 0.8.9 | ISC | [Link](https://github.com/nagisa/rust_libloading/) |
 | libm | 0.2.16 | MIT | [Link](https://github.com/rust-lang/compiler-builtins) |
-| libredox | 0.1.23 | MIT | [Link](https://gitlab.redox-os.org/redox-os/libredox.git) |
+| libredox | 0.1.25 | MIT | [Link](https://gitlab.redox-os.org/redox-os/libredox.git) |
 | libsqlite3-sys | 0.30.1 | MIT | [Link](https://github.com/rusqlite/rusqlite) |
 | libssh2-sys | 0.3.4 | MIT OR Apache-2.0 | [Link](https://github.com/alexcrichton/ssh2-rs) |
-| libunftp | 0.25.1 | Apache-2.0 | [Link](https://github.com/Cloudinvoke/libunftp) |
+| libunftp | 0.27.1 | Apache-2.0 | [Link](https://github.com/Cloudinvoke/libunftp) |
 | libz-sys | 1.1.33 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/libz-sys) |
 | line-clipping | 0.3.8 | MIT OR Apache-2.0 | [Link](https://github.com/ratatui/line-clipping) |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/linux-raw-sys) |
 | litemap | 0.8.3 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| litrs | 1.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/LukasKalbertodt/litrs) |
+| litrs | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/LukasKalbertodt/litrs) |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | [Link](https://github.com/Amanieu/parking_lot) |
 | log | 0.4.35 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/log) |
-| loom | 0.7.2 | MIT | [Link](https://github.com/tokio-rs/loom) |
-| lru | 0.18.4 | MIT | [Link](https://github.com/jeromefroe/lru-rs.git) |
+| loom | 0.7.3 | MIT | [Link](https://github.com/tokio-rs/loom) |
+| lru | 0.18.5 | MIT | [Link](https://github.com/jeromefroe/lru-rs.git) |
+| lru | 0.19.2 | MIT | [Link](https://github.com/jeromefroe/lru-rs.git) |
 | lru | 0.7.8 | MIT | [Link](https://github.com/jeromefroe/lru-rs.git) |
-| lru-slab | 0.1.2 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/Ralith/lru-slab) |
-| lzma-rust2 | 0.23.0 | Apache-2.0 | [Link](https://github.com/hasenbanck/lzma-rust2/) |
-| lzma-rust2 | 0.25.0 | Apache-2.0 | [Link](https://github.com/hasenbanck/lzma-rust2/) |
+| lru-slab | 0.1.3 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/Ralith/lru-slab) |
+| lzma-rust2 | 0.26.0 | Apache-2.0 | [Link](https://github.com/hasenbanck/lzma-rust2/) |
 | lzma-sys | 0.1.20 | MIT/Apache-2.0 | [Link](https://github.com/alexcrichton/xz2-rs) |
 | mac-addr | 0.3.0 | MIT | [Link](https://github.com/shellrow/mac-addr) |
 | mac-notification-sys | 0.6.15 | MIT/Apache-2.0 | [Link](https://github.com/h4llow3En/mac-notification-sys) |
@@ -541,57 +540,52 @@ source version and its SHA-256.
 | md-5 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | md4 | 0.10.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | md5 | 0.8.1 | Apache-2.0 OR MIT | [Link](https://github.com/stainless-steel/md5) |
-| memchr | 2.8.3 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/memchr) |
+| memchr | 2.8.4 | Unlicense OR MIT | [Link](https://github.com/BurntSushi/memchr) |
 | memoffset | 0.9.1 | MIT | [Link](https://github.com/Gilnaa/memoffset) |
-| mime | 0.3.17 | MIT OR Apache-2.0 | [Link](https://github.com/hyperium/mime) |
+| mime | 0.3.18 | MIT OR Apache-2.0 | [Link](https://github.com/hyperium/mime) |
 | mime_guess | 2.0.5 | MIT | [Link](https://github.com/abonander/mime_guess) |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 | [Link](https://github.com/Alexhuszagh/minimal-lexical) |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | [Link](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | [Link](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) |
-| mio | 1.2.4 | MIT | [Link](https://github.com/tokio-rs/mio) |
-| ml-kem | 0.3.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/KEMs) |
-| module-lattice | 0.2.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/KEMs) |
-| moka | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | [Link](https://github.com/moka-rs/moka) |
+| mio | 1.2.5 | MIT | [Link](https://github.com/tokio-rs/mio) |
+| ml-dsa | 0.1.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures) |
+| ml-kem | 0.3.4 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/KEMs) |
+| module-lattice | 0.2.4 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/KEMs) |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | [Link](https://github.com/awxkee/moxcms.git) |
 | muda | 0.19.3 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/muda) |
 | multimap | 0.10.1 | MIT OR Apache-2.0 | [Link](https://github.com/havarnov/multimap) |
-| multiversion | 0.9.0 | MIT OR Apache-2.0 | [Link](https://github.com/calebzulawski/multiversion) |
-| multiversion-macros | 0.9.0 | MIT OR Apache-2.0 | [Link](https://github.com/calebzulawski/multiversion) |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/hsivonen/multiversion_no_op) |
 | n0-dns-resolver | 0.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
 | n0-error | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-error) |
 | n0-error-macros | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-error) |
 | n0-future | 0.3.2 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-future) |
 | n0-mainline | 0.5.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-mainline) |
-| n0-watcher | 1.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-watcher) |
+| n0-watcher | 1.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/n0-watcher) |
 | native-tls | 0.2.18 | MIT OR Apache-2.0 | [Link](https://github.com/rust-native-tls/rust-native-tls) |
 | ndk | 0.9.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-mobile/ndk) |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-windowing/android-ndk-rs) |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | [Link](https://github.com/rust-mobile/ndk) |
 | nested_enum_utils | 0.2.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/nested-enum-utils) |
-| netdev | 0.45.1 | MIT | [Link](https://github.com/shellrow/netdev) |
-| netdev | 0.46.2 | MIT | [Link](https://github.com/shellrow/netdev) |
-| netlink-packet-core | 0.8.2 | MIT | [Link](https://github.com/rust-netlink/netlink-packet-core) |
+| netdev | 0.48.1 | MIT | [Link](https://github.com/shellrow/netdev) |
 | netlink-packet-core | 0.9.0 | MIT | [Link](https://github.com/rust-netlink/netlink-packet-core) |
-| netlink-packet-route | 0.31.0 | MIT | [Link](https://github.com/rust-netlink/netlink-packet-route) |
 | netlink-packet-route | 0.33.0 | MIT | [Link](https://github.com/rust-netlink/netlink-packet-route) |
-| netlink-proto | 0.12.2 | MIT | [Link](https://github.com/rust-netlink/netlink-proto) |
-| netlink-sys | 0.8.8 | MIT | [Link](https://github.com/rust-netlink/netlink-sys) |
+| netlink-proto | 0.13.0 | MIT | [Link](https://github.com/rust-netlink/netlink-proto) |
 | netlink-sys | 0.9.0 | MIT | [Link](https://github.com/rust-netlink/netlink-sys) |
-| netwatch | 0.19.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/net-tools) |
+| netwatch | 0.20.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/net-tools) |
 | new_debug_unreachable | 1.0.6 | MIT | [Link](https://github.com/mbrubeck/rust-debug-unreachable) |
 | nix | 0.28.0 | MIT | [Link](https://github.com/nix-rust/nix) |
 | nix | 0.30.1 | MIT | [Link](https://github.com/nix-rust/nix) |
 | nix | 0.31.4 | MIT | [Link](https://github.com/nix-rust/nix) |
+| nix | 0.32.0 | MIT | [Link](https://github.com/nix-rust/nix) |
 | nom | 7.1.3 | MIT | [Link](https://github.com/Geal/nom) |
 | nom | 8.0.0 | MIT | [Link](https://github.com/rust-bakery/nom) |
-| noq | 1.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
-| noq-proto | 1.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
-| noq-udp | 1.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
-| notify | 8.2.2 | CC0-1.0 | [Link](https://github.com/notify-rs/notify.git) |
-| notify-debouncer-full | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/notify-rs/notify.git) |
+| noq | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
+| noq-proto | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
+| noq-udp | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/noq) |
+| notify | 9.0.1 | CC0-1.0 | [Link](https://github.com/notify-rs/notify.git) |
+| notify-debouncer-full | 0.8.0 | MIT OR Apache-2.0 | [Link](https://github.com/notify-rs/notify.git) |
 | notify-rust | 4.18.0 | MIT OR Apache-2.0 | [Link](https://github.com/hoodie/notify-rust) |
-| notify-types | 2.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/notify-rs/notify.git) |
+| notify-types | 2.3.1 | MIT OR Apache-2.0 | [Link](https://github.com/notify-rs/notify.git) |
 | nu-ansi-term | 0.50.3 | MIT | [Link](https://github.com/nushell/nu-ansi-term) |
 | num | 0.4.3 | MIT OR Apache-2.0 | [Link](https://github.com/rust-num/num) |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 | [Link](https://github.com/rust-num/num-bigint) |
@@ -605,9 +599,9 @@ source version and its SHA-256.
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | [Link](https://github.com/rust-num/num-traits) |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | [Link](https://github.com/illicitonion/num_enum) |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | [Link](https://github.com/illicitonion/num_enum) |
-| num_threads | 0.1.7 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/num_threads) |
+| num_threads | 0.1.8 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/num_threads) |
 | oauth2 | 5.0.0 | MIT OR Apache-2.0 | [Link](https://github.com/ramosbugs/oauth2-rs) |
-| objc2 | 0.6.4 | MIT | [Link](https://github.com/madsmtm/objc2) |
+| objc2 | 0.6.5 | MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-cloud-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-core-data | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
@@ -617,13 +611,11 @@ source version and its SHA-256.
 | objc2-core-location | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
-| objc2-core-wlan | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-encode | 4.1.0 | MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-foundation | 0.3.2 | MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-security | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
-| objc2-security-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-system-configuration | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/madsmtm/objc2) |
@@ -635,7 +627,6 @@ source version and its SHA-256.
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | [Link](https://github.com/polyfill-rs/once_cell_polyfill) |
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
 | open | 5.4.5 | MIT | [Link](https://github.com/Byron/open-rs) |
-| openidconnect | 4.0.1 | MIT | [Link](https://github.com/ramosbugs/openidconnect-rs) |
 | openssl | 0.10.82 | Apache-2.0 | [Link](https://github.com/rust-openssl/rust-openssl) |
 | openssl-macros | 0.1.1 | MIT/Apache-2.0 | n/a |
 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/openssl-probe) |
@@ -644,13 +635,13 @@ source version and its SHA-256.
 | option-ext | 0.2.0 | MPL-2.0 | [Link](https://github.com/soc/option-ext.git) |
 | ordered-float | 2.10.1 | MIT | [Link](https://github.com/reem/rust-ordered-float) |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/danieldg/ordered-stream) |
-| os_pipe | 1.2.3 | MIT | [Link](https://github.com/oconnor663/os_pipe.rs) |
+| os_pipe | 1.2.4 | MIT | [Link](https://github.com/oconnor663/os_pipe.rs) |
 | p256 | 0.13.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves/tree/master/p256) |
 | p256 | 0.14.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
 | p384 | 0.13.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves/tree/master/p384) |
 | p384 | 0.14.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
 | p521 | 0.13.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves/tree/master/p521) |
-| p521 | 0.14.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
+| p521 | 0.14.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
 | page_size | 0.6.0 | MIT/Apache-2.0 | [Link](https://github.com/Elzair/page_size_rs) |
 | pageant | 0.2.5 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
 | pango | 0.18.3 | MIT | [Link](https://github.com/gtk-rs/gtk-rs-core) |
@@ -663,7 +654,6 @@ source version and its SHA-256.
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | [Link](https://github.com/Amanieu/parking_lot) |
 | password-hash | 0.5.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits/tree/master/password-hash) |
 | password-hash | 0.6.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits) |
-| paste | 1.0.15 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/paste) |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2) |
 | pbkdf2 | 0.13.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/password-hashes) |
 | pem | 3.0.6 | MIT | [Link](https://github.com/jcreekmore/pem-rs.git) |
@@ -672,7 +662,7 @@ source version and its SHA-256.
 | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | [Link](https://github.com/servo/rust-url/) |
 | petgraph | 0.8.3 | MIT OR Apache-2.0 | [Link](https://github.com/petgraph/petgraph) |
-| pgp | 0.21.0 | MIT OR Apache-2.0 | [Link](https://github.com/rpgp/rpgp) |
+| pgp | 0.22.1 | MIT OR Apache-2.0 | [Link](https://github.com/rpgp/rpgp) |
 | pharos | 0.5.3 | Unlicense | [Link](https://github.com/najamelan/pharos) |
 | phc | 0.6.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | phf | 0.13.1 | MIT | [Link](https://github.com/rust-phf/rust-phf) |
@@ -680,21 +670,20 @@ source version and its SHA-256.
 | phf_generator | 0.13.1 | MIT | [Link](https://github.com/rust-phf/rust-phf) |
 | phf_macros | 0.13.1 | MIT | [Link](https://github.com/rust-phf/rust-phf) |
 | phf_shared | 0.13.1 | MIT | [Link](https://github.com/rust-phf/rust-phf) |
-| pin-project | 1.1.13 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project) |
-| pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project) |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project-lite) |
+| pin-project | 1.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project) |
+| pin-project-internal | 1.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project) |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/pin-project-lite) |
 | piper | 0.2.5 | MIT OR Apache-2.0 | [Link](https://github.com/smol-rs/piper) |
 | pkcs1 | 0.7.5 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/pkcs1) |
 | pkcs1 | 0.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
-| pkcs5 | 0.7.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/pkcs5) |
 | pkcs5 | 0.8.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | pkcs8 | 0.10.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/pkcs8) |
 | pkcs8 | 0.11.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/pkg-config-rs) |
-| plist | 1.10.1 | MIT | [Link](https://github.com/ebarnard/rust-plist/) |
+| plist | 1.10.5 | MIT | [Link](https://github.com/ebarnard/rust-plist/) |
 | png | 0.17.16 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image-png) |
 | png | 0.18.1 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/image-png) |
-| polling | 3.11.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/polling) |
+| polling | 3.12.0 | Apache-2.0 OR MIT | [Link](https://github.com/smol-rs/polling) |
 | poly1305 | 0.8.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/universal-hashes) |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/universal-hashes) |
 | polyval | 0.6.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/universal-hashes) |
@@ -702,17 +691,18 @@ source version and its SHA-256.
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/portable-atomic) |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/portable-atomic-util) |
 | portable-pty | 0.9.0 | MIT | [Link](https://github.com/wezterm/wezterm) |
-| portmapper | 0.19.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/net-tools) |
+| portmapper | 0.20.3 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/net-tools) |
 | positioned-io | 0.3.5 | MIT | [Link](https://github.com/vasi/positioned-io) |
 | posix-acl | 1.2.0 | MIT | [Link](https://github.com/intgr/posix-acl) |
 | postcard | 1.1.3 | MIT OR Apache-2.0 | [Link](https://github.com/jamesmunns/postcard) |
 | postcard-derive | 0.2.2 | MIT OR Apache-2.0 | [Link](https://github.com/jamesmunns/postcard) |
 | potential_utf | 0.1.6 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| powerfmt | 0.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/powerfmt) |
-| ppmd-rust | 1.4.1 | CC0-1.0 OR MIT-0 | [Link](https://github.com/hasenbanck/ppmd-rust) |
+| powerfmt | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/jhpratt/powerfmt) |
+| ppmd-rust | 1.6.0 | CC0-1.0 OR MIT-0 | [Link](https://github.com/hasenbanck/ppmd-rust) |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | [Link](https://github.com/cryptocorrosion/cryptocorrosion) |
 | precomputed-hash | 0.1.1 | MIT | [Link](https://github.com/emilio/precomputed-hash) |
 | prettyplease | 0.2.37 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/prettyplease) |
+| prettyplease | 0.3.0 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/prettyplease) |
 | primal-check | 0.3.4 | MIT OR Apache-2.0 | [Link](https://github.com/huonw/primal) |
 | primefield | 0.14.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
 | primeorder | 0.13.6 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves/tree/master/primeorder) |
@@ -727,13 +717,13 @@ source version and its SHA-256.
 | proc-macro-hack | 0.5.20+deprecated | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/proc-macro-hack) |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/proc-macro2) |
 | prometheus | 0.14.0 | Apache-2.0 | [Link](https://github.com/tikv/rust-prometheus) |
-| prost | 0.14.4 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
-| prost-build | 0.14.4 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
-| prost-derive | 0.14.4 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
+| prost | 0.14.6 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
+| prost-build | 0.14.6 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
+| prost-derive | 0.14.6 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
 | prost-reflect | 0.16.5 | MIT OR Apache-2.0 | [Link](https://github.com/andrewhickman/prost-reflect) |
 | prost-reflect-build | 0.16.1 | MIT OR Apache-2.0 | [Link](https://github.com/andrewhickman/prost-reflect) |
 | prost-reflect-derive | 0.16.1 | MIT OR Apache-2.0 | [Link](https://github.com/andrewhickman/prost-reflect) |
-| prost-types | 0.14.4 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
+| prost-types | 0.14.6 | Apache-2.0 | [Link](https://github.com/tokio-rs/prost) |
 | proton-crypto | 0.14.1 | MIT | [Link](https://github.com/ProtonMail/proton-crypto-rs) |
 | proton-crypto-account | 0.20.1 | MIT | [Link](https://github.com/ProtonMail/proton-crypto-rs) |
 | proton-rpgp | 0.9.0 | MIT | [Link](https://github.com/ProtonMail/proton-crypto-rs) |
@@ -746,17 +736,18 @@ source version and its SHA-256.
 | quick-xml | 0.42.0 | MIT | [Link](https://github.com/tafia/quick-xml) |
 | quote | 1.0.47 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/quote) |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [Link](https://github.com/r-efi/r-efi) |
-| r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [Link](https://github.com/r-efi/r-efi) |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [Link](https://github.com/r-efi/r-efi) |
 | radium | 0.7.0 | MIT | [Link](https://github.com/bitvecto-rs/radium) |
-| rand | 0.10.3 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
+| rand | 0.10.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand | 0.8.8 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand | 0.9.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
+| rand_chacha | 0.10.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand_chacha | 0.3.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand_core) |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rand) |
-| rand_pcg | 0.10.2 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rngs) |
+| rand_pcg | 0.10.3 | MIT OR Apache-2.0 | [Link](https://github.com/rust-random/rngs) |
 | range-collections | 0.4.6 | MIT OR Apache-2.0 | [Link](https://github.com/rklaehn/range-collections) |
 | ratatui | 0.30.2 | MIT | [Link](https://github.com/ratatui/ratatui) |
 | ratatui-core | 0.1.2 | MIT | [Link](https://github.com/ratatui/ratatui) |
@@ -764,17 +755,17 @@ source version and its SHA-256.
 | ratatui-macros | 0.7.2 | MIT | [Link](https://github.com/ratatui/ratatui) |
 | ratatui-widgets | 0.3.2 | MIT | [Link](https://github.com/ratatui/ratatui) |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/rust-windowing/raw-window-handle) |
-| rcgen | 0.14.10 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rcgen) |
+| rcgen | 0.14.12 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rcgen) |
 | redb | 3.1.3 | MIT OR Apache-2.0 | [Link](https://github.com/cberner/redb) |
-| redb | 4.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/cberner/redb) |
+| redb | 4.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/cberner/redb) |
 | redox_syscall | 0.2.16 | MIT | [Link](https://gitlab.redox-os.org/redox-os/syscall) |
 | redox_syscall | 0.5.18 | MIT | [Link](https://gitlab.redox-os.org/redox-os/syscall) |
 | redox_users | 0.4.6 | MIT | [Link](https://gitlab.redox-os.org/redox-os/users) |
-| redox_users | 0.5.2 | MIT | [Link](https://gitlab.redox-os.org/redox-os/users) |
+| redox_users | 0.5.3 | MIT | [Link](https://gitlab.redox-os.org/redox-os/users) |
 | reed-solomon-erasure | 6.0.0 | MIT | [Link](https://github.com/darrenldl/reed-solomon-erasure) |
 | ref-cast | 1.0.27 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/ref-cast) |
 | ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/ref-cast) |
-| reflink-copy | 0.1.30 | MIT/Apache-2.0 | [Link](https://github.com/cargo-bins/reflink-copy) |
+| reflink-copy | 0.1.34 | MIT/Apache-2.0 | [Link](https://github.com/cargo-bins/reflink-copy) |
 | regex | 1.13.2 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/regex) |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/regex) |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/regex) |
@@ -782,7 +773,7 @@ source version and its SHA-256.
 | reqwest | 0.13.5 | MIT OR Apache-2.0 | [Link](https://github.com/seanmonstar/reqwest) |
 | rfc6979 | 0.4.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures/tree/master/rfc6979) |
 | rfc6979 | 0.6.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/signatures) |
-| rfd | 0.16.0 | MIT | [Link](https://github.com/PolyMeilex/rfd) |
+| rfd | 0.16.1 | MIT | [Link](https://github.com/PolyMeilex/rfd) |
 | ring | 0.17.14 | Apache-2.0 AND ISC | [Link](https://github.com/briansmith/ring) |
 | ripemd | 0.1.3 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | rpassword | 7.5.5 | Apache-2.0 | [Link](https://github.com/conradkleinespel/rpassword) |
@@ -790,30 +781,30 @@ source version and its SHA-256.
 | rsa | 0.9.10 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/RSA) |
 | rtoolbox | 0.0.6 | Apache-2.0 | [Link](https://github.com/conradkleinespel/rtoolbox) |
 | rusqlite | 0.32.1 | MIT | [Link](https://github.com/rusqlite/rusqlite) |
-| russh | 0.65.4 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
-| russh-cryptovec | 0.62.0 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
-| russh-sftp | 2.4.0 | Apache-2.0 | [Link](https://github.com/AspectUnk/russh-sftp) |
-| russh-util | 0.52.0 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
-| rustc-hash | 2.1.3 | Apache-2.0 OR MIT | [Link](https://github.com/rust-lang/rustc-hash) |
+| russh | 0.67.1 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
+| russh-cryptovec | 0.66.2 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
+| russh-sftp | 4.0.0 | Apache-2.0 | [Link](https://github.com/AspectUnk/russh-sftp) |
+| russh-util | 0.66.0 | Apache-2.0 | [Link](https://github.com/warp-tech/russh) |
+| rustc-hash | 2.1.4 | Apache-2.0 OR MIT | [Link](https://github.com/rust-lang/rustc-hash) |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/djc/rustc-version-rs) |
 | rustdct | 0.7.1 | MIT OR Apache-2.0 | [Link](https://github.com/ejmahler/rust_dct) |
 | rustfft | 6.4.1 | MIT OR Apache-2.0 | [Link](https://github.com/ejmahler/RustFFT) |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 | [Link](https://github.com/rusticata/rusticata-macros.git) |
-| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/rustix) |
+| rustix | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/rustix) |
 | rustix-linux-procfs | 0.1.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/sunfishcode/rustix-linux-procfs) |
-| rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | [Link](https://github.com/rustls/rustls) |
+| rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT | [Link](https://github.com/rustls/rustls) |
 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | [Link](https://github.com/rustls/rustls-native-certs) |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/pki-types) |
-| rustls-platform-verifier | 0.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rustls-platform-verifier) |
-| rustls-platform-verifier-android | 0.1.1 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rustls-platform-verifier) |
+| rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rustls-platform-verifier) |
+| rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/rustls-platform-verifier) |
 | rustls-webpki | 0.103.17 | ISC | [Link](https://github.com/rustls/webpki) |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/rustversion) |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | [Link](https://github.com/dtolnay/ryu) |
-| ryu-js | 1.0.3 | Apache-2.0 OR BSL-1.0 | [Link](https://github.com/boa-dev/ryu-js) |
+| ryu-js | 1.0.4 | Apache-2.0 OR BSL-1.0 | [Link](https://github.com/boa-dev/ryu-js) |
 | salsa20 | 0.10.2 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/stream-ciphers) |
 | salsa20 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/stream-ciphers) |
 | same-file | 1.0.6 | Unlicense/MIT | [Link](https://github.com/BurntSushi/same-file) |
-| schannel | 0.1.29 | MIT | [Link](https://github.com/steffengy/schannel-rs) |
+| schannel | 0.1.30 | MIT | [Link](https://github.com/steffengy/schannel-rs) |
 | schemars | 0.8.22 | MIT | [Link](https://github.com/GREsau/schemars) |
 | schemars_derive | 0.8.22 | MIT | [Link](https://github.com/GREsau/schemars) |
 | scoped-tls | 1.0.1 | MIT/Apache-2.0 | [Link](https://github.com/alexcrichton/scoped-tls) |
@@ -832,42 +823,42 @@ source version and its SHA-256.
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only | [Link](https://github.com/Voultapher/self_cell) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/semver) |
 | send_wrapper | 0.6.0 | MIT/Apache-2.0 | [Link](https://github.com/thk1/send_wrapper) |
-| serde | 1.0.229 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
+| serde | 1.0.230 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
 | serde-error | 0.1.3 | MIT | [Link](https://github.com/Ekleog/serde-error) |
 | serde-untagged | 0.1.9 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/serde-untagged) |
 | serde-value | 0.7.0 | MIT | [Link](https://github.com/arcnmx/serde-value) |
-| serde_bencode | 0.2.4 | MIT | [Link](https://github.com/toby/serde-bencode) |
+| serde_bencode | 0.2.5 | MIT | [Link](https://github.com/toby/serde-bencode) |
 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/bytes) |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/serde) |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/json) |
-| serde_json_canonicalizer | 0.3.2 | MIT | [Link](https://github.com/evik42/serde-json-canonicalizer) |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | [Link](https://github.com/serde-rs/json) |
+| serde_json_canonicalizer | 0.4.1 | MIT | [Link](https://github.com/evik42/serde-json-canonicalizer) |
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/path-to-error) |
 | serde_plain | 1.0.2 | MIT/Apache-2.0 | [Link](https://github.com/mitsuhiko/serde-plain) |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/serde-repr) |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | [Link](https://github.com/nox/serde_urlencoded) |
-| serde_with | 3.23.0 | MIT OR Apache-2.0 | [Link](https://github.com/jonasbb/serde_with/) |
-| serde_with_macros | 3.23.0 | MIT OR Apache-2.0 | [Link](https://github.com/jonasbb/serde_with/) |
+| serde_with | 3.25.0 | MIT OR Apache-2.0 | [Link](https://github.com/jonasbb/serde_with/) |
+| serde_with_macros | 3.25.0 | MIT OR Apache-2.0 | [Link](https://github.com/jonasbb/serde_with/) |
 | serdect | 0.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/serdect) |
 | serdect | 0.3.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | serdect | 0.4.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
-| serial2 | 0.2.38 | BSD-2-Clause OR Apache-2.0 | [Link](https://github.com/de-vri-es/serial2-rs) |
+| serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 | [Link](https://github.com/de-vri-es/serial2-rs) |
 | serialize-to-javascript | 0.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/chippers/serialize-to-javascript) |
 | serialize-to-javascript-impl | 0.1.2 | MIT OR Apache-2.0 | [Link](https://github.com/chippers/serialize-to-javascript) |
 | servo_arc | 0.4.3 | MIT OR Apache-2.0 | [Link](https://github.com/servo/stylo) |
-| sevenz-rust2 | 0.24.2 | Apache-2.0 | [Link](https://github.com/hasenbanck/sevenz-rust) |
+| sevenz-rust2 | 0.28.0 | Apache-2.0 | [Link](https://github.com/hasenbanck/sevenz-rust) |
 | sha1 | 0.10.7 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | sha1 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | sha1-checked | 0.10.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | sha1_smol | 1.0.1 | BSD-3-Clause | [Link](https://github.com/mitsuhiko/sha1-smol) |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
-| sha2 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | sha3 | 0.10.9 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
-| sha3 | 0.11.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
 | sha3 | 0.12.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/hashes) |
+| shake | 0.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/XOFs) |
 | sharded-slab | 0.1.7 | MIT | [Link](https://github.com/hawkw/sharded-slab) |
 | shared_child | 1.1.2 | MIT | [Link](https://github.com/oconnor663/shared_child.rs) |
 | shared_library | 0.1.9 | Apache-2.0/MIT | [Link](https://github.com/tomaka/shared_library/) |
@@ -876,26 +867,28 @@ source version and its SHA-256.
 | shlex | 2.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/comex/rust-shlex) |
 | sigchld | 0.2.5 | MIT | [Link](https://github.com/oconnor663/sigchld.rs) |
 | signal-hook | 0.3.18 | Apache-2.0/MIT | [Link](https://github.com/vorner/signal-hook) |
-| signal-hook | 0.4.4 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/signal-hook) |
+| signal-hook | 0.4.6 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/signal-hook) |
 | signal-hook-mio | 0.2.5 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/signal-hook) |
-| signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/signal-hook) |
+| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 | [Link](https://github.com/vorner/signal-hook) |
 | signature | 2.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits/tree/master/signature) |
 | signature | 3.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/traits) |
-| sigstore | 0.14.0 | Apache-2.0 | [Link](https://github.com/sigstore/sigstore-rs) |
+| sigstore | 0.16.0 | Apache-2.0 | [Link](https://github.com/sigstore/sigstore-rs) |
 | sigstore-protobuf-specs-derive | 0.0.1 | Apache-2.0 | [Link](https://github.com/sigstore/protobuf-specs) |
 | sigstore_protobuf_specs | 0.5.2 | Apache-2.0 | [Link](https://github.com/sigstore/protobuf-specs) |
 | simd-adler32 | 0.3.10 | MIT | [Link](https://github.com/mcountryman/simd-adler32) |
 | simd_cesu8 | 1.2.0 | Apache-2.0 OR MIT | [Link](https://github.com/seancroach/simd_cesu8) |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | [Link](https://github.com/rusticstuff/simdutf8) |
-| similar | 3.2.1 | Apache-2.0 | [Link](https://github.com/mitsuhiko/similar) |
+| similar | 3.3.0 | Apache-2.0 | [Link](https://github.com/mitsuhiko/similar) |
 | simple-dns | 0.12.0 | MIT | [Link](https://github.com/balliegojr/simple-dns) |
+| simple-dns | 0.13.1 | MIT | [Link](https://github.com/balliegojr/simple-dns) |
 | simple_asn1 | 0.6.4 | ISC | [Link](https://github.com/acw/simple_asn1) |
-| siphasher | 1.0.3 | MIT/Apache-2.0 | [Link](https://github.com/jedisct1/rust-siphash) |
+| siphasher | 1.0.4 | MIT OR Apache-2.0 | [Link](https://github.com/jedisct1/rust-siphash) |
 | slab | 0.4.12 | MIT | [Link](https://github.com/tokio-rs/slab) |
-| slog | 2.8.2 | MPL-2.0 OR MIT OR Apache-2.0 | [Link](https://github.com/slog-rs/slog) |
+| slog | 2.8.3 | MPL-2.0 OR MIT OR Apache-2.0 | [Link](https://github.com/slog-rs/slog) |
 | slog-scope | 4.4.1 | MPL-2.0 OR MIT OR Apache-2.0 | [Link](https://github.com/slog-rs/scope) |
 | slog-stdlog | 4.1.1 | MPL-2.0 OR MIT OR Apache-2.0 | [Link](https://github.com/slog-rs/stdlog) |
-| smallvec | 1.16.0 | MIT OR Apache-2.0 | [Link](https://github.com/servo/rust-smallvec) |
+| slotmap | 1.1.1 | Zlib | [Link](https://github.com/orlp/slotmap) |
+| smallvec | 1.16.6 | MIT OR Apache-2.0 | [Link](https://github.com/smallvec/smallvec) |
 | smol_str | 0.1.24 | MIT OR Apache-2.0 | [Link](https://github.com/rust-analyzer/smol_str) |
 | snafu | 0.6.10 | MIT OR Apache-2.0 | [Link](https://github.com/shepmaster/snafu) |
 | snafu | 0.8.9 | MIT OR Apache-2.0 | [Link](https://github.com/shepmaster/snafu) |
@@ -903,9 +896,9 @@ source version and its SHA-256.
 | snafu-derive | 0.6.10 | MIT OR Apache-2.0 | [Link](https://github.com/shepmaster/snafu) |
 | snafu-derive | 0.8.9 | MIT OR Apache-2.0 | [Link](https://github.com/shepmaster/snafu) |
 | snafu-derive | 0.9.2 | MIT OR Apache-2.0 | [Link](https://github.com/shepmaster/snafu) |
+| sntrup-kem | 0.1.0-rc.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/KEMs) |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/socket2) |
 | softbuffer | 0.4.8 | MIT OR Apache-2.0 | [Link](https://github.com/rust-windowing/softbuffer) |
-| sorted-index-buffer | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/n0-computer/iroh) |
 | soup3 | 0.5.0 | MIT | [Link](https://gitlab.gnome.org/World/Rust/soup3-rs) |
 | soup3-sys | 0.5.0 | MIT | [Link](https://gitlab.gnome.org/World/Rust/soup3-rs) |
 | spez | 0.1.2 | BSD-2-Clause | [Link](https://github.com/m-ou-se/spez) |
@@ -914,9 +907,10 @@ source version and its SHA-256.
 | spki | 0.7.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/spki) |
 | spki | 0.8.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/utils) |
-| ssh-cipher | 0.3.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
-| ssh-encoding | 0.3.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
-| ssh-key | 0.7.0-rc.12 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
+| ssh-cipher | 0.4.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
+| ssh-derive | 0.4.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
+| ssh-encoding | 0.4.3 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
+| ssh-key | 0.7.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/SSH) |
 | ssh2 | 0.9.7 | MIT OR Apache-2.0 | [Link](https://github.com/rust-lang/ssh2-rs) |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/storyyeller/stable_deref_trait) |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/nvzqz/static-assertions-rs) |
@@ -927,24 +921,23 @@ source version and its SHA-256.
 | strum | 0.28.0 | MIT | [Link](https://github.com/Peternator7/strum) |
 | strum_macros | 0.28.0 | MIT | [Link](https://github.com/Peternator7/strum) |
 | subtle | 2.6.1 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/subtle) |
-| suppaftp | 12.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/veeso/suppaftp) |
+| suppaftp | 13.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/veeso/suppaftp) |
 | swarm-discovery | 0.6.3 | Apache-2.0 | [Link](https://github.com/rkuhn/swarm-discovery) |
-| swift-rs | 1.0.8 | MIT OR Apache-2.0 | [Link](https://github.com/Brendonovich/swift-rs) |
+| swift-rs | 1.0.9 | MIT OR Apache-2.0 | [Link](https://github.com/Brendonovich/swift-rs) |
 | syn | 1.0.109 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/syn) |
 | syn | 2.0.119 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/syn) |
 | syn | 3.0.10 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/syn) |
 | syn-mid | 0.5.4 | Apache-2.0 OR MIT | [Link](https://github.com/taiki-e/syn-mid) |
-| sync_wrapper | 1.0.2 | Apache-2.0 | [Link](https://github.com/Actyx/sync_wrapper) |
+| sync_wrapper | 1.0.3 | Apache-2.0 | [Link](https://github.com/Actyx/sync_wrapper) |
 | synstructure | 0.13.2 | MIT | [Link](https://github.com/mystor/synstructure) |
-| system-configuration | 0.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/mullvad/system-configuration-rs) |
+| synstructure | 0.14.0 | MIT | [Link](https://github.com/mystor/synstructure) |
 | system-configuration | 0.8.0 | MIT OR Apache-2.0 | [Link](https://github.com/mullvad/system-configuration-rs) |
 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/mullvad/system-configuration-rs) |
 | system-deps | 6.2.2 | MIT OR Apache-2.0 | [Link](https://github.com/gdesmott/system-deps) |
-| tagptr | 0.2.0 | MIT/Apache-2.0 | [Link](https://github.com/oliver-giersch/tagptr.git) |
 | tao | 0.35.3 | Apache-2.0 | [Link](https://github.com/tauri-apps/tao) |
 | tao-macros | 0.1.4 | MIT OR Apache-2.0 | [Link](https://github.com/tauri-apps/tao) |
 | tap | 1.0.1 | MIT | [Link](https://github.com/myrrlyn/tap) |
-| tar | 0.4.46 | MIT OR Apache-2.0 | [Link](https://github.com/composefs/tar-rs) |
+| tar | 0.4.47 | MIT OR Apache-2.0 | [Link](https://github.com/composefs/tar-rs) |
 | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception | [Link](https://github.com/bytecodealliance/target-lexicon) |
 | tauri | 2.11.0 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/tauri) |
 | tauri-build | 2.6.3 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/tauri) |
@@ -962,26 +955,25 @@ source version and its SHA-256.
 | tauri-runtime | 2.11.3 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/tauri) |
 | tauri-runtime-wry | 2.11.4 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/tauri) |
 | tauri-utils | 2.9.3 | Apache-2.0 OR MIT | [Link](https://github.com/tauri-apps/tauri) |
-| tauri-winres | 0.3.6 | MIT | [Link](https://github.com/tauri-apps/winres) |
+| tauri-winres | 0.3.7 | MIT | [Link](https://github.com/tauri-apps/winres) |
 | tauri-winrt-notification | 0.7.3 | MIT OR Apache-2.0 | [Link](https://github.com/tauri-apps/winrt-notification) |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | [Link](https://github.com/Stebalien/tempfile) |
 | tendril | 0.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/servo/html5ever) |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
-| thiserror | 2.0.21 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
+| thiserror | 2.0.24 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
-| thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
+| thiserror-impl | 2.0.24 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/thiserror) |
 | thread_local | 1.1.10 | MIT OR Apache-2.0 | [Link](https://github.com/Amanieu/thread_local-rs) |
 | tiff | 0.11.3 | MIT | [Link](https://github.com/image-rs/image-tiff) |
 | time | 0.3.55 | MIT OR Apache-2.0 | [Link](https://github.com/time-rs/time) |
 | time-core | 0.1.9 | MIT OR Apache-2.0 | [Link](https://github.com/time-rs/time) |
 | time-macros | 0.2.32 | MIT OR Apache-2.0 | [Link](https://github.com/time-rs/time) |
-| tinystr | 0.8.4 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| tinyvec | 1.13.2 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/Lokathor/tinyvec) |
-| tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/Soveu/tinyvec_macros) |
+| tinystr | 0.8.5 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | [Link](https://github.com/Lokathor/tinyvec) |
 | tls_codec | 0.4.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | tls_codec_derive | 0.4.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | tlsh2 | 1.1.0 | Apache-2.0 OR BSD-3-Clause | [Link](https://github.com/vthib/tlsh) |
-| tokio | 1.54.1 | MIT | [Link](https://github.com/tokio-rs/tokio) |
+| tokio | 1.54.2 | MIT | [Link](https://github.com/tokio-rs/tokio) |
 | tokio-macros | 2.7.2 | MIT | [Link](https://github.com/tokio-rs/tokio) |
 | tokio-native-tls | 0.3.1 | MIT | [Link](https://github.com/tokio-rs/tls) |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | [Link](https://github.com/rustls/tokio-rustls) |
@@ -990,26 +982,26 @@ source version and its SHA-256.
 | tokio-websockets | 0.13.3 | MIT | [Link](https://github.com/Gelbpunkt/tokio-websockets/) |
 | toml | 0.8.2 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml | 0.9.12+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
-| toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
+| toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_datetime | 0.6.3 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_datetime | 0.7.5+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_edit | 0.19.15 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_edit | 0.20.2 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
-| toml_edit | 0.25.13+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
-| toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/toml-rs/toml) |
 | totp-rs | 5.7.2 | MIT | [Link](https://github.com/constantoine/totp-rs) |
-| tough | 0.22.0 | MIT OR Apache-2.0 | [Link](https://github.com/awslabs/tough) |
+| tough | 0.24.0 | MIT OR Apache-2.0 | [Link](https://github.com/awslabs/tough) |
 | tower | 0.5.3 | MIT | [Link](https://github.com/tower-rs/tower) |
 | tower-http | 0.6.11 | MIT | [Link](https://github.com/tower-rs/tower-http) |
 | tower-layer | 0.3.3 | MIT | [Link](https://github.com/tower-rs/tower) |
 | tower-service | 0.3.3 | MIT | [Link](https://github.com/tower-rs/tower) |
-| tracing | 0.1.44 | MIT | [Link](https://github.com/tokio-rs/tracing) |
-| tracing-attributes | 0.1.31 | MIT | [Link](https://github.com/tokio-rs/tracing) |
+| tracing | 0.1.45 | MIT | [Link](https://github.com/tokio-rs/tracing) |
+| tracing-attributes | 0.1.32 | MIT | [Link](https://github.com/tokio-rs/tracing) |
 | tracing-core | 0.1.36 | MIT | [Link](https://github.com/tokio-rs/tracing) |
 | tracing-log | 0.2.0 | MIT | [Link](https://github.com/tokio-rs/tracing) |
-| tracing-subscriber | 0.3.23 | MIT | [Link](https://github.com/tokio-rs/tracing) |
+| tracing-subscriber | 0.3.24 | MIT | [Link](https://github.com/tokio-rs/tracing) |
 | transpose | 0.2.3 | MIT OR Apache-2.0 | [Link](https://github.com/ejmahler/transpose) |
 | trash | 5.4.0 | MIT | [Link](https://github.com/ArturKovacs/trash) |
 | tray-icon | 0.23.1 | MIT OR Apache-2.0 | [Link](https://github.com/tauri-apps/tray-icon) |
@@ -1020,19 +1012,19 @@ source version and its SHA-256.
 | typeid | 1.0.3 | MIT OR Apache-2.0 | [Link](https://github.com/dtolnay/typeid) |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | [Link](https://github.com/paholg/typenum) |
 | uds_windows | 1.2.1 | MIT | [Link](https://github.com/haraldh/rust_uds_windows) |
-| unftp-core | 0.1.1 | Apache-2.0 | [Link](https://github.com/Cloudinvoke/libunftp/tree/master/crates/unftp-core) |
+| unftp-core | 0.1.2 | Apache-2.0 | [Link](https://github.com/Cloudinvoke/libunftp/tree/master/crates/unftp-core) |
 | unic-char-property | 0.9.0 | MIT/Apache-2.0 | [Link](https://github.com/open-i18n/rust-unic/) |
 | unic-char-range | 0.9.0 | MIT/Apache-2.0 | [Link](https://github.com/open-i18n/rust-unic/) |
 | unic-common | 0.9.0 | MIT/Apache-2.0 | [Link](https://github.com/open-i18n/rust-unic/) |
 | unic-ucd-ident | 0.9.0 | MIT/Apache-2.0 | [Link](https://github.com/open-i18n/rust-unic/) |
 | unic-ucd-version | 0.9.0 | MIT/Apache-2.0 | [Link](https://github.com/open-i18n/rust-unic/) |
-| unicase | 2.9.0 | MIT OR Apache-2.0 | [Link](https://github.com/seanmonstar/unicase) |
+| unicase | 2.10.0 | MIT OR Apache-2.0 | [Link](https://github.com/seanmonstar/unicase) |
 | unicode-casefold | 0.2.0 | MIT/Apache-2.0 | [Link](https://github.com/lfairy/unicode-casefold) |
-| unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | [Link](https://github.com/dtolnay/unicode-ident) |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | [Link](https://github.com/dtolnay/unicode-ident) |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | [Link](https://github.com/unicode-rs/unicode-normalization) |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | [Link](https://github.com/unicode-rs/unicode-segmentation) |
 | unicode-truncate | 2.0.1 | MIT OR Apache-2.0 | [Link](https://github.com/Aetf/unicode-truncate) |
-| unicode-width | 0.2.2 | MIT OR Apache-2.0 | [Link](https://github.com/unicode-rs/unicode-width) |
+| unicode-width | 0.2.3 | MIT OR Apache-2.0 | [Link](https://github.com/unicode-rs/unicode-width) |
 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | [Link](https://github.com/unicode-rs/unicode-xid) |
 | unit-prefix | 0.5.2 | MIT | [Link](https://codeberg.org/commons-rs/unit-prefix) |
 | universal-hash | 0.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/RustCrypto/traits) |
@@ -1044,9 +1036,10 @@ source version and its SHA-256.
 | url | 2.5.9 | MIT OR Apache-2.0 | [Link](https://github.com/servo/rust-url) |
 | urlencoding | 2.1.3 | MIT | [Link](https://github.com/kornelski/rust_urlencoding) |
 | urlpattern | 0.3.0 | MIT | [Link](https://github.com/denoland/rust-urlpattern) |
-| utf8_iter | 1.0.4 | Apache-2.0 OR MIT | [Link](https://github.com/hsivonen/utf8_iter) |
+| utf8_iter | 1.1.0 | Apache-2.0 OR MIT | [Link](https://github.com/hsivonen/utf8_iter) |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | [Link](https://github.com/alacritty/vte) |
-| uuid | 1.29.3 | Apache-2.0 OR MIT | [Link](https://github.com/uuid-rs/uuid) |
+| utf_types | 1.0.0 | Apache-2.0 OR MIT | [Link](https://github.com/hsivonen/utf_types) |
+| uuid | 1.30.0 | Apache-2.0 OR MIT | [Link](https://github.com/uuid-rs/uuid) |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 | [Link](https://github.com/mcgoo/vcpkg-rs) |
 | version-compare | 0.2.1 | MIT | [Link](https://gitlab.com/timvisee/version-compare) |
 | version_check | 0.9.5 | MIT/Apache-2.0 | [Link](https://github.com/SergioBenitez/version_check) |
@@ -1056,25 +1049,24 @@ source version and its SHA-256.
 | want | 0.3.2 | MIT | [Link](https://github.com/seanmonstar/want) |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/wasi) |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/wasi-rs) |
-| wasm-bindgen | 0.2.128 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen) |
-| wasm-bindgen-futures | 0.4.78 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures) |
-| wasm-bindgen-macro | 0.2.128 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro) |
-| wasm-bindgen-macro-support | 0.2.128 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support) |
-| wasm-bindgen-shared | 0.2.128 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared) |
+| wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen) |
+| wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures) |
+| wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro) |
+| wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support) |
+| wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared) |
 | wasm-streams | 0.5.0 | MIT OR Apache-2.0 | [Link](https://github.com/MattiasBuelens/wasm-streams/) |
-| web-sys | 0.3.105 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys) |
+| web-sys | 0.3.107 | MIT OR Apache-2.0 | [Link](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys) |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/daxpedda/web-time) |
 | web_atoms | 0.2.6 | MIT OR Apache-2.0 | [Link](https://github.com/servo/html5ever) |
-| webbrowser | 1.2.4 | MIT OR Apache-2.0 | [Link](https://github.com/amodm/webbrowser-rs) |
 | webkit2gtk | 2.0.2 | MIT | [Link](https://github.com/tauri-apps/webkit2gtk-rs) |
 | webkit2gtk-sys | 2.0.2 | MIT | [Link](https://github.com/tauri-apps/webkit2gtk-rs) |
-| webpki-root-certs | 1.0.11 | CDLA-Permissive-2.0 | [Link](https://github.com/rustls/webpki-roots) |
+| webpki-root-certs | 1.0.12 | CDLA-Permissive-2.0 | [Link](https://github.com/rustls/webpki-roots) |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | [Link](https://github.com/rustls/webpki-roots) |
 | webview2-com | 0.38.2 | MIT | [Link](https://github.com/wravery/webview2-rs) |
 | webview2-com-macros | 0.8.1 | MIT | [Link](https://github.com/wravery/webview2-rs) |
 | webview2-com-sys | 0.38.2 | MIT | [Link](https://github.com/wravery/webview2-rs) |
 | weezl | 0.1.12 | MIT OR Apache-2.0 | [Link](https://github.com/image-rs/weezl) |
-| which | 8.0.6 | MIT | [Link](https://github.com/harryfei/which-rs.git) |
+| which | 8.0.7 | MIT | [Link](https://github.com/harryfei/which-rs.git) |
 | whisper-rs | 0.16.0 | Unlicense | [Link](https://codeberg.org/tazz4843/whisper-rs) |
 | whisper-rs-sys | 0.15.0 | Unlicense | [Link](https://codeberg.org/tazz4843/whisper-rs) |
 | widestring | 1.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/VoidStarKat/widestring-rs) |
@@ -1098,6 +1090,7 @@ source version and its SHA-256.
 | windows-interface | 0.58.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-link | 0.1.3 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-numerics | 0.2.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
@@ -1108,6 +1101,7 @@ source version and its SHA-256.
 | windows-strings | 0.1.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-strings | 0.4.2 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-sys | 0.45.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-sys | 0.48.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
@@ -1153,11 +1147,10 @@ source version and its SHA-256.
 | windows_x86_64_msvc | 0.53.1 | MIT OR Apache-2.0 | [Link](https://github.com/microsoft/windows-rs) |
 | winnow | 0.5.40 | MIT | [Link](https://github.com/winnow-rs/winnow) |
 | winnow | 0.7.15 | MIT | [Link](https://github.com/winnow-rs/winnow) |
-| winnow | 1.0.4 | MIT | [Link](https://github.com/winnow-rs/winnow) |
+| winnow | 1.0.5 | MIT | [Link](https://github.com/winnow-rs/winnow) |
 | winreg | 0.10.1 | MIT | [Link](https://github.com/gentoo90/winreg-rs) |
-| winreg | 0.55.0 | MIT | [Link](https://github.com/gentoo90/winreg-rs) |
 | winreg | 0.56.0 | MIT | [Link](https://github.com/gentoo90/winreg-rs) |
-| winx | 0.36.4 | Apache-2.0 WITH LLVM-exception | [Link](https://github.com/sunfishcode/winx) |
+| winx | 0.36.5 | Apache-2.0 WITH LLVM-exception | [Link](https://github.com/sunfishcode/winx) |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [Link](https://github.com/bytecodealliance/wit-bindgen) |
 | wmi | 0.18.4 | MIT OR Apache-2.0 | [Link](https://github.com/ohadravid/wmi-rs) |
 | wnaf | 0.14.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/elliptic-curves) |
@@ -1170,40 +1163,40 @@ source version and its SHA-256.
 | x11rb | 0.13.2 | MIT OR Apache-2.0 | [Link](https://github.com/psychon/x11rb) |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | [Link](https://github.com/psychon/x11rb) |
 | x25519-dalek | 2.0.1 | BSD-3-Clause | [Link](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek) |
-| x509-cert | 0.2.5 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats/tree/master/x509-cert) |
+| x509-cert | 0.3.1 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/formats) |
 | x509-parser | 0.18.1 | MIT OR Apache-2.0 | [Link](https://github.com/rusticata/x509-parser.git) |
-| xattr | 1.6.1 | MIT OR Apache-2.0 | [Link](https://github.com/Stebalien/xattr) |
+| xattr | 1.7.0 | MIT OR Apache-2.0 | [Link](https://github.com/Stebalien/xattr) |
 | xml-rs | 0.8.29 | MIT | [Link](https://github.com/kornelski/xml-rs) |
 | xmltree | 0.10.3 | MIT | [Link](https://github.com/eminence/xmltree-rs) |
 | xxhash-rust | 0.8.21 | BSL-1.0 | [Link](https://github.com/DoumanAsh/xxhash-rust) |
 | xz2 | 0.1.7 | MIT/Apache-2.0 | [Link](https://github.com/alexcrichton/xz2-rs) |
 | yasna | 0.6.0 | MIT OR Apache-2.0 | [Link](https://github.com/qnighy/yasna.rs) |
-| yoke | 0.8.3 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| yoke-derive | 0.8.2 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| yoke | 0.8.4 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| yoke-derive | 0.8.4 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
 | zbus | 5.19.0 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
 | zbus_macros | 5.19.0 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
 | zbus_names | 4.3.4 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
-| zcheapstr | 1.1.0 | MIT | [Link](https://github.com/z-galaxy/zcheapstr/) |
-| zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | [Link](https://github.com/google/zerocopy) |
-| zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | [Link](https://github.com/google/zerocopy) |
+| zcheapstr | 1.4.0 | MIT | [Link](https://github.com/z-galaxy/zcheapstr/) |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | [Link](https://github.com/google/zerocopy) |
+| zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | [Link](https://github.com/google/zerocopy) |
 | zerofrom | 0.1.8 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| zerofrom-derive | 0.1.7 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| zerofrom-derive | 0.1.8 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/utils) |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | [Link](https://github.com/RustCrypto/utils) |
 | zerotrie | 0.2.5 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| zerovec | 0.11.8 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| zerovec-derive | 0.11.6 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
-| zip | 9.8.2 | MIT | [Link](https://github.com/zip-rs/zip2) |
-| zlib-rs | 0.6.7 | Zlib | [Link](https://github.com/trifectatechfoundation/zlib-rs) |
+| zerovec | 0.11.9 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| zerovec-derive | 0.11.7 | Unicode-3.0 | [Link](https://github.com/unicode-org/icu4x) |
+| zip | 9.10.1 | MIT | [Link](https://github.com/zip-rs/zip2) |
+| zlib-rs | 0.6.9 | Zlib | [Link](https://github.com/trifectatechfoundation/zlib-rs) |
 | zmij | 1.0.23 | MIT | [Link](https://github.com/dtolnay/zmij) |
-| zopfli | 0.8.3 | Apache-2.0 | [Link](https://github.com/zopfli-rs/zopfli) |
-| zstd | 0.14.4 | BSD-3-Clause | [Link](https://github.com/gyscos/zstd-rs) |
-| zstd-safe | 8.3.0 | BSD-3-Clause | [Link](https://github.com/gyscos/zstd-rs) |
-| zstd-sys | 2.1.3+zstd.1.5.7 | BSD-3-Clause AND BSD-2-Clause | [Link](https://github.com/gyscos/zstd-rs) |
-| zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/etemesi254/zune-image) |
+| zopfli | 0.8.4 | Apache-2.0 | [Link](https://github.com/zopfli-rs/zopfli) |
+| zstd | 0.14.6 | BSD-3-Clause | [Link](https://github.com/gyscos/zstd-rs) |
+| zstd-safe | 8.5.0 | BSD-3-Clause | [Link](https://github.com/gyscos/zstd-rs) |
+| zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | [Link](https://github.com/gyscos/zstd-rs) |
+| zune-core | 0.5.4 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/etemesi254/zune-image) |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | [Link](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) |
-| zvariant | 5.15.0 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
-| zvariant_derive | 5.15.0 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
+| zvariant | 5.15.1 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
+| zvariant_derive | 5.15.1 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
 | zvariant_utils | 4.2.0 | MIT | [Link](https://github.com/z-galaxy/zbus/) |
 
 ---
@@ -1218,7 +1211,6 @@ source version and its SHA-256.
 | @tauri-apps/plugin-autostart | 2.5.1 | MIT OR Apache-2.0 | n/a |
 | @tauri-apps/plugin-dialog | 2.7.3 | MIT OR Apache-2.0 | n/a |
 | @tauri-apps/plugin-fs | 2.5.2 | MIT OR Apache-2.0 | n/a |
-| @tauri-apps/plugin-log | 2.9.2 | MIT OR Apache-2.0 | n/a |
 | @tauri-apps/plugin-notification | 2.4.0 | MIT OR Apache-2.0 | n/a |
 | @tauri-apps/plugin-shell | 2.3.6 | MIT OR Apache-2.0 | n/a |
 | @types/debug | 4.1.13 | MIT | n/a |
@@ -1228,11 +1220,12 @@ source version and its SHA-256.
 | @types/mdast | 4.0.4 | MIT | n/a |
 | @types/ms | 2.1.0 | MIT | n/a |
 | @types/prop-types | 15.7.15 | MIT | n/a |
-| @types/react | 18.3.31 | MIT | n/a |
+| @types/react | 18.3.33 | MIT | n/a |
 | @types/trusted-types | 2.0.7 | MIT | n/a |
 | @types/unist | 2.0.11 | MIT | n/a |
 | @types/unist | 3.0.3 | MIT | n/a |
 | @ungap/structured-clone | 1.3.1 | ISC | n/a |
+| @vscode/diff | 0.0.2-145 | MIT | n/a |
 | @xterm/addon-fit | 0.11.0 | MIT | n/a |
 | @xterm/addon-web-links | 0.12.0 | MIT | n/a |
 | @xterm/xterm | 5.5.0 | MIT | n/a |
@@ -1249,7 +1242,7 @@ source version and its SHA-256.
 | decode-named-character-reference | 1.3.0 | MIT | n/a |
 | dequal | 2.0.3 | MIT | n/a |
 | devlop | 1.1.0 | MIT | n/a |
-| dompurify | 3.4.18 | (MPL-2.0 OR Apache-2.0) | n/a |
+| dompurify | 3.5.2 | (MPL-2.0 OR Apache-2.0) | n/a |
 | escape-string-regexp | 5.0.0 | MIT | n/a |
 | estree-util-is-identifier-name | 3.0.0 | MIT | n/a |
 | extend | 3.0.2 | MIT | n/a |
@@ -1265,7 +1258,7 @@ source version and its SHA-256.
 | js-tokens | 4.0.0 | MIT | n/a |
 | longest-streak | 3.1.0 | MIT | n/a |
 | loose-envify | 1.4.0 | MIT | n/a |
-| lucide-react | 1.43.0 | ISC | n/a |
+| lucide-react | 1.96.0 | ISC | n/a |
 | markdown-table | 3.0.4 | MIT | n/a |
 | marked | 14.0.0 | MIT | n/a |
 | mdast-util-find-and-replace | 3.0.2 | MIT | n/a |
@@ -1311,7 +1304,7 @@ source version and its SHA-256.
 | micromark-util-subtokenize | 2.1.0 | MIT | n/a |
 | micromark-util-symbol | 2.0.1 | MIT | n/a |
 | micromark-util-types | 2.0.2 | MIT | n/a |
-| monaco-editor | 0.57.0 | MIT | n/a |
+| monaco-editor | 0.58.0 | MIT | n/a |
 | ms | 2.1.3 | MIT | n/a |
 | parse-entities | 4.0.2 | MIT | n/a |
 | prismjs | 1.30.0 | MIT | n/a |
@@ -1320,8 +1313,7 @@ source version and its SHA-256.
 | react | 18.3.1 | MIT | n/a |
 | react-dom | 18.3.1 | MIT | n/a |
 | react-markdown | 10.1.0 | MIT | n/a |
-| react-virtuoso | 4.18.24 | MIT | n/a |
-| react-window | 2.5.4 | MIT | n/a |
+| react-virtuoso | 4.18.28 | MIT | n/a |
 | remark-gfm | 4.0.1 | MIT | n/a |
 | remark-parse | 11.0.0 | MIT | n/a |
 | remark-rehype | 11.1.2 | MIT | n/a |
@@ -1472,16 +1464,16 @@ SOFTWARE.
 - `image@0.25.10` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2018 Guillaume Gomez (src/lib.rs)
   - copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding. (src/codecs/jpeg/transform.rs)
-- `image-webp@0.2.4` (cargo, file: `LICENSE-APACHE`)
+- `image-webp@0.2.5` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `miniz_oxide@0.8.9` (cargo, file: `LICENSE-APACHE.md`)
 - `miniz_oxide@0.9.1` (cargo, file: `LICENSE-APACHE.md`)
 - `num-conv@0.2.2` (cargo, file: `LICENSE-Apache`)
-- `pin-project@1.1.13` (cargo, file: `LICENSE-APACHE`)
+- `pin-project@1.2.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `pin-project-internal@1.1.13` (cargo, file: `LICENSE-APACHE`)
+- `pin-project-internal@1.2.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `pin-project-lite@0.2.17` (cargo, file: `LICENSE-APACHE`)
+- `pin-project-lite@0.2.19` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `portable-atomic@1.15.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
@@ -1498,7 +1490,7 @@ SOFTWARE.
   - No copyright notice is shipped in the package
 - `syn-mid@0.5.4` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `sync_wrapper@1.0.2` (cargo, file: `LICENSE`)
+- `sync_wrapper@1.0.3` (cargo, file: `LICENSE`)
   - Copyright 2020 Actyx AG (src/lib.rs)
 - `tauri@2.11.0` (cargo, file: `LICENSE_APACHE-2.0`)
   - Copyright 2019-2024 Tauri Programme within The Commons Conservancy (in a source header under Apache-2.0, MIT)
@@ -1787,7 +1779,6 @@ SOFTWARE.
 - `@tauri-apps/plugin-autostart@2.5.1` (npm, file: `LICENSE.spdx`)
 - `@tauri-apps/plugin-dialog@2.7.3` (npm, file: `LICENSE.spdx`)
 - `@tauri-apps/plugin-fs@2.5.2` (npm, file: `LICENSE.spdx`)
-- `@tauri-apps/plugin-log@2.9.2` (npm, file: `LICENSE.spdx`)
 - `@tauri-apps/plugin-notification@2.4.0` (npm, file: `LICENSE.spdx`)
 - `@tauri-apps/plugin-shell@2.3.6` (npm, file: `LICENSE.spdx`)
 - `tauri-plugin-autostart@2.5.1` (cargo, file: `LICENSE.spdx`)
@@ -1832,6 +1823,7 @@ Creator: Person: Daniel Thompson-Yvetot
 <a id="notice-@types/react"></a>
 <a id="notice-@types/trusted-types"></a>
 <a id="notice-@types/unist"></a>
+<a id="notice-@vscode/diff"></a>
 <a id="notice-windows"></a>
 <a id="notice-windows-collections"></a>
 <a id="notice-windows-core"></a>
@@ -1866,10 +1858,12 @@ Creator: Person: Daniel Thompson-Yvetot
 - `@types/mdast@4.0.4` (npm, file: `LICENSE`)
 - `@types/ms@2.1.0` (npm, file: `LICENSE`)
 - `@types/prop-types@15.7.15` (npm, file: `LICENSE`)
-- `@types/react@18.3.31` (npm, file: `LICENSE`)
+- `@types/react@18.3.33` (npm, file: `LICENSE`)
 - `@types/trusted-types@2.0.7` (npm, file: `LICENSE`)
 - `@types/unist@2.0.11` (npm, file: `LICENSE`)
 - `@types/unist@3.0.3` (npm, file: `LICENSE`)
+- `@vscode/diff@0.0.2-145` (npm, file: `LICENSE`)
+  - Copyright (c) Microsoft Corporation. All rights reserved. (dist/api.js)
 - `windows@0.58.0` (cargo, file: `license-mit`)
 - `windows@0.61.3` (cargo, file: `license-mit`)
 - `windows@0.62.2` (cargo, file: `license-mit`)
@@ -1885,6 +1879,7 @@ Creator: Person: Daniel Thompson-Yvetot
 - `windows-interface@0.58.0` (cargo, file: `license-mit`)
 - `windows-interface@0.59.3` (cargo, file: `license-mit`)
 - `windows-link@0.1.3` (cargo, file: `license-mit`)
+- `windows-link@0.101.0` (cargo, file: `license-mit`)
 - `windows-link@0.2.1` (cargo, file: `license-mit`)
 - `windows-numerics@0.2.0` (cargo, file: `license-mit`)
 - `windows-numerics@0.3.1` (cargo, file: `license-mit`)
@@ -1895,6 +1890,7 @@ Creator: Person: Daniel Thompson-Yvetot
 - `windows-strings@0.1.0` (cargo, file: `license-mit`)
 - `windows-strings@0.4.2` (cargo, file: `license-mit`)
 - `windows-strings@0.5.1` (cargo, file: `license-mit`)
+- `windows-sys@0.101.0` (cargo, file: `license-mit`)
 - `windows-sys@0.45.0` (cargo, file: `license-mit`)
 - `windows-sys@0.48.0` (cargo, file: `license-mit`)
 - `windows-sys@0.52.0` (cargo, file: `license-mit`)
@@ -2929,7 +2925,6 @@ limitations under the License.
 <a id="notice-once-cell"></a>
 <a id="notice-ordered-stream"></a>
 <a id="notice-parking"></a>
-<a id="notice-paste"></a>
 <a id="notice-pgp"></a>
 <a id="notice-piper"></a>
 <a id="notice-polling"></a>
@@ -2984,10 +2979,10 @@ limitations under the License.
 
 **Used by component(s):**
 - `adler2@2.0.1` (cargo, file: `LICENSE-MIT`)
-- `allocator-api2@0.2.21` (cargo, file: `LICENSE-MIT`)
+- `allocator-api2@0.2.22` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `ambient-authority@0.0.2` (cargo, file: `LICENSE-MIT`)
-- `anyhow@1.0.104` (cargo, file: `LICENSE-MIT`)
+- `anyhow@1.0.105` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `async-channel@2.5.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -2995,22 +2990,22 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `async-io@2.6.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-lock@3.4.2` (cargo, file: `LICENSE-MIT`)
+- `async-lock@3.5.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-process@2.5.0` (cargo, file: `LICENSE-MIT`)
+- `async-process@2.6.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-recursion@1.1.1` (cargo, file: `LICENSE-MIT`)
+- `async-recursion@1.2.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-signal@0.2.14` (cargo, file: `LICENSE-MIT`)
+- `async-signal@0.2.15` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-task@4.7.1` (cargo, file: `LICENSE-MIT`)
+- `async-task@4.8.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `async-trait@0.1.92` (cargo, file: `LICENSE-MIT`)
+- `async-trait@0.1.95` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `atomic-waker@1.1.2` (cargo, file: `LICENSE-MIT`)
 - `blocking@1.7.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `camino@1.2.5` (cargo, file: `LICENSE-MIT`)
+- `camino@1.2.6` (cargo, file: `LICENSE-MIT`)
   - Copyright (c) The camino Contributors (build.rs)
 - `cap-primitives@4.0.3` (cargo, file: `LICENSE-MIT`)
 - `cap-std@4.0.3` (cargo, file: `LICENSE-MIT`)
@@ -3020,7 +3015,7 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `concurrent-queue@2.5.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `ctrlc@3.5.3` (cargo, file: `LICENSE-MIT`)
+- `ctrlc@3.5.4` (cargo, file: `LICENSE-MIT`)
   - Copyright (c) 2015 CtrlC developers (examples/readme_example.rs)
   - Copyright (c) 2023 CtrlC developers (tests/main/harness.rs)
 - `curve25519-dalek-derive@0.1.1` (cargo, file: `LICENSE-MIT`)
@@ -3035,7 +3030,7 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `erased-serde@0.3.31` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `erased-serde@0.4.10` (cargo, file: `LICENSE-MIT`)
+- `erased-serde@0.4.11` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `event-listener@5.4.2` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -3043,18 +3038,18 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `fastrand@2.5.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `fs-set-times@0.20.3` (cargo, file: `LICENSE-MIT`)
-- `futures-lite@2.6.1` (cargo, file: `LICENSE-MIT`)
+- `fs-set-times@0.20.4` (cargo, file: `LICENSE-MIT`)
+- `futures-lite@2.7.0` (cargo, file: `LICENSE-MIT`)
 - `group@0.13.0` (cargo, file: `LICENSE-MIT`)
 - `group@0.14.0` (cargo, file: `LICENSE-MIT`)
 - `hermit-abi@0.5.3` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `indoc@2.0.7` (cargo, file: `LICENSE-MIT`)
+- `indoc@2.0.8` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `io-extras@0.19.0` (cargo, file: `LICENSE-MIT`)
+- `io-extras@0.19.1` (cargo, file: `LICENSE-MIT`)
 - `io-lifetimes@2.0.4` (cargo, file: `LICENSE-MIT`)
-- `io-lifetimes@3.0.1` (cargo, file: `LICENSE-MIT`)
-- `itoa@1.0.18` (cargo, file: `LICENSE-MIT`)
+- `io-lifetimes@3.0.2` (cargo, file: `LICENSE-MIT`)
+- `itoa@1.0.19` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `lazy_static@1.5.1` (cargo, file: `LICENSE-MIT`)
   - Copyright 2016 lazy-static.rs Developers (src/core_lazy.rs)
@@ -3069,26 +3064,26 @@ limitations under the License.
 - `ordered-stream@0.2.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `parking@2.2.1` (cargo, file: `LICENSE-MIT`)
-- `paste@1.0.15` (cargo, file: `LICENSE-MIT`)
-  - No copyright notice is shipped in the package
-- `pgp@0.21.0` (cargo, file: `LICENSE-MIT`)
+- `pgp@0.22.1` (cargo, file: `LICENSE-MIT`)
   - Copyright (C) 2017 Damien Goutte-Gattat (tests/openpgp/trust-pgp/common.scm)
   - Copyright 2015 The OpenPGP Interoperability Project Authors. (tests/openpgp-interop/README.md)
-- `pin-project@1.1.13` (cargo, file: `LICENSE-MIT`)
+- `pin-project@1.2.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `pin-project-internal@1.1.13` (cargo, file: `LICENSE-MIT`)
+- `pin-project-internal@1.2.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `pin-project-lite@0.2.17` (cargo, file: `LICENSE-MIT`)
+- `pin-project-lite@0.2.19` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `piper@0.2.5` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `polling@3.11.0` (cargo, file: `LICENSE-MIT`)
+- `polling@3.12.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `portable-atomic@1.15.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `portable-atomic-util@0.2.8` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `prettyplease@0.2.37` (cargo, file: `LICENSE-MIT`)
+  - No copyright notice is shipped in the package
+- `prettyplease@0.3.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `proc-macro-crate@1.3.1` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -3110,7 +3105,7 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `ref-cast-impl@1.0.27` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `reflink-copy@0.1.30` (cargo, file: `LICENSE-MIT`)
+- `reflink-copy@0.1.34` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `replace_with@0.1.8` (cargo, file: `LICENSE-MIT.txt`)
   - Copyright (c) 2016 Sgeo (src/lib.rs)
@@ -3118,9 +3113,9 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `rsa@0.9.10` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `rustc-hash@2.1.3` (cargo, file: `LICENSE-MIT`)
+- `rustc-hash@2.1.4` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `rustix@1.1.6` (cargo, file: `LICENSE-MIT`)
+- `rustix@1.1.7` (cargo, file: `LICENSE-MIT`)
 - `rustix-linux-procfs@0.1.1` (cargo, file: `LICENSE-MIT`)
 - `rustversion@1.0.23` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -3128,19 +3123,19 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `send_wrapper@0.6.0` (cargo, file: `LICENSE-MIT.txt`)
   - Copyright 2017 Thomas Keh. (src/lib.rs)
-- `serde@1.0.229` (cargo, file: `LICENSE-MIT`)
+- `serde@1.0.230` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `serde-untagged@0.1.9` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `serde_bytes@0.11.19` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `serde_core@1.0.229` (cargo, file: `LICENSE-MIT`)
+- `serde_core@1.0.230` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `serde_derive@1.0.229` (cargo, file: `LICENSE-MIT`)
+- `serde_derive@1.0.230` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `serde_derive_internals@0.29.1` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `serde_json@1.0.154` (cargo, file: `LICENSE-MIT`)
+- `serde_json@1.0.157` (cargo, file: `LICENSE-MIT`)
   - copyright Alexander Huszagh. (src/lexical/mod.rs)
 - `serde_path_to_error@0.1.20` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -3164,17 +3159,17 @@ limitations under the License.
   - No copyright notice is shipped in the package
 - `thiserror@1.0.69` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `thiserror@2.0.21` (cargo, file: `LICENSE-MIT`)
+- `thiserror@2.0.24` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `thiserror-impl@1.0.69` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `thiserror-impl@2.0.21` (cargo, file: `LICENSE-MIT`)
+- `thiserror-impl@2.0.24` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `typed-path@0.13.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `typeid@1.0.3` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `unicode-ident@1.0.24` (cargo, file: `LICENSE-MIT`)
+- `unicode-ident@1.0.27` (cargo, file: `LICENSE-MIT`)
 - `unrar@0.5.8` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `wasi@0.11.1+wasi-snapshot-preview1` (cargo, file: `LICENSE-MIT`)
@@ -3293,10 +3288,13 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-sha1-checked"></a>
 <a id="notice-sha2"></a>
 <a id="notice-sha3"></a>
+<a id="notice-shake"></a>
 <a id="notice-signature"></a>
+<a id="notice-sntrup-kem"></a>
 <a id="notice-spki"></a>
 <a id="notice-sponge-cursor"></a>
 <a id="notice-ssh-cipher"></a>
+<a id="notice-ssh-derive"></a>
 <a id="notice-ssh-encoding"></a>
 <a id="notice-ssh-key"></a>
 <a id="notice-tls-codec"></a>
@@ -3312,7 +3310,7 @@ DEALINGS IN THE SOFTWARE.
 - `aead@0.5.2` (cargo, file: `LICENSE-APACHE`)
 - `aead@0.6.1` (cargo, file: `LICENSE-APACHE`)
 - `aes@0.8.4` (cargo, file: `LICENSE-APACHE`)
-- `aes@0.9.3` (cargo, file: `LICENSE-APACHE`)
+- `aes@0.9.4` (cargo, file: `LICENSE-APACHE`)
 - `aes-gcm@0.10.3` (cargo, file: `LICENSE-APACHE`)
 - `aes-gcm@0.11.1` (cargo, file: `LICENSE-APACHE`)
 - `aes-gcm-siv@0.11.1` (cargo, file: `LICENSE-APACHE`)
@@ -3344,7 +3342,7 @@ DEALINGS IN THE SOFTWARE.
 - `cipher@0.4.4` (cargo, file: `LICENSE-APACHE`)
 - `cipher@0.5.2` (cargo, file: `LICENSE-APACHE`)
 - `cmac@0.7.2` (cargo, file: `LICENSE-APACHE`)
-- `const-oid@0.10.2` (cargo, file: `LICENSE-APACHE`)
+- `const-oid@0.10.3` (cargo, file: `LICENSE-APACHE`)
 - `const-oid@0.9.6` (cargo, file: `LICENSE-APACHE`)
 - `cpubits@0.1.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2014 Alex Crichton. (README.md)
@@ -3363,14 +3361,14 @@ DEALINGS IN THE SOFTWARE.
 - `dbl@0.3.2` (cargo, file: `LICENSE-APACHE`)
 - `der@0.7.10` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2016 The humantime Developers (src/datetime.rs)
-- `der@0.8.2` (cargo, file: `LICENSE-APACHE`)
+- `der@0.8.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2016 The humantime Developers (src/datetime.rs)
-- `der_derive@0.7.3` (cargo, file: `LICENSE-APACHE`)
+- `der_derive@0.8.0` (cargo, file: `LICENSE-APACHE`)
 - `digest@0.10.7` (cargo, file: `LICENSE-APACHE`)
 - `digest@0.11.3` (cargo, file: `LICENSE-APACHE`)
 - `eax@0.5.0` (cargo, file: `LICENSE-APACHE`)
 - `elliptic-curve@0.13.8` (cargo, file: `LICENSE-APACHE`)
-- `elliptic-curve@0.14.1` (cargo, file: `LICENSE-APACHE`)
+- `elliptic-curve@0.14.3` (cargo, file: `LICENSE-APACHE`)
 - `ghash@0.5.1` (cargo, file: `LICENSE-APACHE`)
 - `ghash@0.6.0` (cargo, file: `LICENSE-APACHE`)
 - `hex-literal@1.1.0` (cargo, file: `LICENSE-APACHE`)
@@ -3381,15 +3379,15 @@ DEALINGS IN THE SOFTWARE.
 - `hybrid-array@0.4.15` (cargo, file: `LICENSE-APACHE`)
 - `idea@0.5.1` (cargo, file: `LICENSE-APACHE`)
 - `inout@0.1.4` (cargo, file: `LICENSE-APACHE`)
-- `inout@0.2.2` (cargo, file: `LICENSE-APACHE`)
+- `inout@0.2.6` (cargo, file: `LICENSE-APACHE`)
 - `k256@0.13.4` (cargo, file: `LICENSE-APACHE`)
 - `keccak@0.1.6` (cargo, file: `LICENSE-APACHE`)
 - `keccak@0.2.2` (cargo, file: `LICENSE-APACHE`)
 - `md-5@0.10.6` (cargo, file: `LICENSE-APACHE`)
 - `md-5@0.11.0` (cargo, file: `LICENSE-APACHE`)
 - `md4@0.10.2` (cargo, file: `LICENSE-APACHE`)
-- `ml-kem@0.3.2` (cargo, file: `LICENSE-APACHE`)
-- `module-lattice@0.2.3` (cargo, file: `LICENSE-APACHE`)
+- `ml-kem@0.3.4` (cargo, file: `LICENSE-APACHE`)
+- `module-lattice@0.2.4` (cargo, file: `LICENSE-APACHE`)
 - `ocb3@0.1.0` (cargo, file: `LICENSE-APACHE`)
 - `opaque-debug@0.3.1` (cargo, file: `LICENSE-APACHE`)
 - `p256@0.13.2` (cargo, file: `LICENSE-APACHE`)
@@ -3400,7 +3398,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright (c) 2015-2020 the fiat-crypto authors (src/arithmetic/field.rs)
 - `p521@0.13.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2015-2020 the fiat-crypto authors (src/arithmetic/field.rs)
-- `p521@0.14.0` (cargo, file: `LICENSE-APACHE`)
+- `p521@0.14.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2015-2020 the fiat-crypto authors (src/arithmetic/field.rs)
 - `password-hash@0.5.0` (cargo, file: `LICENSE-APACHE`)
 - `password-hash@0.6.1` (cargo, file: `LICENSE-APACHE`)
@@ -3411,7 +3409,6 @@ DEALINGS IN THE SOFTWARE.
 - `phc@0.6.1` (cargo, file: `LICENSE-APACHE`)
 - `pkcs1@0.7.5` (cargo, file: `LICENSE-APACHE`)
 - `pkcs1@0.8.0` (cargo, file: `LICENSE-APACHE`)
-- `pkcs5@0.7.1` (cargo, file: `LICENSE-APACHE`)
 - `pkcs5@0.8.1` (cargo, file: `LICENSE-APACHE`)
 - `pkcs8@0.10.2` (cargo, file: `LICENSE-APACHE`)
 - `pkcs8@0.11.0` (cargo, file: `LICENSE-APACHE`)
@@ -3436,25 +3433,27 @@ DEALINGS IN THE SOFTWARE.
 - `sha1@0.11.0` (cargo, file: `LICENSE-APACHE`)
 - `sha1-checked@0.10.0` (cargo, file: `LICENSE-APACHE`)
 - `sha2@0.10.9` (cargo, file: `LICENSE-APACHE`)
-- `sha2@0.11.0` (cargo, file: `LICENSE-APACHE`)
+- `sha2@0.11.3` (cargo, file: `LICENSE-APACHE`)
 - `sha3@0.10.9` (cargo, file: `LICENSE-APACHE`)
-- `sha3@0.11.0` (cargo, file: `LICENSE-APACHE`)
 - `sha3@0.12.0` (cargo, file: `LICENSE-APACHE`)
+- `shake@0.1.0` (cargo, file: `LICENSE-APACHE`)
 - `signature@2.2.0` (cargo, file: `LICENSE-APACHE`)
 - `signature@3.0.0` (cargo, file: `LICENSE-APACHE`)
+- `sntrup-kem@0.1.0-rc.0` (cargo, file: `LICENSE-APACHE`)
 - `spki@0.7.3` (cargo, file: `LICENSE-APACHE`)
 - `spki@0.8.1` (cargo, file: `LICENSE-APACHE`)
 - `sponge-cursor@0.1.0` (cargo, file: `LICENSE-APACHE`)
-- `ssh-cipher@0.3.0` (cargo, file: `LICENSE-APACHE`)
-- `ssh-encoding@0.3.0` (cargo, file: `LICENSE-APACHE`)
-- `ssh-key@0.7.0-rc.12` (cargo, file: `LICENSE-APACHE`)
+- `ssh-cipher@0.4.0` (cargo, file: `LICENSE-APACHE`)
+- `ssh-derive@0.4.2` (cargo, file: `LICENSE-APACHE`)
+- `ssh-encoding@0.4.3` (cargo, file: `LICENSE-APACHE`)
+- `ssh-key@0.7.1` (cargo, file: `LICENSE-APACHE`)
 - `tls_codec@0.4.2` (cargo, file: `LICENSE-APACHE`)
 - `tls_codec_derive@0.4.2` (cargo, file: `LICENSE-APACHE`)
 - `twofish@0.7.1` (cargo, file: `LICENSE-APACHE`)
 - `universal-hash@0.5.1` (cargo, file: `LICENSE-APACHE`)
 - `universal-hash@0.6.1` (cargo, file: `LICENSE-APACHE`)
 - `wnaf@0.14.1` (cargo, file: `LICENSE-APACHE`)
-- `x509-cert@0.2.5` (cargo, file: `LICENSE-APACHE`)
+- `x509-cert@0.3.1` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -4148,7 +4147,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 20
 
 **Used by component(s):**
-- `aes@0.9.3` (cargo, file: `LICENSE-MIT`)
+- `aes@0.9.4` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2018-2024 The RustCrypto Project Developers
@@ -4311,7 +4310,6 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-core-detect"></a>
 <a id="notice-critical-section"></a>
 <a id="notice-crossbeam-channel"></a>
-<a id="notice-crossbeam-epoch"></a>
 <a id="notice-crossbeam-utils"></a>
 <a id="notice-dbus-secret-service"></a>
 <a id="notice-der-parser"></a>
@@ -4449,11 +4447,11 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 24
 
 **Used by component(s):**
-- `ahash@0.7.8` (cargo, file: `LICENSE-APACHE`)
-- `ahash@0.8.12` (cargo, file: `LICENSE-APACHE`)
+- `ahash@0.7.9` (cargo, file: `LICENSE-APACHE`)
+- `ahash@0.8.16` (cargo, file: `LICENSE-APACHE`)
 - `ambient-authority@0.0.2` (cargo, file: `LICENSE-APACHE`)
-- `arc-swap@1.9.2` (cargo, file: `LICENSE-APACHE`)
-- `arrayvec@0.7.8` (cargo, file: `LICENSE-APACHE`)
+- `arc-swap@1.9.5` (cargo, file: `LICENSE-APACHE`)
+- `arrayvec@0.7.9` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2012-2016 The Rust Project Developers. (src/char.rs)
 - `asn1-rs@0.7.2` (cargo, file: `LICENSE-APACHE`)
 - `asn1-rs-derive@0.6.0` (cargo, file: `LICENSE-APACHE`)
@@ -4463,15 +4461,15 @@ DEALINGS IN THE SOFTWARE.
   - No copyright notice is shipped in the package
 - `async-io@2.6.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-lock@3.4.2` (cargo, file: `LICENSE-APACHE`)
+- `async-lock@3.5.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-process@2.5.0` (cargo, file: `LICENSE-APACHE`)
+- `async-process@2.6.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-recursion@1.1.1` (cargo, file: `LICENSE-APACHE`)
+- `async-recursion@1.2.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-signal@0.2.14` (cargo, file: `LICENSE-APACHE`)
+- `async-signal@0.2.15` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-task@4.7.1` (cargo, file: `LICENSE-APACHE`)
+- `async-task@4.8.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `atomic-polyfill@1.0.3` (cargo, file: `LICENSE-APACHE`)
 - `atomic-waker@1.1.2` (cargo, file: `LICENSE-APACHE`)
@@ -4484,22 +4482,22 @@ DEALINGS IN THE SOFTWARE.
 - `bitflags@2.13.2` (cargo, file: `LICENSE-APACHE`)
 - `blocking@1.7.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `bstr@1.13.1` (cargo, file: `LICENSE-APACHE`)
-- `bumpalo@3.20.3` (cargo, file: `LICENSE-APACHE`)
+- `bstr@1.14.0` (cargo, file: `LICENSE-APACHE`)
+- `bumpalo@3.20.4` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2012-2014 The Rust Project Developers. (src/collections/str/mod.rs)
   - Copyright 2012-2017 The Rust Project Developers. (src/collections/str/lossy.rs)
   - Copyright 2014 The Rust Project Developers. (src/collections/string.rs)
   - Copyright 2015 The Rust Project Developers. (src/alloc.rs)
   - Copyright 2018 The Rust Project Developers. (src/collections/mod.rs)
 - `bzip2@0.6.1` (cargo, file: `LICENSE-APACHE`)
-- `camino@1.2.5` (cargo, file: `LICENSE-APACHE`)
+- `camino@1.2.6` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) The camino Contributors (build.rs)
 - `cap-primitives@4.0.3` (cargo, file: `LICENSE-APACHE`)
 - `cap-std@4.0.3` (cargo, file: `LICENSE-APACHE`)
-- `cc@1.4.5` (cargo, file: `LICENSE-APACHE`)
+- `cc@1.13.0` (cargo, file: `LICENSE-APACHE`)
 - `cexpr@0.6.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2016 Jethro G. Beekman (src/expr.rs)
-- `cfg-if@1.0.4` (cargo, file: `LICENSE-APACHE`)
+- `cfg-if@1.0.5` (cargo, file: `LICENSE-APACHE`)
 - `cmake@0.1.58` (cargo, file: `LICENSE-APACHE`)
 - `concurrent-queue@2.5.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
@@ -4529,18 +4527,17 @@ DEALINGS IN THE SOFTWARE.
 - `crossbeam-channel@0.5.17` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2009 The Go Authors (tests/golang.rs)
   - Copyright 2013-2014 The Rust Project Developers (tests/mpsc.rs)
-- `crossbeam-epoch@0.9.21` (cargo, file: `LICENSE-APACHE`)
 - `crossbeam-utils@0.8.23` (cargo, file: `LICENSE-APACHE`)
 - `curve25519-dalek-derive@0.1.1` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `dbus-secret-service@4.1.0` (cargo, file: `LICENSE-APACHE`)
+- `dbus-secret-service@4.2.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2016-2024 dbus-secret-service Contributors (examples/example.rs)
 - `der-parser@10.0.0` (cargo, file: `LICENSE-APACHE`)
 - `displaydoc@0.2.7` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `either@1.18.0` (cargo, file: `LICENSE-APACHE`)
-- `equivalent@1.0.2` (cargo, file: `LICENSE-APACHE`)
-- `errno@0.3.14` (cargo, file: `LICENSE-APACHE`)
+- `either@1.19.0` (cargo, file: `LICENSE-APACHE`)
+- `equivalent@1.0.3` (cargo, file: `LICENSE-APACHE`)
+- `errno@0.3.15` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2014 The Rust Project Developers. (src/windows.rs)
   - Copyright 2015 The Rust Project Developers. (src/hermit.rs)
 - `event-listener@5.4.2` (cargo, file: `LICENSE-APACHE`)
@@ -4552,17 +4549,17 @@ DEALINGS IN THE SOFTWARE.
 - `ff@0.13.1` (cargo, file: `LICENSE-APACHE`)
 - `ff@0.14.0` (cargo, file: `LICENSE-APACHE`)
 - `filetime@0.2.30` (cargo, file: `LICENSE-APACHE`)
-- `find-msvc-tools@0.1.12` (cargo, file: `LICENSE-APACHE`)
+- `find-msvc-tools@0.1.17` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2015 The Rust Project Developers. (src/find_tools.rs)
   - Copyright © 2015-2017 winapi-rs developers (src/winapi.rs)
   - Copyright © 2017 winapi-rs developers (src/com.rs)
-- `fixedbitset@0.5.7` (cargo, file: `LICENSE-APACHE`)
+- `fixedbitset@0.5.9` (cargo, file: `LICENSE-APACHE`)
 - `flate2@1.1.11` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013 The Rust Project Developers. (src/bufreader.rs)
 - `fnv@1.0.7` (cargo, file: `LICENSE-APACHE`)
 - `form_urlencoded@1.2.3` (cargo, file: `LICENSE-APACHE`)
-- `fs-set-times@0.20.3` (cargo, file: `LICENSE-APACHE`)
-- `futures-lite@2.6.1` (cargo, file: `LICENSE-APACHE`)
+- `fs-set-times@0.20.4` (cargo, file: `LICENSE-APACHE`)
+- `futures-lite@2.7.0` (cargo, file: `LICENSE-APACHE`)
 - `gethostname@1.1.0` (cargo, file: `LICENSE`)
   - Copyright Sebastian Wiesner <sebastian@swsnr.de> (README.md)
 - `gif@0.14.2` (cargo, file: `LICENSE-APACHE`)
@@ -4574,8 +4571,7 @@ DEALINGS IN THE SOFTWARE.
 - `hashbrown@0.12.3` (cargo, file: `LICENSE-APACHE`)
 - `hashbrown@0.14.5` (cargo, file: `LICENSE-APACHE`)
 - `hashbrown@0.15.5` (cargo, file: `LICENSE-APACHE`)
-- `hashbrown@0.16.1` (cargo, file: `LICENSE-APACHE`)
-- `hashbrown@0.17.1` (cargo, file: `LICENSE-APACHE`)
+- `hashbrown@0.17.2` (cargo, file: `LICENSE-APACHE`)
 - `heapless@0.7.17` (cargo, file: `LICENSE-APACHE`)
 - `heck@0.4.1` (cargo, file: `LICENSE-APACHE`)
 - `heck@0.5.0` (cargo, file: `LICENSE-APACHE`)
@@ -4585,7 +4581,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2014-2017 The html5ever Project Developers. (examples/arena.rs)
   - Copyright 2014-2025 The html5ever Project Developers. (src/encoding.rs)
 - `httparse@1.10.1` (cargo, file: `LICENSE-APACHE`)
-- `hyper-rustls@0.27.9` (cargo, file: `LICENSE-APACHE`)
+- `hyper-rustls@0.27.10` (cargo, file: `LICENSE-APACHE`)
 - `hyper-tls@0.6.0` (cargo, file: `LICENSE-APACHE`)
 - `idna@1.1.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013 The rust-url developers. (src/punycode.rs)
@@ -4597,16 +4593,16 @@ DEALINGS IN THE SOFTWARE.
 - `image_hasher@3.1.1` (cargo, file: `LICENSE-APACHE`)
 - `indexmap@1.9.3` (cargo, file: `LICENSE-APACHE`)
 - `indexmap@2.14.2` (cargo, file: `LICENSE-APACHE`)
-- `io-extras@0.19.0` (cargo, file: `LICENSE-APACHE`)
+- `io-extras@0.19.1` (cargo, file: `LICENSE-APACHE`)
 - `io-lifetimes@2.0.4` (cargo, file: `LICENSE-APACHE`)
-- `io-lifetimes@3.0.1` (cargo, file: `LICENSE-APACHE`)
+- `io-lifetimes@3.0.2` (cargo, file: `LICENSE-APACHE`)
 - `ipconfig@0.3.4` (cargo, file: `LICENSE-APACHE`)
 - `iroh-io@0.6.2` (cargo, file: `LICENSE-APACHE`)
-- `itertools@0.10.5` (cargo, file: `LICENSE-APACHE`)
+- `itertools@0.13.0` (cargo, file: `LICENSE-APACHE`)
 - `itertools@0.14.0` (cargo, file: `LICENSE-APACHE`)
 - `jni@0.21.1` (cargo, file: `LICENSE-APACHE`)
 - `jobserver@0.1.35` (cargo, file: `LICENSE-APACHE`)
-- `js-sys@0.3.105` (cargo, file: `LICENSE-APACHE`)
+- `js-sys@0.3.107` (cargo, file: `LICENSE-APACHE`)
 - `keyboard-types@0.7.0` (cargo, file: `LICENSE-APACHE`)
 - `lazy_static@1.5.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2016 lazy-static.rs Developers (src/core_lazy.rs)
@@ -4614,7 +4610,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2021 Tauri Programme within The Commons Conservancy (in a source header under Apache-2.0, MIT)
 - `libssh2-sys@0.3.4` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) Ted Unangst <tedu@openbsd.org> (in a source header under MIT)
-- `libunftp@0.25.1` (cargo, file: `LICENSE`)
+- `libunftp@0.27.1` (cargo, file: `LICENSE`)
 - `libz-sys@1.1.33` (cargo, file: `LICENSE-APACHE`)
 - `linux-raw-sys@0.12.1` (cargo, file: `LICENSE-APACHE`)
 - `lock_api@0.4.14` (cargo, file: `LICENSE-APACHE`)
@@ -4626,7 +4622,7 @@ DEALINGS IN THE SOFTWARE.
 - `lzma-sys@0.1.20` (cargo, file: `LICENSE-APACHE`)
 - `markup5ever@0.38.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2014-2017 The html5ever Project Developers. (interface/mod.rs)
-- `mime@0.3.17` (cargo, file: `LICENSE-APACHE`)
+- `mime@0.3.18` (cargo, file: `LICENSE-APACHE`)
 - `muda@0.19.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2014-2021 The winit contributors (in a source header under Apache-2.0)
   - Copyright 2021-2022 Tauri Programme within The Commons Conservancy (in a source header under Apache-2.0)
@@ -4672,7 +4668,7 @@ DEALINGS IN THE SOFTWARE.
 - `percent-encoding@2.3.2` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013-2016 The rust-url developers. (src/ascii_set.rs)
 - `petgraph@0.8.3` (cargo, file: `LICENSE-APACHE`)
-- `pgp@0.21.0` (cargo, file: `LICENSE-APACHE`)
+- `pgp@0.22.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) 2017 Damien Goutte-Gattat (tests/openpgp/trust-pgp/common.scm)
   - Copyright 2015 The OpenPGP Interoperability Project Authors. (tests/openpgp-interop/README.md)
 - `piper@0.2.5` (cargo, file: `LICENSE-APACHE`)
@@ -4680,17 +4676,17 @@ DEALINGS IN THE SOFTWARE.
 - `pkg-config@0.3.34` (cargo, file: `LICENSE-APACHE`)
 - `png@0.17.16` (cargo, file: `LICENSE-APACHE`)
 - `png@0.18.1` (cargo, file: `LICENSE-APACHE`)
-- `polling@3.11.0` (cargo, file: `LICENSE-APACHE`)
+- `polling@3.12.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `postcard@1.1.3` (cargo, file: `LICENSE-APACHE`)
 - `postcard-derive@0.2.2` (cargo, file: `LICENSE-APACHE`)
 - `primal-check@0.3.4` (cargo, file: `LICENSE-APACHE`)
 - `proc-macro-hack@0.5.20+deprecated` (cargo, file: `LICENSE-APACHE`)
-- `prost@0.14.4` (cargo, file: `LICENSE`)
+- `prost@0.14.6` (cargo, file: `LICENSE`)
   - Copyright 2022 Dan Burkert & Tokio Contributors (README.md)
-- `prost-build@0.14.4` (cargo, file: `LICENSE`)
+- `prost-build@0.14.6` (cargo, file: `LICENSE`)
   - Copyright 2017 Dan Burkert (README.md)
-- `prost-derive@0.14.4` (cargo, file: `LICENSE`)
+- `prost-derive@0.14.6` (cargo, file: `LICENSE`)
   - Copyright 2017 Dan Burkert (README.md)
 - `prost-reflect@0.16.5` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
@@ -4698,7 +4694,7 @@ DEALINGS IN THE SOFTWARE.
   - No copyright notice is shipped in the package
 - `prost-reflect-derive@0.16.1` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `prost-types@0.14.4` (cargo, file: `LICENSE`)
+- `prost-types@0.14.6` (cargo, file: `LICENSE`)
   - Copyright 2017 Dan Burkert (README.md)
 - `regex@1.13.2` (cargo, file: `LICENSE-APACHE`)
 - `regex-automata@0.4.19` (cargo, file: `LICENSE-APACHE`)
@@ -4711,9 +4707,9 @@ DEALINGS IN THE SOFTWARE.
 - `rustc_version@0.4.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2016 rustc-version-rs developers (src/lib.rs)
 - `rusticata-macros@4.1.0` (cargo, file: `LICENSE-APACHE`)
-- `rustix@1.1.6` (cargo, file: `LICENSE-APACHE`)
+- `rustix@1.1.7` (cargo, file: `LICENSE-APACHE`)
 - `rustix-linux-procfs@0.1.1` (cargo, file: `LICENSE-APACHE`)
-- `rustls@0.23.46` (cargo, file: `LICENSE-APACHE`)
+- `rustls@0.23.48` (cargo, file: `LICENSE-APACHE`)
 - `rustls-native-certs@0.8.5` (cargo, file: `LICENSE-APACHE`)
 - `scoped-tls@1.0.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2014-2015 The Rust Project Developers. (src/lib.rs)
@@ -4724,22 +4720,22 @@ DEALINGS IN THE SOFTWARE.
 - `send_wrapper@0.6.0` (cargo, file: `LICENSE-APACHE.txt`)
   - Copyright 2017 Thomas Keh. (src/lib.rs)
 - `serde_plain@1.0.2` (cargo, file: `LICENSE-APACHE`)
-- `serde_with@3.23.0` (cargo, file: `LICENSE-APACHE`)
-- `serde_with_macros@3.23.0` (cargo, file: `LICENSE-APACHE`)
+- `serde_with@3.25.0` (cargo, file: `LICENSE-APACHE`)
+- `serde_with_macros@3.25.0` (cargo, file: `LICENSE-APACHE`)
 - `servo_arc@0.4.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2012-2014 The Rust Project Developers. (lib.rs)
 - `signal-hook@0.3.18` (cargo, file: `LICENSE-APACHE`)
-- `signal-hook@0.4.4` (cargo, file: `LICENSE-APACHE`)
+- `signal-hook@0.4.6` (cargo, file: `LICENSE-APACHE`)
 - `signal-hook-mio@0.2.5` (cargo, file: `LICENSE-APACHE`)
-- `signal-hook-registry@1.4.8` (cargo, file: `LICENSE-APACHE`)
+- `signal-hook-registry@1.4.9` (cargo, file: `LICENSE-APACHE`)
 - `simd_cesu8@1.2.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `similar@3.2.1` (cargo, file: `LICENSE`)
+- `similar@3.3.0` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
-- `slog@2.8.2` (cargo, file: `LICENSE-APACHE`)
+- `slog@2.8.3` (cargo, file: `LICENSE-APACHE`)
 - `slog-scope@4.4.1` (cargo, file: `LICENSE-APACHE`)
 - `slog-stdlog@4.1.1` (cargo, file: `LICENSE-APACHE`)
-- `smallvec@1.16.0` (cargo, file: `LICENSE-APACHE`)
+- `smallvec@1.16.6` (cargo, file: `LICENSE-APACHE`)
 - `smol_str@0.1.24` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `socket2@0.6.5` (cargo, file: `LICENSE-APACHE`)
@@ -4752,8 +4748,6 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2016 The Servo Project Developers. (lib.rs)
 - `syn@1.0.109` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `system-configuration@0.7.0` (cargo, file: `LICENSE-APACHE`)
-  - Copyright 2017 Amagicom AB. (src/dynamic_store.rs)
 - `system-configuration@0.8.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2017 Amagicom AB. (src/dynamic_store.rs)
 - `system-configuration-sys@0.6.0` (cargo, file: `LICENSE-APACHE`)
@@ -4761,7 +4755,7 @@ DEALINGS IN THE SOFTWARE.
 - `system-deps@6.2.2` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `tao-macros@0.1.4` (cargo, file: `LICENSE-APACHE`)
-- `tar@0.4.46` (cargo, file: `LICENSE-APACHE`)
+- `tar@0.4.47` (cargo, file: `LICENSE-APACHE`)
 - `tempfile@3.27.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013-2014 The Rust Project Developers. (tests/tempdir.rs)
   - Copyright 2015 The Rust Project Developers. (src/dir/mod.rs)
@@ -4770,7 +4764,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2017 Amanieu d'Antras (src/lib.rs)
 - `toml_datetime@0.6.3` (cargo, file: `LICENSE-APACHE`)
 - `tray-icon@0.23.1` (cargo, file: `LICENSE-APACHE`)
-- `unicase@2.9.0` (cargo, file: `LICENSE-APACHE`)
+- `unicase@2.10.0` (cargo, file: `LICENSE-APACHE`)
 - `unicode-normalization@0.1.26` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2011-2018 The Rust Project Developers. (scripts/unicode.py)
   - Copyright 2012-2015 The Rust Project Developers. (src/decompose.rs)
@@ -4781,10 +4775,9 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2012-2015 The Rust Project Developers. (src/lib.rs)
   - Copyright 2012-2018 The Rust Project Developers. (src/tables.rs)
 - `unicode-truncate@2.0.1` (cargo, file: `LICENSE-APACHE`)
-- `unicode-width@0.2.2` (cargo, file: `LICENSE-APACHE`)
-  - Copyright 2011-2025 The Rust Project Developers. (scripts/unicode.py)
+- `unicode-width@0.2.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2012-2025 The Rust Project Developers. (benches/benches.rs)
-  - © 2025 Unicode®, Inc. (tests/emoji-test.txt)
+  - Copyright 2012-2026 The Rust Project Developers. (src/lookup.rs)
 - `unicode-xid@0.2.6` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2012-2024 The Rust Project Developers. (src/lib.rs)
 - `url@2.5.9` (cargo, file: `LICENSE-APACHE`)
@@ -4792,8 +4785,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2013-2015 The rust-url developers. (src/lib.rs)
   - Copyright 2013-2016 The rust-url developers. (src/host.rs)
   - Copyright 2016 The rust-url developers. (src/origin.rs)
-- `uuid@1.29.3` (cargo, file: `LICENSE-APACHE`)
-  - Copyright (c) 2018-2024 The rust-random Project Developers (src/rng.rs)
+- `uuid@1.30.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013-2014 The Rust Project Developers. (src/builder.rs)
   - Copyright 2018 The Uuid Project Developers. (src/builder.rs)
 - `vcpkg@0.2.15` (cargo, file: `LICENSE-APACHE`)
@@ -4802,12 +4794,12 @@ DEALINGS IN THE SOFTWARE.
   - No copyright notice is shipped in the package
 - `wasip2@1.0.4+wasi-0.2.12` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `wasm-bindgen@0.2.128` (cargo, file: `LICENSE-APACHE`)
-- `wasm-bindgen-futures@0.4.78` (cargo, file: `LICENSE-APACHE`)
-- `wasm-bindgen-macro@0.2.128` (cargo, file: `LICENSE-APACHE`)
-- `wasm-bindgen-macro-support@0.2.128` (cargo, file: `LICENSE-APACHE`)
-- `wasm-bindgen-shared@0.2.128` (cargo, file: `LICENSE-APACHE`)
-- `web-sys@0.3.105` (cargo, file: `LICENSE-APACHE`)
+- `wasm-bindgen@0.2.130` (cargo, file: `LICENSE-APACHE`)
+- `wasm-bindgen-futures@0.4.80` (cargo, file: `LICENSE-APACHE`)
+- `wasm-bindgen-macro@0.2.130` (cargo, file: `LICENSE-APACHE`)
+- `wasm-bindgen-macro-support@0.2.130` (cargo, file: `LICENSE-APACHE`)
+- `wasm-bindgen-shared@0.2.130` (cargo, file: `LICENSE-APACHE`)
+- `web-sys@0.3.107` (cargo, file: `LICENSE-APACHE`)
 - `web_atoms@0.2.6` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2014-2017 The html5ever Project Developers. (build.rs)
 - `weezl@0.1.12` (cargo, file: `LICENSE-APACHE`)
@@ -4822,7 +4814,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2020-2023 Tauri Programme within The Commons Conservancy (in a source header under Apache-2.0, MIT)
   - Copyright 2020-2024 Tauri Programme within The Commons Conservancy (in a source header under Apache-2.0, MIT)
 - `x509-parser@0.18.1` (cargo, file: `LICENSE-APACHE`)
-- `xattr@1.6.1` (cargo, file: `LICENSE-APACHE`)
+- `xattr@1.7.0` (cargo, file: `LICENSE-APACHE`)
 - `xz2@0.1.7` (cargo, file: `LICENSE-APACHE`)
 - `yasna@0.6.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2017 Fortanix, Inc. (src/models/der.rs)
@@ -5036,12 +5028,11 @@ limitations under the License.
 ### Notice Entry 25
 
 **Used by component(s):**
-- `ahash@0.7.8` (cargo, file: `LICENSE-MIT`)
+- `ahash@0.7.9` (cargo, file: `LICENSE-MIT`)
 - `hashbrown@0.12.3` (cargo, file: `LICENSE-MIT`)
 - `hashbrown@0.14.5` (cargo, file: `LICENSE-MIT`)
 - `hashbrown@0.15.5` (cargo, file: `LICENSE-MIT`)
-- `hashbrown@0.16.1` (cargo, file: `LICENSE-MIT`)
-- `hashbrown@0.17.1` (cargo, file: `LICENSE-MIT`)
+- `hashbrown@0.17.2` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2016 Amanieu d'Antras
@@ -5074,7 +5065,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 26
 
 **Used by component(s):**
-- `ahash@0.8.12` (cargo, file: `LICENSE-MIT`)
+- `ahash@0.8.16` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2018 Tom Kaitchuck
@@ -5108,12 +5099,17 @@ DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `aho-corasick@1.1.5` (cargo, file: `COPYING`)
-- `byteorder@1.5.0` (cargo, file: `COPYING`)
-- `globset@0.4.21` (cargo, file: `COPYING`)
-- `jiff@1.0.2` (cargo, file: `COPYING`)
-- `jiff-core@1.0.1` (cargo, file: `COPYING`)
-- `jiff-static@1.0.2` (cargo, file: `COPYING`)
-- `memchr@2.8.3` (cargo, file: `COPYING`)
+- `byteorder@1.5.1` (cargo, file: `COPYING`)
+- `globset@0.4.22` (cargo, file: `COPYING`)
+- `jiff@0.2.46` (cargo, file: `COPYING`)
+- `jiff@1.1.0` (cargo, file: `COPYING`)
+- `jiff-core@0.1.8` (cargo, file: `COPYING`)
+- `jiff-core@1.1.0` (cargo, file: `COPYING`)
+- `jiff-static@0.2.46` (cargo, file: `COPYING`)
+- `jiff-static@1.1.0` (cargo, file: `COPYING`)
+- `jiff-tzdb@0.1.10` (cargo, file: `COPYING`)
+- `jiff-tzdb-platform@0.1.3` (cargo, file: `COPYING`)
+- `memchr@2.8.4` (cargo, file: `COPYING`)
 - `same-file@1.0.6` (cargo, file: `COPYING`)
 - `walkdir@2.5.1` (cargo, file: `COPYING`)
 - `winapi-util@0.1.11` (cargo, file: `COPYING`)
@@ -5131,6 +5127,8 @@ You may use this code under the terms of either license.
 <a id="notice-jiff"></a>
 <a id="notice-jiff-core"></a>
 <a id="notice-jiff-static"></a>
+<a id="notice-jiff-tzdb"></a>
+<a id="notice-jiff-tzdb-platform"></a>
 <a id="notice-memchr"></a>
 <a id="notice-walkdir"></a>
 
@@ -5138,13 +5136,18 @@ You may use this code under the terms of either license.
 
 **Used by component(s):**
 - `aho-corasick@1.1.5` (cargo, file: `LICENSE-MIT`)
-- `byteorder@1.5.0` (cargo, file: `LICENSE-MIT`)
+- `byteorder@1.5.1` (cargo, file: `LICENSE-MIT`)
 - `byteorder-lite@0.1.0` (cargo, file: `LICENSE-MIT`)
-- `globset@0.4.21` (cargo, file: `LICENSE-MIT`)
-- `jiff@1.0.2` (cargo, file: `LICENSE-MIT`)
-- `jiff-core@1.0.1` (cargo, file: `LICENSE-MIT`)
-- `jiff-static@1.0.2` (cargo, file: `LICENSE-MIT`)
-- `memchr@2.8.3` (cargo, file: `LICENSE-MIT`)
+- `globset@0.4.22` (cargo, file: `LICENSE-MIT`)
+- `jiff@0.2.46` (cargo, file: `LICENSE-MIT`)
+- `jiff@1.1.0` (cargo, file: `LICENSE-MIT`)
+- `jiff-core@0.1.8` (cargo, file: `LICENSE-MIT`)
+- `jiff-core@1.1.0` (cargo, file: `LICENSE-MIT`)
+- `jiff-static@0.2.46` (cargo, file: `LICENSE-MIT`)
+- `jiff-static@1.1.0` (cargo, file: `LICENSE-MIT`)
+- `jiff-tzdb@0.1.10` (cargo, file: `LICENSE-MIT`)
+- `jiff-tzdb-platform@0.1.3` (cargo, file: `LICENSE-MIT`)
+- `memchr@2.8.4` (cargo, file: `LICENSE-MIT`)
 - `walkdir@2.5.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -5178,13 +5181,18 @@ THE SOFTWARE.
 
 **Used by component(s):**
 - `aho-corasick@1.1.5` (cargo, file: `UNLICENSE`)
-- `byteorder@1.5.0` (cargo, file: `UNLICENSE`)
+- `byteorder@1.5.1` (cargo, file: `UNLICENSE`)
 - `byteorder-lite@0.1.0` (cargo, file: `UNLICENSE`)
-- `globset@0.4.21` (cargo, file: `UNLICENSE`)
-- `jiff@1.0.2` (cargo, file: `UNLICENSE`)
-- `jiff-core@1.0.1` (cargo, file: `UNLICENSE`)
-- `jiff-static@1.0.2` (cargo, file: `UNLICENSE`)
-- `memchr@2.8.3` (cargo, file: `UNLICENSE`)
+- `globset@0.4.22` (cargo, file: `UNLICENSE`)
+- `jiff@0.2.46` (cargo, file: `UNLICENSE`)
+- `jiff@1.1.0` (cargo, file: `UNLICENSE`)
+- `jiff-core@0.1.8` (cargo, file: `UNLICENSE`)
+- `jiff-core@1.1.0` (cargo, file: `UNLICENSE`)
+- `jiff-static@0.2.46` (cargo, file: `UNLICENSE`)
+- `jiff-static@1.1.0` (cargo, file: `UNLICENSE`)
+- `jiff-tzdb@0.1.10` (cargo, file: `UNLICENSE`)
+- `jiff-tzdb-platform@0.1.3` (cargo, file: `UNLICENSE`)
+- `memchr@2.8.4` (cargo, file: `UNLICENSE`)
 - `same-file@1.0.6` (cargo, file: `UNLICENSE`)
 - `walkdir@2.5.1` (cargo, file: `UNLICENSE`)
 - `winapi-util@0.1.11` (cargo, file: `UNLICENSE`)
@@ -5256,17 +5264,15 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### Notice Entry 31
 
 **Used by component(s):**
-- `allocator-api2@0.2.21` (cargo, file: `LICENSE-APACHE`)
+- `allocator-api2@0.2.22` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `anyhow@1.0.104` (cargo, file: `LICENSE-APACHE`)
+- `anyhow@1.0.105` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `async-trait@0.1.92` (cargo, file: `LICENSE-APACHE`)
+- `async-trait@0.1.95` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `constant_time_eq@0.3.1` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `constant_time_eq@0.4.2` (cargo, file: `LICENSE-APACHE`)
-  - No copyright notice is shipped in the package
-- `constant_time_eq@0.6.1` (cargo, file: `LICENSE-APACHE`)
+- `constant_time_eq@0.6.2` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `dtoa@1.0.11` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip. All (src/diyfp.rs)
@@ -5274,20 +5280,20 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
   - No copyright notice is shipped in the package
 - `erased-serde@0.3.31` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `erased-serde@0.4.10` (cargo, file: `LICENSE-APACHE`)
+- `erased-serde@0.4.11` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `fastbloom@0.17.0` (cargo, file: `LICENSE-APACHE`)
-- `indoc@2.0.7` (cargo, file: `LICENSE-APACHE`)
+- `indoc@2.0.8` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `itoa@1.0.18` (cargo, file: `LICENSE-APACHE`)
+- `itoa@1.0.19` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `libc@0.2.191` (cargo, file: `LICENSE-APACHE`)
-- `litrs@1.0.0` (cargo, file: `LICENSE-APACHE`)
+- `libc@0.2.192` (cargo, file: `LICENSE-APACHE`)
+- `litrs@1.1.0` (cargo, file: `LICENSE-APACHE`)
 - `num_enum@0.7.6` (cargo, file: `LICENSE-APACHE`)
 - `num_enum_derive@0.7.6` (cargo, file: `LICENSE-APACHE`)
-- `paste@1.0.15` (cargo, file: `LICENSE-APACHE`)
-  - No copyright notice is shipped in the package
 - `prettyplease@0.2.37` (cargo, file: `LICENSE-APACHE`)
+  - No copyright notice is shipped in the package
+- `prettyplease@0.3.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `proc-macro2@1.0.107` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
@@ -5297,31 +5303,31 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
   - No copyright notice is shipped in the package
 - `ref-cast-impl@1.0.27` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `reflink-copy@0.1.30` (cargo, file: `LICENSE-APACHE`)
+- `reflink-copy@0.1.34` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `rustc-hash@2.1.3` (cargo, file: `LICENSE-APACHE`)
+- `rustc-hash@2.1.4` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `rustversion@1.0.23` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `ryu@1.0.23` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2018 Ulf Adams (src/common.rs)
-- `ryu-js@1.0.3` (cargo, file: `LICENSE-APACHE`)
+- `ryu-js@1.0.4` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2018 Ulf Adams (src/common.rs)
 - `semver@1.0.28` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `serde@1.0.229` (cargo, file: `LICENSE-APACHE`)
+- `serde@1.0.230` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `serde-untagged@0.1.9` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `serde_bytes@0.11.19` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `serde_core@1.0.229` (cargo, file: `LICENSE-APACHE`)
+- `serde_core@1.0.230` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `serde_derive@1.0.229` (cargo, file: `LICENSE-APACHE`)
+- `serde_derive@1.0.230` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `serde_derive_internals@0.29.1` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `serde_json@1.0.154` (cargo, file: `LICENSE-APACHE`)
+- `serde_json@1.0.157` (cargo, file: `LICENSE-APACHE`)
   - copyright Alexander Huszagh. (src/lexical/mod.rs)
 - `serde_path_to_error@0.1.20` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
@@ -5334,17 +5340,17 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
   - No copyright notice is shipped in the package
 - `thiserror@1.0.69` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `thiserror@2.0.21` (cargo, file: `LICENSE-APACHE`)
+- `thiserror@2.0.24` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `thiserror-impl@1.0.69` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `thiserror-impl@2.0.21` (cargo, file: `LICENSE-APACHE`)
+- `thiserror-impl@2.0.24` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `typed-path@0.13.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `typeid@1.0.3` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
-- `unicode-ident@1.0.24` (cargo, file: `LICENSE-APACHE`)
+- `unicode-ident@1.0.27` (cargo, file: `LICENSE-APACHE`)
 - `unrar@0.5.8` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `utf8parse@0.2.2` (cargo, file: `LICENSE-APACHE`)
@@ -5576,12 +5582,12 @@ at your option.
 - `ambient-authority@0.0.2` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `cap-primitives@4.0.3` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `cap-std@4.0.3` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
-- `fs-set-times@0.20.3` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
-- `io-extras@0.19.0` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
+- `fs-set-times@0.20.4` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
+- `io-extras@0.19.1` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `io-lifetimes@2.0.4` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
-- `io-lifetimes@3.0.1` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
+- `io-lifetimes@3.0.2` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `linux-raw-sys@0.12.1` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
-- `rustix@1.1.6` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
+- `rustix@1.1.7` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `rustix-linux-procfs@0.1.1` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
 - `target-lexicon@0.12.16` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
@@ -5589,7 +5595,7 @@ at your option.
   - No copyright notice is shipped in the package
 - `wasip2@1.0.4+wasi-0.2.12` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
   - No copyright notice is shipped in the package
-- `winx@0.36.4` (cargo, file: `LICENSE`)
+- `winx@0.36.5` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
 - `wit-bindgen@0.57.1` (cargo, file: `LICENSE-Apache-2.0_WITH_LLVM-exception`)
   - No copyright notice is shipped in the package
@@ -6294,7 +6300,7 @@ SOFTWARE.
 ### Notice Entry 38
 
 **Used by component(s):**
-- `android_system_properties@0.1.6` (cargo, file: `LICENSE-APACHE`)
+- `android_system_properties@0.1.7` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Copyright 2016 Nicolas Silva
@@ -6317,7 +6323,7 @@ limitations under the License.
 ### Notice Entry 39
 
 **Used by component(s):**
-- `android_system_properties@0.1.6` (cargo, file: `LICENSE-MIT`)
+- `android_system_properties@0.1.7` (cargo, file: `LICENSE-MIT`)
 
 ```text
 The MIT License (MIT)
@@ -6343,14 +6349,305 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 <a id="notice-anstream"></a>
+<a id="notice-clap"></a>
+<a id="notice-clap-builder"></a>
+<a id="notice-clap-complete"></a>
+<a id="notice-clap-derive"></a>
+<a id="notice-clap-lex"></a>
+<a id="notice-serde-spanned"></a>
+<a id="notice-toml"></a>
+<a id="notice-toml-edit"></a>
+<a id="notice-toml-parser"></a>
+<a id="notice-toml-writer"></a>
+
+### Notice Entry 40
+
+**Used by component(s):**
+- `anstream@1.0.1` (cargo, file: `LICENSE-APACHE`)
+- `clap@4.6.10` (cargo, file: `LICENSE-APACHE`)
+- `clap_builder@4.6.10` (cargo, file: `LICENSE-APACHE`)
+  - Copyright (c) 2015 The Rust Project Developers (src/parser/matches/arg_matches.rs)
+- `clap_complete@4.6.12` (cargo, file: `LICENSE-APACHE`)
+- `clap_derive@4.6.9` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2018 Guillaume Pinot (@TeXitoi) <texitoi@texitoi.eu>, Kevin Knapp (@kbknapp) <kbknapp@gmail.com>, and Ana Hobden (@hoverbear) <operator@hoverbear.org> (src/derives/args.rs)
+- `clap_lex@1.1.2` (cargo, file: `LICENSE-APACHE`)
+- `serde_spanned@1.1.3` (cargo, file: `LICENSE-APACHE`)
+- `toml@1.2.3+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2017 Serde Developers (src/map.rs)
+- `toml_datetime@1.1.3+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
+- `toml_edit@0.25.21+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
+- `toml_parser@1.1.7+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
+- `toml_writer@1.2.0+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
+
+```text
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "{}"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright Individual contributors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+```
+
 <a id="notice-anstyle"></a>
 <a id="notice-anstyle-parse"></a>
 <a id="notice-anstyle-query"></a>
 <a id="notice-anstyle-wincon"></a>
-<a id="notice-base32"></a>
-<a id="notice-clap-lex"></a>
-<a id="notice-cobs"></a>
 <a id="notice-colorchoice"></a>
+<a id="notice-env-filter"></a>
+<a id="notice-is-terminal-polyfill"></a>
+<a id="notice-once-cell-polyfill"></a>
+
+### Notice Entry 41
+
+**Used by component(s):**
+- `anstream@1.0.1` (cargo, file: `LICENSE-MIT`)
+- `anstyle@1.0.15` (cargo, file: `LICENSE-MIT`)
+- `anstyle-parse@1.0.1` (cargo, file: `LICENSE-MIT`)
+- `anstyle-query@1.1.6` (cargo, file: `LICENSE-MIT`)
+- `anstyle-wincon@3.0.12` (cargo, file: `LICENSE-MIT`)
+- `clap@4.6.10` (cargo, file: `LICENSE-MIT`)
+- `clap_builder@4.6.10` (cargo, file: `LICENSE-MIT`)
+- `clap_complete@4.6.12` (cargo, file: `LICENSE-MIT`)
+- `clap_derive@4.6.9` (cargo, file: `LICENSE-MIT`)
+- `clap_lex@1.1.2` (cargo, file: `LICENSE-MIT`)
+- `colorchoice@1.0.6` (cargo, file: `LICENSE-MIT`)
+- `env_filter@0.1.4` (cargo, file: `LICENSE-MIT`)
+- `is_terminal_polyfill@1.70.2` (cargo, file: `LICENSE-MIT`)
+- `once_cell_polyfill@1.70.2` (cargo, file: `LICENSE-MIT`)
+- `serde_spanned@0.6.9` (cargo, file: `LICENSE-MIT`)
+- `serde_spanned@1.1.3` (cargo, file: `LICENSE-MIT`)
+- `toml@0.8.2` (cargo, file: `LICENSE-MIT`)
+  - Copyright 2017 Serde Developers (src/map.rs)
+- `toml@0.9.12+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+  - Copyright 2017 Serde Developers (src/map.rs)
+- `toml@1.2.3+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+- `toml_datetime@0.7.5+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+- `toml_datetime@1.1.3+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+- `toml_edit@0.19.15` (cargo, file: `LICENSE-MIT`)
+- `toml_edit@0.20.2` (cargo, file: `LICENSE-MIT`)
+- `toml_edit@0.25.21+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+- `toml_parser@1.1.7+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+- `toml_writer@1.2.0+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
+
+```text
+Copyright (c) Individual contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+<a id="notice-base32"></a>
+<a id="notice-cobs"></a>
 <a id="notice-crc32fast"></a>
 <a id="notice-ctor"></a>
 <a id="notice-ctor-proc-macro"></a>
@@ -6358,44 +6655,36 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 <a id="notice-derive-builder-core"></a>
 <a id="notice-derive-builder-macro"></a>
 <a id="notice-dpi"></a>
-<a id="notice-env-filter"></a>
 <a id="notice-fallible-iterator"></a>
 <a id="notice-fallible-streaming-iterator"></a>
 <a id="notice-foreign-types"></a>
 <a id="notice-foreign-types-macros"></a>
 <a id="notice-foreign-types-shared"></a>
 <a id="notice-hex"></a>
-<a id="notice-is-terminal-polyfill"></a>
 <a id="notice-jni-sys"></a>
 <a id="notice-json-patch"></a>
 <a id="notice-native-tls"></a>
 <a id="notice-notify-rust"></a>
-<a id="notice-once-cell-polyfill"></a>
 <a id="notice-openssl"></a>
 <a id="notice-openssl-macros"></a>
 <a id="notice-quick-error"></a>
 <a id="notice-rustdct"></a>
 <a id="notice-rustfft"></a>
-<a id="notice-serde-spanned"></a>
 <a id="notice-strength-reduce"></a>
 <a id="notice-tao"></a>
-<a id="notice-toml"></a>
-<a id="notice-toml-edit"></a>
 <a id="notice-winapi"></a>
 
-### Notice Entry 40
+### Notice Entry 42
 
 **Used by component(s):**
-- `anstream@1.0.0` (cargo, file: `LICENSE-APACHE`)
-- `anstyle@1.0.14` (cargo, file: `LICENSE-APACHE`)
-- `anstyle-parse@1.0.0` (cargo, file: `LICENSE-APACHE`)
-- `anstyle-query@1.1.5` (cargo, file: `LICENSE-APACHE`)
-- `anstyle-wincon@3.0.11` (cargo, file: `LICENSE-APACHE`)
+- `anstyle@1.0.15` (cargo, file: `LICENSE-APACHE`)
+- `anstyle-parse@1.0.1` (cargo, file: `LICENSE-APACHE`)
+- `anstyle-query@1.1.6` (cargo, file: `LICENSE-APACHE`)
+- `anstyle-wincon@3.0.12` (cargo, file: `LICENSE-APACHE`)
 - `base32@0.5.1` (cargo, file: `LICENSE-APACHE`)
-- `clap_lex@1.1.0` (cargo, file: `LICENSE-APACHE`)
 - `cobs@0.3.0` (cargo, file: `LICENSE-APACHE`)
-- `colorchoice@1.0.5` (cargo, file: `LICENSE-APACHE`)
-- `crc32fast@1.5.1` (cargo, file: `LICENSE-APACHE`)
+- `colorchoice@1.0.6` (cargo, file: `LICENSE-APACHE`)
+- `crc32fast@1.5.6` (cargo, file: `LICENSE-APACHE`)
 - `ctor@0.8.0` (cargo, file: `LICENSE-APACHE`)
   - No copyright notice is shipped in the package
 - `ctor-proc-macro@0.0.7` (cargo, file: `LICENSE-APACHE`)
@@ -6435,13 +6724,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang). (src/keyboard.rs)
   - Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European Research Consortium for Informatics and Mathematics, Keio University, Beihang). All Rights Reserved. (src/keyboard.rs)
 - `toml@0.8.2` (cargo, file: `LICENSE-APACHE`)
-  - Copyright 2017 Serde Developers (src/map.rs)
 - `toml@0.9.12+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
-  - Copyright 2017 Serde Developers (src/map.rs)
 - `toml_datetime@0.7.5+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
 - `toml_edit@0.19.15` (cargo, file: `LICENSE-APACHE`)
 - `toml_edit@0.20.2` (cargo, file: `LICENSE-APACHE`)
-- `toml_edit@0.25.13+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
 - `winapi@0.3.9` (cargo, file: `LICENSE-APACHE`)
 
 ```text
@@ -6648,69 +6934,7 @@ Apache License
    limitations under the License.
 ```
 
-<a id="notice-clap"></a>
-<a id="notice-clap-builder"></a>
-<a id="notice-clap-complete"></a>
-<a id="notice-clap-derive"></a>
-<a id="notice-toml-parser"></a>
-<a id="notice-toml-writer"></a>
-
-### Notice Entry 41
-
-**Used by component(s):**
-- `anstream@1.0.0` (cargo, file: `LICENSE-MIT`)
-- `anstyle@1.0.14` (cargo, file: `LICENSE-MIT`)
-- `anstyle-parse@1.0.0` (cargo, file: `LICENSE-MIT`)
-- `anstyle-query@1.1.5` (cargo, file: `LICENSE-MIT`)
-- `anstyle-wincon@3.0.11` (cargo, file: `LICENSE-MIT`)
-- `clap@4.6.9` (cargo, file: `LICENSE-MIT`)
-- `clap_builder@4.6.7` (cargo, file: `LICENSE-MIT`)
-  - Copyright (c) 2015 The Rust Project Developers (src/parser/matches/arg_matches.rs)
-- `clap_complete@4.6.12` (cargo, file: `LICENSE-MIT`)
-- `clap_derive@4.6.9` (cargo, file: `LICENSE-MIT`)
-  - Copyright 2018 Guillaume Pinot (@TeXitoi) <texitoi@texitoi.eu>, Kevin Knapp (@kbknapp) <kbknapp@gmail.com>, and Ana Hobden (@hoverbear) <operator@hoverbear.org> (src/derives/args.rs)
-- `clap_lex@1.1.0` (cargo, file: `LICENSE-MIT`)
-- `colorchoice@1.0.5` (cargo, file: `LICENSE-MIT`)
-- `env_filter@0.1.4` (cargo, file: `LICENSE-MIT`)
-- `is_terminal_polyfill@1.70.2` (cargo, file: `LICENSE-MIT`)
-- `once_cell_polyfill@1.70.2` (cargo, file: `LICENSE-MIT`)
-- `serde_spanned@0.6.9` (cargo, file: `LICENSE-MIT`)
-- `serde_spanned@1.1.3` (cargo, file: `LICENSE-MIT`)
-- `toml@0.8.2` (cargo, file: `LICENSE-MIT`)
-- `toml@0.9.12+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-- `toml@1.2.1+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-  - Copyright 2017 Serde Developers (src/map.rs)
-- `toml_datetime@0.7.5+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-- `toml_datetime@1.1.3+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-- `toml_edit@0.19.15` (cargo, file: `LICENSE-MIT`)
-- `toml_edit@0.20.2` (cargo, file: `LICENSE-MIT`)
-- `toml_edit@0.25.13+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-- `toml_parser@1.1.5+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-- `toml_writer@1.2.0+spec-1.1.0` (cargo, file: `LICENSE-MIT`)
-
-```text
-Copyright (c) Individual contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### Notice Entry 42
+### Notice Entry 43
 
 **Used by component(s):**
 - `arboard@3.7.0` (cargo, file: `LICENSE-MIT.txt`)
@@ -6739,10 +6963,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 43
+### Notice Entry 44
 
 **Used by component(s):**
-- `arc-swap@1.9.2` (cargo, file: `LICENSE-MIT`)
+- `arc-swap@1.9.5` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2017 arc-swap developers
@@ -6772,7 +6996,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 44
+### Notice Entry 45
 
 **Used by component(s):**
 - `argon2@0.5.3` (cargo, file: `LICENSE-MIT`)
@@ -6805,7 +7029,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 45
+### Notice Entry 46
 
 **Used by component(s):**
 - `argon2@0.6.0` (cargo, file: `LICENSE-MIT`)
@@ -6816,8 +7040,8 @@ DEALINGS IN THE SOFTWARE.
 - `scrypt@0.12.0` (cargo, file: `LICENSE-MIT`)
 - `sec1@0.8.1` (cargo, file: `LICENSE-MIT`)
 - `spki@0.8.1` (cargo, file: `LICENSE-MIT`)
-- `ssh-encoding@0.3.0` (cargo, file: `LICENSE-MIT`)
-- `ssh-key@0.7.0-rc.12` (cargo, file: `LICENSE-MIT`)
+- `ssh-encoding@0.4.3` (cargo, file: `LICENSE-MIT`)
+- `ssh-key@0.7.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2021-2026 The RustCrypto Project Developers
@@ -6847,10 +7071,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 46
+### Notice Entry 47
 
 **Used by component(s):**
-- `arrayvec@0.7.8` (cargo, file: `LICENSE-MIT`)
+- `arrayvec@0.7.9` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -6880,7 +7104,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 47
+### Notice Entry 48
 
 **Used by component(s):**
 - `asn1-rs@0.7.2` (cargo, file: `LICENSE-MIT`)
@@ -6921,7 +7145,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-async-broadcast"></a>
 <a id="notice-futures-concurrency"></a>
 
-### Notice Entry 48
+### Notice Entry 49
 
 **Used by component(s):**
 - `async-broadcast@0.7.2` (cargo, file: `LICENSE-APACHE`)
@@ -7120,7 +7344,7 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 49
+### Notice Entry 50
 
 **Used by component(s):**
 - `async-broadcast@0.7.2` (cargo, file: `LICENSE-MIT`)
@@ -7153,7 +7377,7 @@ SOFTWARE.
 <a id="notice-async-io-stream"></a>
 <a id="notice-ws-stream-wasm"></a>
 
-### Notice Entry 50
+### Notice Entry 51
 
 **Used by component(s):**
 - `async_io_stream@0.3.3` (cargo, file: `LICENSE`)
@@ -7188,7 +7412,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org>
 ```
 
-### Notice Entry 51
+### Notice Entry 52
 
 **Used by component(s):**
 - `atk@0.18.2` (cargo, file: `COPYRIGHT`)
@@ -7243,8 +7467,9 @@ library.
 <a id="notice-gtk3-macros"></a>
 <a id="notice-pango"></a>
 <a id="notice-pango-sys"></a>
+<a id="notice-siphasher"></a>
 
-### Notice Entry 52
+### Notice Entry 53
 
 **Used by component(s):**
 - `atk@0.18.2` (cargo, file: `LICENSE`)
@@ -7280,6 +7505,9 @@ library.
 - `pango@0.18.3` (cargo, file: `LICENSE`)
 - `pango-sys@0.18.0` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
+- `siphasher@1.0.4` (cargo, file: `LICENSE-MIT`)
+  - Copyright 2012-2015 The Rust Project Developers. (src/sip.rs)
+  - Copyright 2014 The Rust Project Developers. (src/tests.rs)
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -7301,7 +7529,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 53
+### Notice Entry 54
 
 **Used by component(s):**
 - `atomic-polyfill@1.0.3` (cargo, file: `LICENSE-MIT`)
@@ -7334,11 +7562,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 54
+### Notice Entry 55
 
 **Used by component(s):**
 - `atomic-waker@1.1.2` (cargo, file: `LICENSE-THIRD-PARTY`)
-- `futures-lite@2.6.1` (cargo, file: `LICENSE-THIRD-PARTY`)
+- `futures-lite@2.7.0` (cargo, file: `LICENSE-THIRD-PARTY`)
 
 ```text
 ===============================================================================
@@ -7386,392 +7614,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-
-<a id="notice-attohttpc"></a>
-
-### Notice Entry 55
-
-**Used by component(s):**
-- `attohttpc@0.30.1` (cargo, file: `LICENSE`)
-  - Copyright 2016 `multipart` Crate Developers (src/multipart_crate/lazy.rs)
-  - Copyright 2025 Simon Bernier St-Pierre <git.sbstp.ca@gmail.com> (src/multipart_crate/lazy.rs)
-  - Copyright 2025 github.com/sbstp (src/multipart_crate/mod.rs)
-
-```text
-Mozilla Public License Version 2.0
-==================================
-
-1. Definitions
---------------
-
-1.1. "Contributor"
-    means each individual or legal entity that creates, contributes to
-    the creation of, or owns Covered Software.
-
-1.2. "Contributor Version"
-    means the combination of the Contributions of others (if any) used
-    by a Contributor and that particular Contributor's Contribution.
-
-1.3. "Contribution"
-    means Covered Software of a particular Contributor.
-
-1.4. "Covered Software"
-    means Source Code Form to which the initial Contributor has attached
-    the notice in Exhibit A, the Executable Form of such Source Code
-    Form, and Modifications of such Source Code Form, in each case
-    including portions thereof.
-
-1.5. "Incompatible With Secondary Licenses"
-    means
-
-    (a) that the initial Contributor has attached the notice described
-        in Exhibit B to the Covered Software; or
-
-    (b) that the Covered Software was made available under the terms of
-        version 1.1 or earlier of the License, but not also under the
-        terms of a Secondary License.
-
-1.6. "Executable Form"
-    means any form of the work other than Source Code Form.
-
-1.7. "Larger Work"
-    means a work that combines Covered Software with other material, in
-    a separate file or files, that is not Covered Software.
-
-1.8. "License"
-    means this document.
-
-1.9. "Licensable"
-    means having the right to grant, to the maximum extent possible,
-    whether at the time of the initial grant or subsequently, any and
-    all of the rights conveyed by this License.
-
-1.10. "Modifications"
-    means any of the following:
-
-    (a) any file in Source Code Form that results from an addition to,
-        deletion from, or modification of the contents of Covered
-        Software; or
-
-    (b) any new file in Source Code Form that contains any Covered
-        Software.
-
-1.11. "Patent Claims" of a Contributor
-    means any patent claim(s), including without limitation, method,
-    process, and apparatus claims, in any patent Licensable by such
-    Contributor that would be infringed, but for the grant of the
-    License, by the making, using, selling, offering for sale, having
-    made, import, or transfer of either its Contributions or its
-    Contributor Version.
-
-1.12. "Secondary License"
-    means either the GNU General Public License, Version 2.0, the GNU
-    Lesser General Public License, Version 2.1, the GNU Affero General
-    Public License, Version 3.0, or any later versions of those
-    licenses.
-
-1.13. "Source Code Form"
-    means the form of the work preferred for making modifications.
-
-1.14. "You" (or "Your")
-    means an individual or a legal entity exercising rights under this
-    License. For legal entities, "You" includes any entity that
-    controls, is controlled by, or is under common control with You. For
-    purposes of this definition, "control" means (a) the power, direct
-    or indirect, to cause the direction or management of such entity,
-    whether by contract or otherwise, or (b) ownership of more than
-    fifty percent (50%) of the outstanding shares or beneficial
-    ownership of such entity.
-
-2. License Grants and Conditions
---------------------------------
-
-2.1. Grants
-
-Each Contributor hereby grants You a world-wide, royalty-free,
-non-exclusive license:
-
-(a) under intellectual property rights (other than patent or trademark)
-    Licensable by such Contributor to use, reproduce, make available,
-    modify, display, perform, distribute, and otherwise exploit its
-    Contributions, either on an unmodified basis, with Modifications, or
-    as part of a Larger Work; and
-
-(b) under Patent Claims of such Contributor to make, use, sell, offer
-    for sale, have made, import, and otherwise transfer either its
-    Contributions or its Contributor Version.
-
-2.2. Effective Date
-
-The licenses granted in Section 2.1 with respect to any Contribution
-become effective for each Contribution on the date the Contributor first
-distributes such Contribution.
-
-2.3. Limitations on Grant Scope
-
-The licenses granted in this Section 2 are the only rights granted under
-this License. No additional rights or licenses will be implied from the
-distribution or licensing of Covered Software under this License.
-Notwithstanding Section 2.1(b) above, no patent license is granted by a
-Contributor:
-
-(a) for any code that a Contributor has removed from Covered Software;
-    or
-
-(b) for infringements caused by: (i) Your and any other third party's
-    modifications of Covered Software, or (ii) the combination of its
-    Contributions with other software (except as part of its Contributor
-    Version); or
-
-(c) under Patent Claims infringed by Covered Software in the absence of
-    its Contributions.
-
-This License does not grant any rights in the trademarks, service marks,
-or logos of any Contributor (except as may be necessary to comply with
-the notice requirements in Section 3.4).
-
-2.4. Subsequent Licenses
-
-No Contributor makes additional grants as a result of Your choice to
-distribute the Covered Software under a subsequent version of this
-License (see Section 10.2) or under the terms of a Secondary License (if
-permitted under the terms of Section 3.3).
-
-2.5. Representation
-
-Each Contributor represents that the Contributor believes its
-Contributions are its original creation(s) or it has sufficient rights
-to grant the rights to its Contributions conveyed by this License.
-
-2.6. Fair Use
-
-This License is not intended to limit any rights You have under
-applicable copyright doctrines of fair use, fair dealing, or other
-equivalents.
-
-2.7. Conditions
-
-Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
-in Section 2.1.
-
-3. Responsibilities
--------------------
-
-3.1. Distribution of Source Form
-
-All distribution of Covered Software in Source Code Form, including any
-Modifications that You create or to which You contribute, must be under
-the terms of this License. You must inform recipients that the Source
-Code Form of the Covered Software is governed by the terms of this
-License, and how they can obtain a copy of this License. You may not
-attempt to alter or restrict the recipients' rights in the Source Code
-Form.
-
-3.2. Distribution of Executable Form
-
-If You distribute Covered Software in Executable Form then:
-
-(a) such Covered Software must also be made available in Source Code
-    Form, as described in Section 3.1, and You must inform recipients of
-    the Executable Form how they can obtain a copy of such Source Code
-    Form by reasonable means in a timely manner, at a charge no more
-    than the cost of distribution to the recipient; and
-
-(b) You may distribute such Executable Form under the terms of this
-    License, or sublicense it under different terms, provided that the
-    license for the Executable Form does not attempt to limit or alter
-    the recipients' rights in the Source Code Form under this License.
-
-3.3. Distribution of a Larger Work
-
-You may create and distribute a Larger Work under terms of Your choice,
-provided that You also comply with the requirements of this License for
-the Covered Software. If the Larger Work is a combination of Covered
-Software with a work governed by one or more Secondary Licenses, and the
-Covered Software is not Incompatible With Secondary Licenses, this
-License permits You to additionally distribute such Covered Software
-under the terms of such Secondary License(s), so that the recipient of
-the Larger Work may, at their option, further distribute the Covered
-Software under the terms of either this License or such Secondary
-License(s).
-
-3.4. Notices
-
-You may not remove or alter the substance of any license notices
-(including copyright notices, patent notices, disclaimers of warranty,
-or limitations of liability) contained within the Source Code Form of
-the Covered Software, except that You may alter any license notices to
-the extent required to remedy known factual inaccuracies.
-
-3.5. Application of Additional Terms
-
-You may choose to offer, and to charge a fee for, warranty, support,
-indemnity or liability obligations to one or more recipients of Covered
-Software. However, You may do so only on Your own behalf, and not on
-behalf of any Contributor. You must make it absolutely clear that any
-such warranty, support, indemnity, or liability obligation is offered by
-You alone, and You hereby agree to indemnify every Contributor for any
-liability incurred by such Contributor as a result of warranty, support,
-indemnity or liability terms You offer. You may include additional
-disclaimers of warranty and limitations of liability specific to any
-jurisdiction.
-
-4. Inability to Comply Due to Statute or Regulation
----------------------------------------------------
-
-If it is impossible for You to comply with any of the terms of this
-License with respect to some or all of the Covered Software due to
-statute, judicial order, or regulation then You must: (a) comply with
-the terms of this License to the maximum extent possible; and (b)
-describe the limitations and the code they affect. Such description must
-be placed in a text file included with all distributions of the Covered
-Software under this License. Except to the extent prohibited by statute
-or regulation, such description must be sufficiently detailed for a
-recipient of ordinary skill to be able to understand it.
-
-5. Termination
---------------
-
-5.1. The rights granted under this License will terminate automatically
-if You fail to comply with any of its terms. However, if You become
-compliant, then the rights granted under this License from a particular
-Contributor are reinstated (a) provisionally, unless and until such
-Contributor explicitly and finally terminates Your grants, and (b) on an
-ongoing basis, if such Contributor fails to notify You of the
-non-compliance by some reasonable means prior to 60 days after You have
-come back into compliance. Moreover, Your grants from a particular
-Contributor are reinstated on an ongoing basis if such Contributor
-notifies You of the non-compliance by some reasonable means, this is the
-first time You have received notice of non-compliance with this License
-from such Contributor, and You become compliant prior to 30 days after
-Your receipt of the notice.
-
-5.2. If You initiate litigation against any entity by asserting a patent
-infringement claim (excluding declaratory judgment actions,
-counter-claims, and cross-claims) alleging that a Contributor Version
-directly or indirectly infringes any patent, then the rights granted to
-You by any and all Contributors for the Covered Software under Section
-2.1 of this License shall terminate.
-
-5.3. In the event of termination under Sections 5.1 or 5.2 above, all
-end user license agreements (excluding distributors and resellers) which
-have been validly granted by You or Your distributors under this License
-prior to termination shall survive termination.
-
-************************************************************************
-*                                                                      *
-*  6. Disclaimer of Warranty                                           *
-*  -------------------------                                           *
-*                                                                      *
-*  Covered Software is provided under this License on an "as is"       *
-*  basis, without warranty of any kind, either expressed, implied, or  *
-*  statutory, including, without limitation, warranties that the       *
-*  Covered Software is free of defects, merchantable, fit for a        *
-*  particular purpose or non-infringing. The entire risk as to the     *
-*  quality and performance of the Covered Software is with You.        *
-*  Should any Covered Software prove defective in any respect, You     *
-*  (not any Contributor) assume the cost of any necessary servicing,   *
-*  repair, or correction. This disclaimer of warranty constitutes an   *
-*  essential part of this License. No use of any Covered Software is   *
-*  authorized under this License except under this disclaimer.         *
-*                                                                      *
-************************************************************************
-
-************************************************************************
-*                                                                      *
-*  7. Limitation of Liability                                          *
-*  --------------------------                                          *
-*                                                                      *
-*  Under no circumstances and under no legal theory, whether tort      *
-*  (including negligence), contract, or otherwise, shall any           *
-*  Contributor, or anyone who distributes Covered Software as          *
-*  permitted above, be liable to You for any direct, indirect,         *
-*  special, incidental, or consequential damages of any character      *
-*  including, without limitation, damages for lost profits, loss of    *
-*  goodwill, work stoppage, computer failure or malfunction, or any    *
-*  and all other commercial damages or losses, even if such party      *
-*  shall have been informed of the possibility of such damages. This   *
-*  limitation of liability shall not apply to liability for death or   *
-*  personal injury resulting from such party's negligence to the       *
-*  extent applicable law prohibits such limitation. Some               *
-*  jurisdictions do not allow the exclusion or limitation of           *
-*  incidental or consequential damages, so this exclusion and          *
-*  limitation may not apply to You.                                    *
-*                                                                      *
-************************************************************************
-
-8. Litigation
--------------
-
-Any litigation relating to this License may be brought only in the
-courts of a jurisdiction where the defendant maintains its principal
-place of business and such litigation shall be governed by laws of that
-jurisdiction, without reference to its conflict-of-law provisions.
-Nothing in this Section shall prevent a party's ability to bring
-cross-claims or counter-claims.
-
-9. Miscellaneous
-----------------
-
-This License represents the complete agreement concerning the subject
-matter hereof. If any provision of this License is held to be
-unenforceable, such provision shall be reformed only to the extent
-necessary to make it enforceable. Any law or regulation which provides
-that the language of a contract shall be construed against the drafter
-shall not be used to construe this License against a Contributor.
-
-10. Versions of the License
----------------------------
-
-10.1. New Versions
-
-Mozilla Foundation is the license steward. Except as provided in Section
-10.3, no one other than the license steward has the right to modify or
-publish new versions of this License. Each version will be given a
-distinguishing version number.
-
-10.2. Effect of New Versions
-
-You may distribute the Covered Software under the terms of the version
-of the License under which You originally received the Covered Software,
-or under the terms of any subsequent version published by the license
-steward.
-
-10.3. Modified Versions
-
-If you create software not governed by this License, and you want to
-create a new license for such software, you may create and use a
-modified version of this License if you rename the license and remove
-any references to the name of the license steward (except to note that
-such modified license differs from this License).
-
-10.4. Distributing Source Code Form that is Incompatible With Secondary
-Licenses
-
-If You choose to distribute Source Code Form that is Incompatible With
-Secondary Licenses under the terms of this version of the License, the
-notice described in Exhibit B of this License must be attached.
-
-Exhibit A - Source Code Form License Notice
--------------------------------------------
-
-  This Source Code Form is subject to the terms of the Mozilla Public
-  License, v. 2.0. If a copy of the MPL was not distributed with this
-  file, You can obtain one at http://mozilla.org/MPL/2.0/.
-
-If it is not possible or desirable to put the notice in a particular
-file, then You may include the notice in a location (such as a LICENSE
-file in a relevant directory) where a recipient would be likely to look
-for such a notice.
-
-You may add additional accurate notices of copyright ownership.
-
-Exhibit B - "Incompatible With Secondary Licenses" Notice
----------------------------------------------------------
-
-  This Source Code Form is "Incompatible With Secondary Licenses", as
-defined by the Mozilla Public License, v. 2.0.
 ```
 
 <a id="notice-auto-launch"></a>
@@ -7843,7 +7685,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 58
 
 **Used by component(s):**
-- `aws-lc-rs@1.18.2` (cargo, file: `LICENSE`)
+- `aws-lc-rs@1.19.0` (cargo, file: `LICENSE`)
   - Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. (in a source header under Apache-2.0)
   - Copyright 2016 Brian Smith. (in a source header under Apache-2.0, ISC)
   - Copyright 2018 Brian Smith. (in a source header under Apache-2.0, ISC)
@@ -8067,7 +7909,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ### Notice Entry 59
 
 **Used by component(s):**
-- `aws-lc-sys@0.46.0` (cargo, file: `LICENSE`)
+- `aws-lc-sys@0.47.0` (cargo, file: `LICENSE`)
   - Copyright Amazon.com Inc. or its affiliates. All Rights Reserved. (in a source header under Apache-2.0)
   - Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com) All rights reserved. (in a source header under Apache-2.0)
   - Copyright (c) 2006 The OpenSSL Project.  All rights reserved. (in a source header under Apache-2.0)
@@ -8192,7 +8034,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
   - Copyright (c) 2024, Google Inc. (in a source header under ISC)
   - Copyright (c) 2019 Google Inc. (in a source header under ISC)
   - Copyright 2020 Jan Tojnar (in a source header under MIT)
-- `aws-lc-sys@0.46.0` (cargo, file: `aws-lc/LICENSE`)
+- `aws-lc-sys@0.47.0` (cargo, file: `aws-lc/LICENSE`)
   - Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com) (aws-lc/crypto/fipsmodule/bn/internal.h)
   - Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com) All rights reserved. (aws-lc/crypto/obj/obj_dat.h)
   - Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com) (aws-lc/crypto/decrepit/cast/cast.c)
@@ -8646,7 +8488,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### Notice Entry 60
 
 **Used by component(s):**
-- `aws-lc-sys@0.46.0` (cargo, file: `aws-lc/third_party/fiat/LICENSE`)
+- `aws-lc-sys@0.47.0` (cargo, file: `aws-lc/third_party/fiat/LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -8752,7 +8594,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 63
 
 **Used by component(s):**
-- `backon@1.6.0` (cargo, file: `LICENSE`)
+- `backon@1.7.0` (cargo, file: `LICENSE`)
 
 ```text
 Apache License
@@ -9010,7 +8852,6 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 <a id="notice-iroh-util"></a>
 <a id="notice-n0-dns-resolver"></a>
 <a id="notice-n0-mainline"></a>
-<a id="notice-sorted-index-buffer"></a>
 
 ### Notice Entry 65
 
@@ -9020,7 +8861,6 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright 2026 N0, INC. (README.md)
 - `n0-dns-resolver@0.1.0` (cargo, file: `LICENSE-APACHE`)
 - `n0-mainline@0.5.0` (cargo, file: `LICENSE-APACHE`)
-- `sorted-index-buffer@0.2.1` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -9232,7 +9072,6 @@ limitations under the License.
 - `bao-tree@0.16.1` (cargo, file: `LICENSE-MIT`)
 - `iroh-util@0.6.0` (cargo, file: `LICENSE-MIT`)
 - `n0-dns-resolver@0.1.0` (cargo, file: `LICENSE-MIT`)
-- `sorted-index-buffer@0.2.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright 2025 N0, INC.
@@ -9521,7 +9360,6 @@ DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `bindgen@0.72.1` (cargo, file: `LICENSE`)
-- `bindgen@0.73.2` (cargo, file: `LICENSE`)
 
 ```text
 BSD 3-Clause License
@@ -9821,7 +9659,40 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+<a id="notice-bitfields"></a>
+<a id="notice-bitfields-impl"></a>
+
 ### Notice Entry 78
+
+**Used by component(s):**
+- `bitfields@3.2.5` (cargo, file: `LICENSE`)
+- `bitfields-impl@3.2.5` (cargo, file: `LICENSE`)
+
+```text
+MIT License
+
+Copyright (c) 2024 Gregory Gaines
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Notice Entry 79
 
 **Used by component(s):**
 - `bitflags@1.3.2` (cargo, file: `LICENSE-MIT`)
@@ -9842,7 +9713,7 @@ DEALINGS IN THE SOFTWARE.
 - `regex-automata@0.4.19` (cargo, file: `LICENSE-MIT`)
 - `regex-syntax@0.8.12` (cargo, file: `LICENSE-MIT`)
 - `serde_plain@1.0.2` (cargo, file: `LICENSE-MIT`)
-- `slog@2.8.2` (cargo, file: `LICENSE-MIT`)
+- `slog@2.8.3` (cargo, file: `LICENSE-MIT`)
 - `slog-scope@4.4.1` (cargo, file: `LICENSE-MIT`)
 - `slog-stdlog@4.1.1` (cargo, file: `LICENSE-MIT`)
 
@@ -9877,7 +9748,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-bitvec"></a>
 <a id="notice-wyz"></a>
 
-### Notice Entry 79
+### Notice Entry 80
 
 **Used by component(s):**
 - `bitvec@1.1.1` (cargo, file: `LICENSE.txt`)
@@ -9907,7 +9778,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 80
+### Notice Entry 81
 
 **Used by component(s):**
 - `blake2@0.10.6` (cargo, file: `LICENSE-MIT`)
@@ -9941,7 +9812,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 81
+### Notice Entry 82
 
 **Used by component(s):**
 - `blake2@0.11.0` (cargo, file: `LICENSE-MIT`)
@@ -9978,10 +9849,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-blake3"></a>
 
-### Notice Entry 82
+### Notice Entry 83
 
 **Used by component(s):**
-- `blake3@1.8.7` (cargo, file: `LICENSE_A2`)
+- `blake3@1.8.9` (cargo, file: `LICENSE_A2`)
   - Copyright 2020 Jan Tojnar (in a source header under CC0-1.0)
 
 ```text
@@ -10188,10 +10059,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 83
+### Notice Entry 84
 
 **Used by component(s):**
-- `blake3@1.8.7` (cargo, file: `LICENSE_A2LLVM`)
+- `blake3@1.8.9` (cargo, file: `LICENSE_A2LLVM`)
 
 ```text
 Apache License
@@ -10416,15 +10287,13 @@ Software.
 
 <a id="notice-dunce"></a>
 
-### Notice Entry 84
+### Notice Entry 85
 
 **Used by component(s):**
-- `blake3@1.8.7` (cargo, file: `LICENSE_CC0`)
+- `blake3@1.8.9` (cargo, file: `LICENSE_CC0`)
 - `constant_time_eq@0.3.1` (cargo, file: `LICENSE-CC0`)
   - No copyright notice is shipped in the package
-- `constant_time_eq@0.4.2` (cargo, file: `LICENSE-CC0`)
-  - No copyright notice is shipped in the package
-- `constant_time_eq@0.6.1` (cargo, file: `LICENSE-CC0`)
+- `constant_time_eq@0.6.2` (cargo, file: `LICENSE-CC0`)
   - No copyright notice is shipped in the package
 - `dunce@1.0.5` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
@@ -10553,7 +10422,7 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 ```
 
-### Notice Entry 85
+### Notice Entry 86
 
 **Used by component(s):**
 - `block-buffer@0.10.4` (cargo, file: `LICENSE-MIT`)
@@ -10588,7 +10457,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 86
+### Notice Entry 87
 
 **Used by component(s):**
 - `block-buffer@0.12.1` (cargo, file: `LICENSE-MIT`)
@@ -10622,7 +10491,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 87
+### Notice Entry 88
 
 **Used by component(s):**
 - `blowfish@0.10.0` (cargo, file: `LICENSE-MIT`)
@@ -10655,7 +10524,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 88
+### Notice Entry 89
 
 **Used by component(s):**
 - `blowfish@0.9.1` (cargo, file: `LICENSE-MIT`)
@@ -10689,7 +10558,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 89
+### Notice Entry 90
 
 **Used by component(s):**
 - `brotli@8.0.4` (cargo, file: `LICENSE.MIT`)
@@ -10716,10 +10585,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 90
+### Notice Entry 91
 
 **Used by component(s):**
-- `bstr@1.13.1` (cargo, file: `COPYING`)
+- `bstr@1.14.0` (cargo, file: `COPYING`)
 
 ```text
 This project is licensed under either of
@@ -10732,10 +10601,10 @@ This project is licensed under either of
 at your option.
 ```
 
-### Notice Entry 91
+### Notice Entry 92
 
 **Used by component(s):**
-- `bstr@1.13.1` (cargo, file: `LICENSE-MIT`)
+- `bstr@1.14.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 The MIT License (MIT)
@@ -10763,13 +10632,12 @@ THE SOFTWARE.
 
 <a id="notice-buffer-redux"></a>
 
-### Notice Entry 92
+### Notice Entry 93
 
 **Used by component(s):**
-- `buffer-redux@1.1.0` (cargo, file: `LICENSE-APACHE`)
+- `buffer-redux@2.0.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2013 The Rust Project Developers <https://github.com/rust-lang> (src/lib.rs)
   - copyright 2016-2018 Austin Bonander <austin.bonander@gmail.com> (src/lib.rs)
-  - copyright 2018 Austin Bonander <austin.bonander@gmail.com> (src/ringbuf_tests.rs)
 
 ```text
 Apache License
@@ -10975,10 +10843,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 93
+### Notice Entry 94
 
 **Used by component(s):**
-- `buffer-redux@1.1.0` (cargo, file: `LICENSE-MIT`)
+- `buffer-redux@2.0.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 The MIT License (MIT)
@@ -10991,10 +10859,10 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 94
+### Notice Entry 95
 
 **Used by component(s):**
-- `bumpalo@3.20.3` (cargo, file: `LICENSE-MIT`)
+- `bumpalo@3.20.4` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2019 Nick Fitzgerald
@@ -11026,7 +10894,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-bytemuck"></a>
 
-### Notice Entry 95
+### Notice Entry 96
 
 **Used by component(s):**
 - `bytemuck@1.25.2` (cargo, file: `LICENSE-APACHE`)
@@ -11095,7 +10963,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 96
+### Notice Entry 97
 
 **Used by component(s):**
 - `bytemuck@1.25.2` (cargo, file: `LICENSE-MIT`)
@@ -11114,11 +10982,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 <a id="notice-tinyvec"></a>
 
-### Notice Entry 97
+### Notice Entry 98
 
 **Used by component(s):**
 - `bytemuck@1.25.2` (cargo, file: `LICENSE-ZLIB`)
-- `tinyvec@1.13.2` (cargo, file: `LICENSE-ZLIB.md`)
+- `tinyvec@1.13.3` (cargo, file: `LICENSE-ZLIB.md`)
 
 ```text
 Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -11136,7 +11004,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 <a id="notice-bytes"></a>
 
-### Notice Entry 98
+### Notice Entry 99
 
 **Used by component(s):**
 - `bytes@1.12.2` (cargo, file: `LICENSE`)
@@ -11169,7 +11037,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 99
+### Notice Entry 100
 
 **Used by component(s):**
 - `bzip2@0.6.1` (cargo, file: `LICENSE-MIT`)
@@ -11202,7 +11070,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 100
+### Notice Entry 101
 
 **Used by component(s):**
 - `camellia@0.1.0` (cargo, file: `LICENSE-MIT`)
@@ -11235,7 +11103,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 101
+### Notice Entry 102
 
 **Used by component(s):**
 - `cap-primitives@4.0.3` (cargo, file: `COPYRIGHT`)
@@ -11272,7 +11140,7 @@ is licensed under:
 at your option.
 ```
 
-### Notice Entry 102
+### Notice Entry 103
 
 **Used by component(s):**
 - `cap-std@4.0.3` (cargo, file: `COPYRIGHT`)
@@ -11311,7 +11179,7 @@ at your option.
 
 <a id="notice-cargo-toml"></a>
 
-### Notice Entry 103
+### Notice Entry 104
 
 **Used by component(s):**
 - `cargo_toml@0.22.3` (cargo, file: `LICENSE`)
@@ -11521,7 +11389,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 104
+### Notice Entry 105
 
 **Used by component(s):**
 - `cast5@0.11.1` (cargo, file: `LICENSE-MIT`)
@@ -11557,7 +11425,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-castaway"></a>
 
-### Notice Entry 105
+### Notice Entry 106
 
 **Used by component(s):**
 - `castaway@0.2.4` (cargo, file: `LICENSE`)
@@ -11586,7 +11454,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 106
+### Notice Entry 107
 
 **Used by component(s):**
 - `cbc@0.1.2` (cargo, file: `LICENSE-MIT`)
@@ -11626,16 +11494,16 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-openssl-sys"></a>
 
-### Notice Entry 107
+### Notice Entry 108
 
 **Used by component(s):**
-- `cc@1.4.5` (cargo, file: `LICENSE-MIT`)
-- `cfg-if@1.0.4` (cargo, file: `LICENSE-MIT`)
+- `cc@1.13.0` (cargo, file: `LICENSE-MIT`)
+- `cfg-if@1.0.5` (cargo, file: `LICENSE-MIT`)
 - `cmake@0.1.58` (cargo, file: `LICENSE-MIT`)
 - `filetime@0.2.30` (cargo, file: `LICENSE-MIT`)
-- `find-msvc-tools@0.1.12` (cargo, file: `LICENSE-MIT`)
+- `find-msvc-tools@0.1.17` (cargo, file: `LICENSE-MIT`)
 - `jobserver@0.1.35` (cargo, file: `LICENSE-MIT`)
-- `js-sys@0.3.105` (cargo, file: `LICENSE-MIT`)
+- `js-sys@0.3.107` (cargo, file: `LICENSE-MIT`)
 - `libssh2-sys@0.3.4` (cargo, file: `LICENSE-MIT`)
 - `oauth2@5.0.0` (cargo, file: `LICENSE-MIT`)
 - `openssl-probe@0.2.1` (cargo, file: `LICENSE-MIT`)
@@ -11646,12 +11514,12 @@ DEALINGS IN THE SOFTWARE.
 - `socket2@0.6.5` (cargo, file: `LICENSE-MIT`)
 - `ssh2@0.9.7` (cargo, file: `LICENSE-MIT`)
 - `toml_datetime@0.6.3` (cargo, file: `LICENSE-MIT`)
-- `wasm-bindgen@0.2.128` (cargo, file: `LICENSE-MIT`)
-- `wasm-bindgen-futures@0.4.78` (cargo, file: `LICENSE-MIT`)
-- `wasm-bindgen-macro@0.2.128` (cargo, file: `LICENSE-MIT`)
-- `wasm-bindgen-macro-support@0.2.128` (cargo, file: `LICENSE-MIT`)
-- `wasm-bindgen-shared@0.2.128` (cargo, file: `LICENSE-MIT`)
-- `web-sys@0.3.105` (cargo, file: `LICENSE-MIT`)
+- `wasm-bindgen@0.2.130` (cargo, file: `LICENSE-MIT`)
+- `wasm-bindgen-futures@0.4.80` (cargo, file: `LICENSE-MIT`)
+- `wasm-bindgen-macro@0.2.130` (cargo, file: `LICENSE-MIT`)
+- `wasm-bindgen-macro-support@0.2.130` (cargo, file: `LICENSE-MIT`)
+- `wasm-bindgen-shared@0.2.130` (cargo, file: `LICENSE-MIT`)
+- `web-sys@0.3.107` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014 Alex Crichton
@@ -11681,7 +11549,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 108
+### Notice Entry 109
 
 **Used by component(s):**
 - `cesu8@1.1.0` (cargo, file: `COPYRIGHT-RUST.txt`)
@@ -12111,7 +11979,7 @@ their own copyright notices and license terms:
   copyright itself, held by the contributor.
 ```
 
-### Notice Entry 109
+### Notice Entry 110
 
 **Used by component(s):**
 - `cexpr@0.6.0` (cargo, file: `LICENSE-MIT`)
@@ -12146,7 +12014,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-cfb"></a>
 
-### Notice Entry 110
+### Notice Entry 111
 
 **Used by component(s):**
 - `cfb@0.7.3` (cargo, file: `LICENSE`)
@@ -12175,7 +12043,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 111
+### Notice Entry 112
 
 **Used by component(s):**
 - `cfg-expr@0.15.8` (cargo, file: `LICENSE-MIT`)
@@ -12210,7 +12078,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-cfg-aliases"></a>
 
-### Notice Entry 112
+### Notice Entry 113
 
 **Used by component(s):**
 - `cfg_aliases@0.1.1` (cargo, file: `LICENSE`)
@@ -12228,7 +12096,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 113
+### Notice Entry 114
 
 **Used by component(s):**
 - `cfg_aliases@0.1.1` (cargo, file: `NOTICES.md`)
@@ -12265,10 +12133,10 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 
 <a id="notice-chrono"></a>
 
-### Notice Entry 114
+### Notice Entry 115
 
 **Used by component(s):**
-- `chrono@0.4.45` (cargo, file: `LICENSE.txt`)
+- `chrono@0.4.46` (cargo, file: `LICENSE.txt`)
   - Copyright 2012-2014 The Rust Project Developers. (src/offset/local/unix.rs)
   - copyright (c) 2015, John Nagle. (src/format/parse.rs)
 
@@ -12514,7 +12382,7 @@ limitations under the License.
 ~~~~
 ```
 
-### Notice Entry 115
+### Notice Entry 116
 
 **Used by component(s):**
 - `cipher@0.4.4` (cargo, file: `LICENSE-MIT`)
@@ -12547,7 +12415,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 116
+### Notice Entry 117
 
 **Used by component(s):**
 - `cipher@0.5.2` (cargo, file: `LICENSE-MIT`)
@@ -12593,8 +12461,6 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-identity-hash"></a>
 <a id="notice-lru-slab"></a>
 <a id="notice-lzma-rust2"></a>
-<a id="notice-multiversion"></a>
-<a id="notice-multiversion-macros"></a>
 <a id="notice-multiversion-no-op"></a>
 <a id="notice-olpc-cjson"></a>
 <a id="notice-range-collections"></a>
@@ -12612,13 +12478,14 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-static-assertions"></a>
 <a id="notice-tough"></a>
 <a id="notice-utf8-iter"></a>
+<a id="notice-utf-types"></a>
 <a id="notice-x11rb"></a>
 <a id="notice-x11rb-protocol"></a>
 <a id="notice-zeroize"></a>
 <a id="notice-zune-core"></a>
 <a id="notice-zune-jpeg"></a>
 
-### Notice Entry 117
+### Notice Entry 118
 
 **Used by component(s):**
 - `clang-sys@1.9.1` (cargo, file: `LICENSE.txt`)
@@ -12627,7 +12494,7 @@ DEALINGS IN THE SOFTWARE.
 - `crypto-primes@0.7.2` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. (src/hazmat/libm.rs)
 - `ctutils@0.4.8` (cargo, file: `LICENSE-APACHE`)
-- `dompurify@3.4.18` (npm, file: `LICENSE`)
+- `dompurify@3.5.2` (npm, file: `LICENSE`)
   - Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE (dist/purify.cjs.js)
 - `embed_plist@1.2.2` (cargo, file: `LICENSE-APACHE`)
 - `encode_unicode@1.0.0` (cargo, file: `LICENSE-APACHE`)
@@ -12637,7 +12504,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2018-2019 Torbjørn Birch Moltu (src/utf16_iterators.rs)
   - Copyright 2018-2020 Torbjørn Birch Moltu (src/decoding_iterators.rs)
   - Copyright 2018-2022 Torbjørn Birch Moltu (benches/length.rs)
-- `encoding_rs@0.8.41` (cargo, file: `LICENSE-APACHE`)
+- `encoding_rs@0.8.44` (cargo, file: `LICENSE-APACHE`)
 - `flagset@0.4.7` (cargo, file: `LICENSE`)
   - Copyright 2019 Red Hat, Inc. (src/lib.rs)
 - `hound@3.5.1` (cargo, file: `license`)
@@ -12646,23 +12513,19 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2018 Ruud van Asseldonk (examples/append.rs)
 - `identity-hash@0.1.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2018-2020 Parity Technologies (UK) Ltd. (src/lib.rs)
-- `lru-slab@0.1.2` (cargo, file: `LICENSE-APACHE`)
-- `lzma-rust2@0.23.0` (cargo, file: `LICENSE`)
+- `lru-slab@0.1.3` (cargo, file: `LICENSE-APACHE`)
+- `lzma-rust2@0.26.0` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
-- `lzma-rust2@0.25.0` (cargo, file: `LICENSE`)
-  - No copyright notice is shipped in the package
-- `multiversion@0.9.0` (cargo, file: `LICENSE-APACHE`)
-- `multiversion-macros@0.9.0` (cargo, file: `LICENSE-APACHE`)
 - `multiversion_no_op@1.0.0` (cargo, file: `LICENSE-APACHE`)
 - `olpc-cjson@0.1.4` (cargo, file: `LICENSE-APACHE`)
 - `range-collections@0.4.6` (cargo, file: `LICENSE-APACHE2.md`)
 - `redb@3.1.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2022 Christopher Berner (src/tree_store/page_store/xxh3.rs)
-- `redb@4.2.0` (cargo, file: `LICENSE-APACHE`)
+- `redb@4.6.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2022 Christopher Berner (src/tree_store/page_store/xxh3.rs)
-- `russh-sftp@2.4.0` (cargo, file: `LICENSE`)
+- `russh-sftp@4.0.0` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
-- `rustls-platform-verifier@0.7.0` (cargo, file: `LICENSE-APACHE`)
+- `rustls-platform-verifier@0.7.1` (cargo, file: `LICENSE-APACHE`)
 - `secrecy@0.10.3` (cargo, file: `LICENSE-APACHE`)
 - `secrecy@0.8.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright © 2019-2021 iqlusion (README.md)
@@ -12672,9 +12535,9 @@ DEALINGS IN THE SOFTWARE.
 - `serdect@0.4.3` (cargo, file: `LICENSE-APACHE`)
 - `serialize-to-javascript@0.1.2` (cargo, file: `LICENSE-APACHE`)
 - `serialize-to-javascript-impl@0.1.2` (cargo, file: `LICENSE-APACHE`)
-- `sevenz-rust2@0.24.2` (cargo, file: `LICENSE`)
+- `sevenz-rust2@0.28.0` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
-- `sigstore@0.14.0` (cargo, file: `LICENSE`)
+- `sigstore@0.16.0` (cargo, file: `LICENSE`)
   - Copyright 2021 The Sigstore Authors. (examples/cosign/sign/main.rs)
   - Copyright 2022 The Sigstore Authors. (.github/dependabot.yml)
   - Copyright 2023 The Sigstore Authors. (src/bundle/mod.rs)
@@ -12682,11 +12545,14 @@ DEALINGS IN THE SOFTWARE.
   - Copyright 2026 The Sigstore Authors. (src/bundle/intoto.rs)
 - `sigstore-protobuf-specs-derive@0.0.1` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
+- `siphasher@1.0.4` (cargo, file: `LICENSE-APACHE`)
 - `static_assertions@1.1.0` (cargo, file: `LICENSE-APACHE`)
-- `tinyvec@1.13.2` (cargo, file: `LICENSE-APACHE.md`)
-- `tough@0.22.0` (cargo, file: `LICENSE-APACHE`)
+- `tinyvec@1.13.3` (cargo, file: `LICENSE-APACHE.md`)
+- `tough@0.24.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. (tests/rotated_root.rs)
-- `utf8_iter@1.0.4` (cargo, file: `LICENSE-APACHE`)
+  - Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. (tests/raw_metadata_verification.rs)
+- `utf8_iter@1.1.0` (cargo, file: `LICENSE-APACHE`)
+- `utf_types@1.0.0` (cargo, file: `LICENSE-APACHE`)
 - `x11rb@0.13.2` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) 2001-2002 Bart Massey and Jamey Sharp and is licensed under (examples/hypnomoire.rs)
   - Copyright © 2002 Keith Packard (src/cursor/find_cursor.rs)
@@ -12697,7 +12563,7 @@ DEALINGS IN THE SOFTWARE.
   - Copyright © 2016 Ingo Bürk (src/resource_manager/matcher.rs)
 - `zeroize@1.9.2` (cargo, file: `LICENSE-APACHE`)
 - `zeroize_derive@1.5.0` (cargo, file: `LICENSE-APACHE`)
-- `zune-core@0.5.3` (cargo, file: `LICENSE-APACHE`)
+- `zune-core@0.5.4` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2023. (src/bit_depth.rs)
 - `zune-jpeg@0.5.15` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2023. (src/bitstream.rs)
@@ -12907,223 +12773,6 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 118
-
-**Used by component(s):**
-- `clap@4.6.9` (cargo, file: `LICENSE-APACHE`)
-- `clap_builder@4.6.7` (cargo, file: `LICENSE-APACHE`)
-- `clap_complete@4.6.12` (cargo, file: `LICENSE-APACHE`)
-- `clap_derive@4.6.9` (cargo, file: `LICENSE-APACHE`)
-- `serde_spanned@1.1.3` (cargo, file: `LICENSE-APACHE`)
-- `toml@1.2.1+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
-- `toml_datetime@1.1.3+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
-- `toml_parser@1.1.5+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
-- `toml_writer@1.2.0+spec-1.1.0` (cargo, file: `LICENSE-APACHE`)
-
-```text
-Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "{}"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright Individual contributors
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-```
-
 ### Notice Entry 119
 
 **Used by component(s):**
@@ -13259,7 +12908,7 @@ SOFTWARE.
 ### Notice Entry 123
 
 **Used by component(s):**
-- `combine@4.6.8` (cargo, file: `LICENSE`)
+- `combine@4.6.9` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -13374,7 +13023,7 @@ SOFTWARE.
 ### Notice Entry 126
 
 **Used by component(s):**
-- `console@0.16.4` (cargo, file: `LICENSE`)
+- `console@0.16.7` (cargo, file: `LICENSE`)
 - `indicatif@0.18.6` (cargo, file: `LICENSE`)
 
 ```text
@@ -13404,9 +13053,9 @@ SOFTWARE.
 ### Notice Entry 127
 
 **Used by component(s):**
-- `const-oid@0.10.2` (cargo, file: `LICENSE-MIT`)
+- `const-oid@0.10.3` (cargo, file: `LICENSE-MIT`)
 - `cpufeatures@0.3.1` (cargo, file: `LICENSE-MIT`)
-- `der@0.8.2` (cargo, file: `LICENSE-MIT`)
+- `der@0.8.3` (cargo, file: `LICENSE-MIT`)
 - `pkcs8@0.11.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -13441,7 +13090,6 @@ DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `const-oid@0.9.6` (cargo, file: `LICENSE-MIT`)
-- `der_derive@0.7.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2020-2022 The RustCrypto Project Developers
@@ -13476,9 +13124,7 @@ DEALINGS IN THE SOFTWARE.
 **Used by component(s):**
 - `constant_time_eq@0.3.1` (cargo, file: `LICENSE-MIT0`)
   - No copyright notice is shipped in the package
-- `constant_time_eq@0.4.2` (cargo, file: `LICENSE-MIT0`)
-  - No copyright notice is shipped in the package
-- `constant_time_eq@0.6.1` (cargo, file: `LICENSE-MIT0`)
+- `constant_time_eq@0.6.2` (cargo, file: `LICENSE-MIT0`)
   - No copyright notice is shipped in the package
 
 ```text
@@ -13927,7 +13573,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `cpubits@0.1.1` (cargo, file: `LICENSE-MIT`)
-- `ssh-cipher@0.3.0` (cargo, file: `LICENSE-MIT`)
+- `ssh-cipher@0.4.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2023-2026 The RustCrypto Project Developers
@@ -13961,6 +13607,7 @@ DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `cpufeatures@0.2.17` (cargo, file: `LICENSE-MIT`)
+- `der_derive@0.8.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2020-2025 The RustCrypto Project Developers
@@ -14473,7 +14120,7 @@ SOFTWARE.
 ### Notice Entry 144
 
 **Used by component(s):**
-- `crc32fast@1.5.1` (cargo, file: `LICENSE-MIT`)
+- `crc32fast@1.5.6` (cargo, file: `LICENSE-MIT`)
 
 ```text
 MIT License
@@ -14536,7 +14183,6 @@ DEALINGS IN THE SOFTWARE.
 
 **Used by component(s):**
 - `crossbeam-channel@0.5.17` (cargo, file: `LICENSE-MIT`)
-- `crossbeam-epoch@0.9.21` (cargo, file: `LICENSE-MIT`)
 - `crossbeam-utils@0.8.23` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -15239,7 +14885,6 @@ SOFTWARE.
 **Used by component(s):**
 - `crypto-bigint@0.5.5` (cargo, file: `LICENSE-MIT`)
 - `pem-rfc7468@0.7.0` (cargo, file: `LICENSE-MIT`)
-- `x509-cert@0.2.5` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2021 The RustCrypto Project Developers
@@ -15397,9 +15042,9 @@ DEALINGS IN THE SOFTWARE.
   - No copyright notice is shipped in the package
 - `cssparser-macros@0.6.1` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
-- `dompurify@3.4.18` (npm, file: `LICENSE-MPL`)
+- `dompurify@3.5.2` (npm, file: `LICENSE-MPL`)
   - Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE (dist/purify.cjs.js)
-- `slog@2.8.2` (cargo, file: `LICENSE-MPL2`)
+- `slog@2.8.3` (cargo, file: `LICENSE-MPL2`)
 - `slog-scope@4.4.1` (cargo, file: `LICENSE-MPL2`)
 - `slog-stdlog@4.1.1` (cargo, file: `LICENSE-MPL2`)
 
@@ -15815,7 +15460,7 @@ SOFTWARE.
   - No copyright notice is shipped in the package
 - `ctor-proc-macro@0.0.7` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `tinyvec@1.13.2` (cargo, file: `LICENSE-MIT.md`)
+- `tinyvec@1.13.3` (cargo, file: `LICENSE-MIT.md`)
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -15828,7 +15473,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### Notice Entry 158
 
 **Used by component(s):**
-- `ctrlc@3.5.3` (cargo, file: `LICENSE-APACHE`)
+- `ctrlc@3.5.4` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -16072,7 +15717,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 160
 
 **Used by component(s):**
-- `curve25519-dalek@4.1.3` (cargo, file: `LICENSE`)
+- `curve25519-dalek@4.1.4` (cargo, file: `LICENSE`)
   - Copyright (c) 2016-2018 Henry de Valence (src/backend/serial/u64/mod.rs)
   - Copyright (c) 2016-2018 Isis Lovecruft, Henry de Valence (src/backend/serial/fiat_u32/field.rs)
   - Copyright (c) 2016-2019 Henry de Valence (src/backend/mod.rs)
@@ -16155,7 +15800,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### Notice Entry 161
 
 **Used by component(s):**
-- `curve25519-dalek@5.1.0` (cargo, file: `LICENSE`)
+- `curve25519-dalek@5.1.1` (cargo, file: `LICENSE`)
   - Copyright (c) 2012 The Go Authors. All rights reserved. (ACKNOWLEDGEMENTS.md)
   - Copyright (c) 2016-2018 Henry de Valence (src/backend/serial/u64.rs)
   - Copyright (c) 2016-2018 Isis Lovecruft, Henry de Valence (src/backend/serial/fiat_u32.rs)
@@ -16172,6 +15817,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```text
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2022-2026 Tony Arcieri. All rights reserved.
+Copyright (c) 2022-2026 Michael Rosenberg. All rights reserved.
 Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -16551,7 +16198,7 @@ SOFTWARE.
 ### Notice Entry 167
 
 **Used by component(s):**
-- `dbus-secret-service@4.1.0` (cargo, file: `LICENSE-MIT`)
+- `dbus-secret-service@4.2.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2016 secret-service Developers
@@ -16810,7 +16457,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 173
 
 **Used by component(s):**
-- `deranged@0.5.8` (cargo, file: `LICENSE-Apache`)
+- `deranged@0.5.9` (cargo, file: `LICENSE-Apache`)
 
 ```text
 Apache License
@@ -17019,7 +16666,7 @@ Apache License
 ### Notice Entry 174
 
 **Used by component(s):**
-- `deranged@0.5.8` (cargo, file: `LICENSE-MIT`)
+- `deranged@0.5.9` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2024 Jacob Pratt et al.
@@ -17949,7 +17596,7 @@ have been licensed under extremely permissive terms.
 **Used by component(s):**
 - `dsa@0.6.3` (cargo, file: `LICENSE-APACHE`)
 - `ecdsa@0.16.9` (cargo, file: `LICENSE-APACHE`)
-- `ecdsa@0.17.0` (cargo, file: `LICENSE-APACHE`)
+- `ecdsa@0.17.1` (cargo, file: `LICENSE-APACHE`)
 - `ed25519@2.2.3` (cargo, file: `LICENSE-APACHE`)
 - `ed25519@3.0.0` (cargo, file: `LICENSE-APACHE`)
 - `rfc6979@0.4.0` (cargo, file: `LICENSE-APACHE`)
@@ -18651,7 +18298,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 195
 
 **Used by component(s):**
-- `ecdsa@0.17.0` (cargo, file: `LICENSE-MIT`)
+- `ecdsa@0.17.1` (cargo, file: `LICENSE-MIT`)
 - `ed25519@3.0.0` (cargo, file: `LICENSE-MIT`)
 - `rfc6979@0.6.0` (cargo, file: `LICENSE-MIT`)
 - `signature@3.0.0` (cargo, file: `LICENSE-MIT`)
@@ -18730,12 +18377,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### Notice Entry 197
 
 **Used by component(s):**
-- `either@1.18.0` (cargo, file: `LICENSE-MIT`)
-- `itertools@0.10.5` (cargo, file: `LICENSE-MIT`)
+- `either@1.19.0` (cargo, file: `LICENSE-MIT`)
+- `itertools@0.13.0` (cargo, file: `LICENSE-MIT`)
 - `itertools@0.14.0` (cargo, file: `LICENSE-MIT`)
 - `petgraph@0.8.3` (cargo, file: `LICENSE-MIT`)
-- `serde_with@3.23.0` (cargo, file: `LICENSE-MIT`)
-- `serde_with_macros@3.23.0` (cargo, file: `LICENSE-MIT`)
+- `serde_with@3.25.0` (cargo, file: `LICENSE-MIT`)
+- `serde_with_macros@3.25.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2015
@@ -18802,9 +18449,9 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 199
 
 **Used by component(s):**
-- `elliptic-curve@0.14.1` (cargo, file: `LICENSE-MIT`)
+- `elliptic-curve@0.14.3` (cargo, file: `LICENSE-MIT`)
 - `p256@0.14.0` (cargo, file: `LICENSE-MIT`)
-- `p521@0.14.0` (cargo, file: `LICENSE-MIT`)
+- `p521@0.14.1` (cargo, file: `LICENSE-MIT`)
 - `password-hash@0.6.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -18840,7 +18487,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 200
 
 **Used by component(s):**
-- `embed-resource@3.0.11` (cargo, file: `LICENSE`)
+- `embed-resource@3.0.12` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -18929,7 +18576,7 @@ SOFTWARE
 ### Notice Entry 203
 
 **Used by component(s):**
-- `encoding_rs@0.8.41` (cargo, file: `COPYRIGHT`)
+- `encoding_rs@0.8.44` (cargo, file: `COPYRIGHT`)
 
 ```text
 encoding_rs is copyright Mozilla Foundation.
@@ -18954,9 +18601,10 @@ designated (see the individual files for PD/CC0-dedicated sections).
 ### Notice Entry 204
 
 **Used by component(s):**
-- `encoding_rs@0.8.41` (cargo, file: `LICENSE-MIT`)
+- `encoding_rs@0.8.44` (cargo, file: `LICENSE-MIT`)
 - `multiversion_no_op@1.0.0` (cargo, file: `LICENSE-MIT`)
-- `utf8_iter@1.0.4` (cargo, file: `LICENSE-MIT`)
+- `utf8_iter@1.1.0` (cargo, file: `LICENSE-MIT`)
+- `utf_types@1.0.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright Mozilla Foundation
@@ -18989,7 +18637,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 205
 
 **Used by component(s):**
-- `encoding_rs@0.8.41` (cargo, file: `LICENSE-WHATWG`)
+- `encoding_rs@0.8.44` (cargo, file: `LICENSE-WHATWG`)
 
 ```text
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
@@ -19276,7 +18924,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 211
 
 **Used by component(s):**
-- `equivalent@1.0.2` (cargo, file: `LICENSE-MIT`)
+- `equivalent@1.0.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2016--2023
@@ -19309,7 +18957,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 212
 
 **Used by component(s):**
-- `errno@0.3.14` (cargo, file: `LICENSE-MIT`)
+- `errno@0.3.15` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014 Chris Wong
@@ -19350,7 +18998,7 @@ DEALINGS IN THE SOFTWARE.
 - `libz-sys@1.1.33` (cargo, file: `src/zlib/contrib/dotzlib/LICENSE_1_0.txt`)
 - `ryu@1.0.23` (cargo, file: `LICENSE-BOOST`)
   - Copyright 2018 Ulf Adams (src/common.rs)
-- `ryu-js@1.0.3` (cargo, file: `LICENSE-BOOST`)
+- `ryu-js@1.0.4` (cargo, file: `LICENSE-BOOST`)
   - Copyright 2018 Ulf Adams (src/common.rs)
 - `xxhash-rust@0.8.21` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
@@ -19602,7 +19250,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 - `image@0.25.10` (cargo, file: `LICENSE-MIT`)
   - Copyright (c) 2018 Guillaume Gomez (src/lib.rs)
   - copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding. (src/codecs/jpeg/transform.rs)
-- `image-webp@0.2.4` (cargo, file: `LICENSE-MIT`)
+- `image-webp@0.2.5` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 
 ```text
@@ -19822,8 +19470,8 @@ SOFTWARE.
 
 **Used by component(s):**
 - `file-id@0.2.3` (cargo, file: `LICENSE-APACHE`)
-- `notify-debouncer-full@0.6.0` (cargo, file: `LICENSE-APACHE`)
-- `notify-types@2.1.0` (cargo, file: `LICENSE-APACHE`)
+- `notify-debouncer-full@0.8.0` (cargo, file: `LICENSE-APACHE`)
+- `notify-types@2.3.1` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -20033,8 +19681,8 @@ limitations under the License.
 
 **Used by component(s):**
 - `file-id@0.2.3` (cargo, file: `LICENSE-MIT`)
-- `notify-debouncer-full@0.6.0` (cargo, file: `LICENSE-MIT`)
-- `notify-types@2.1.0` (cargo, file: `LICENSE-MIT`)
+- `notify-debouncer-full@0.8.0` (cargo, file: `LICENSE-MIT`)
+- `notify-types@2.3.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2023 Notify Contributors
@@ -20100,7 +19748,7 @@ SOFTWARE.
 ### Notice Entry 232
 
 **Used by component(s):**
-- `fixedbitset@0.5.7` (cargo, file: `LICENSE-MIT`)
+- `fixedbitset@0.5.9` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2015-2017
@@ -20293,7 +19941,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 238
 
 **Used by component(s):**
-- `fs-set-times@0.20.3` (cargo, file: `COPYRIGHT`)
+- `fs-set-times@0.20.4` (cargo, file: `COPYRIGHT`)
 
 ```text
 Short version for non-lawyers:
@@ -20701,7 +20349,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 244
 
 **Used by component(s):**
-- `futures-buffered@0.2.13` (cargo, file: `LICENSE`)
+- `futures-buffered@0.2.14` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -20734,7 +20382,7 @@ THE SOFTWARE.
 
 **Used by component(s):**
 - `generator@0.8.9` (cargo, file: `LICENSE-APACHE`)
-- `kasuari@0.4.12` (cargo, file: `LICENSE-APACHE`)
+- `kasuari@0.4.13` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -21012,7 +20660,7 @@ SOFTWARE.
 **Used by component(s):**
 - `getrandom@0.2.17` (cargo, file: `LICENSE-APACHE`)
 - `getrandom@0.3.4` (cargo, file: `LICENSE-APACHE`)
-- `getrandom@0.4.3` (cargo, file: `LICENSE-APACHE`)
+- `getrandom@0.4.4` (cargo, file: `LICENSE-APACHE`)
 - `rand_chacha@0.3.1` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2019 The CryptoCorrosion Contributors (src/guts.rs)
   - Copyright 2020 Developers of the Rand project. (src/guts.rs)
@@ -21292,7 +20940,7 @@ DEALINGS IN THE SOFTWARE.
 ### Notice Entry 251
 
 **Used by component(s):**
-- `getrandom@0.4.3` (cargo, file: `LICENSE-MIT`)
+- `getrandom@0.4.4` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -21323,7 +20971,74 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+<a id="notice-getset"></a>
+
 ### Notice Entry 252
+
+**Used by component(s):**
+- `getset@0.1.7` (cargo, file: `LICENSE`)
+  - No copyright notice is shipped in the package
+- `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/MIT.txt`)
+  - Copyright (C) 1994, 1995, 1996, 1999, 2000, 2001, 2002, 2004, 2005 Free (libssh2/docs/INSTALL-AUTOTOOLS.md)
+  - Copyright (C) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland (libssh2/src/agent.c)
+  - Copyright (C) 2000 Markus Friedl.  All rights reserved. (libssh2/src/agent.c)
+  - Copyright (C) 2001-2007 Free Software Foundation, Inc. (libssh2/m4/libssh2-link.m4)
+  - Copyright (C) 2015 Microsoft Corp. (libssh2/src/agent.c)
+  - Copyright (C) Alexander Lamaison (libssh2/appveyor.yml)
+  - Copyright (C) Alexander Lamaison <alexander.lamaison@gmail.com> (libssh2/CMakeLists.txt)
+  - Copyright (C) Art <https://github.com/wildart> (libssh2/src/mbedtls.c)
+  - Copyright (C) Daiki Ueno (libssh2/src/agent.c)
+  - Copyright (C) Dan Fandrich, <dan@coneharvesters.com>, Viktor Szakats, et al. (libssh2/scripts/cmakelint.sh)
+  - Copyright (C) Daniel Stenberg (libssh2/include/libssh2.h)
+  - Copyright (C) Daniel Stenberg <daniel@haxx.se> (libssh2/src/comp.c)
+  - Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al. (libssh2/scripts/badwords)
+  - Copyright (C) Douglas Gilbert (libssh2/src/libssh2_config_cmake.h.in)
+  - Copyright (C) Eli Fant <elifantu@mail.ru> (libssh2/src/sftp.c)
+  - Copyright (C) Lars Nordin <Lars.Nordin@SDlabs.se> (libssh2/src/global.c)
+  - Copyright (C) Marc Hoersken (libssh2/.github/workflows/appveyor_docker.yml)
+  - Copyright (C) Marc Hoersken <info@marc-hoersken.de> (libssh2/src/wincng.c)
+  - Copyright (C) Mikhail Gusarov (libssh2/src/packet.c)
+  - Copyright (C) Mikhail Gusarov <dottedmag@dottedmag.net> (libssh2/src/channel.c)
+  - Copyright (C) Niels Provos <provos@physnet.uni-hamburg.de> (libssh2/src/blowfish.c)
+  - Copyright (C) Patrick Monnerat <patrick@monnerat.net> (libssh2/os400/ccsid.c)
+  - Copyright (C) Ruslan Baratov (libssh2/appveyor.yml)
+  - Copyright (C) Sara Golemon <sarag@libssh2.org> (libssh2/include/libssh2.h)
+  - Copyright (C) Simon Josefsson (libssh2/src/crypto.h)
+  - Copyright (C) Simon Josefsson <simon@josefsson.org> (libssh2/include/libssh2.h)
+  - Copyright (C) Ted Unangst <tedu@openbsd.org> (libssh2/src/bcrypt_pbkdf.c)
+  - Copyright (C) The Written Word, Inc. (libssh2/src/crypto.h)
+  - Copyright (C) The libssh2 project and its contributors. (libssh2/.clang-tidy.yml)
+  - Copyright (C) Viktor Szakats (libssh2/.github/actions/macos-fix-certs/action.yml)
+  - Copyright (C) Xaver Loppenstedt (libssh2/tests/test_auth_keyboard_info_request.c)
+  - Copyright (C) Xaver Loppenstedt <xaver@loppenstedt.de> (libssh2/src/userauth_kbd_packet.c)
+  - Copyright (c) 2013 Damien Miller <djm@mindrot.org> (libssh2/src/cipher-chachapoly.c)
+  - Copyright (c) Damien Miller 2013 <djm@mindrot.org> (libssh2/src/cipher-chachapoly.h)
+
+```text
+MIT License
+
+Copyright (c) [year] [fullname]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Notice Entry 253
 
 **Used by component(s):**
 - `ghash@0.5.1` (cargo, file: `LICENSE-MIT`)
@@ -21356,7 +21071,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 253
+### Notice Entry 254
 
 **Used by component(s):**
 - `gif@0.14.2` (cargo, file: `LICENSE-MIT`)
@@ -21391,7 +21106,7 @@ SOFTWARE.
 <a id="notice-proton-rpgp"></a>
 <a id="notice-proton-srp"></a>
 
-### Notice Entry 254
+### Notice Entry 255
 
 **Used by component(s):**
 - `gopenpgp-sys@0.3.9` (cargo, file: `LICENSE`)
@@ -21424,7 +21139,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ```
 
-### Notice Entry 255
+### Notice Entry 256
 
 **Used by component(s):**
 - `gopenpgp-sys@0.3.9` (cargo, file: `go/vendor/github.com/ProtonMail/go-crypto/LICENSE`)
@@ -21472,7 +21187,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 256
+### Notice Entry 257
 
 **Used by component(s):**
 - `gopenpgp-sys@0.3.9` (cargo, file: `go/vendor/github.com/ProtonMail/gopenpgp/v3/LICENSE`)
@@ -21501,7 +21216,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ```
 
-### Notice Entry 257
+### Notice Entry 258
 
 **Used by component(s):**
 - `gopenpgp-sys@0.3.9` (cargo, file: `go/vendor/github.com/cloudflare/circl/LICENSE`)
@@ -21569,7 +21284,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 258
+### Notice Entry 259
 
 **Used by component(s):**
 - `gopenpgp-sys@0.3.9` (cargo, file: `go/vendor/golang.org/x/crypto/LICENSE`)
@@ -21619,7 +21334,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 259
+### Notice Entry 260
 
 **Used by component(s):**
 - `group@0.13.0` (cargo, file: `COPYRIGHT`)
@@ -21644,10 +21359,10 @@ conditions.
 
 <a id="notice-h2"></a>
 
-### Notice Entry 260
+### Notice Entry 261
 
 **Used by component(s):**
-- `h2@0.4.20` (cargo, file: `LICENSE`)
+- `h2@0.4.21` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2017 h2 authors
@@ -21680,7 +21395,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-ident-case"></a>
 <a id="notice-papaya"></a>
 
-### Notice Entry 261
+### Notice Entry 262
 
 **Used by component(s):**
 - `half@2.7.1` (cargo, file: `LICENSE-MIT`)
@@ -21718,7 +21433,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 262
+### Notice Entry 263
 
 **Used by component(s):**
 - `hash32@0.2.1` (cargo, file: `LICENSE-MIT`)
@@ -21751,7 +21466,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 263
+### Notice Entry 264
 
 **Used by component(s):**
 - `hashlink@0.9.1` (cargo, file: `LICENSE-MIT`)
@@ -21785,7 +21500,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 264
+### Notice Entry 265
 
 **Used by component(s):**
 - `heapless@0.7.17` (cargo, file: `LICENSE-MIT`)
@@ -21818,14 +21533,14 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 265
+### Notice Entry 266
 
 **Used by component(s):**
 - `heck@0.4.1` (cargo, file: `LICENSE-MIT`)
 - `heck@0.5.0` (cargo, file: `LICENSE-MIT`)
 - `unicode-normalization@0.1.26` (cargo, file: `LICENSE-MIT`)
 - `unicode-segmentation@1.13.3` (cargo, file: `LICENSE-MIT`)
-- `unicode-width@0.2.2` (cargo, file: `LICENSE-MIT`)
+- `unicode-width@0.2.3` (cargo, file: `LICENSE-MIT`)
 - `unicode-xid@0.2.6` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -21856,7 +21571,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 266
+### Notice Entry 267
 
 **Used by component(s):**
 - `hex@0.4.3` (cargo, file: `LICENSE-MIT`)
@@ -21884,7 +21599,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 267
+### Notice Entry 268
 
 **Used by component(s):**
 - `hex-literal@1.1.0` (cargo, file: `LICENSE-MIT`)
@@ -21920,10 +21635,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-hickory-proto"></a>
 
-### Notice Entry 268
+### Notice Entry 269
 
 **Used by component(s):**
-- `hickory-proto@0.26.3` (cargo, file: `LICENSE-APACHE`)
+- `hickory-proto@0.26.4` (cargo, file: `LICENSE-APACHE`)
   - Copyright (C) 2015 Benjamin Fry <benjaminfry@me.com> (src/dnssec/supported_algorithm.rs)
   - Copyright 2015-2016 Benjamin Fry (src/serialize/txt/zone_lex.rs)
   - Copyright 2015-2016 Benjamin Fry <benjaminfry@me.com> (src/dnssec/public_key.rs)
@@ -22141,10 +21856,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 269
+### Notice Entry 270
 
 **Used by component(s):**
-- `hickory-proto@0.26.3` (cargo, file: `LICENSE-MIT`)
+- `hickory-proto@0.26.4` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2015 The Hickory DNS Developers
@@ -22169,7 +21884,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 270
+### Notice Entry 271
 
 **Used by component(s):**
 - `hkdf@0.12.4` (cargo, file: `LICENSE-MIT`)
@@ -22206,7 +21921,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-html-url-attributes"></a>
 
-### Notice Entry 271
+### Notice Entry 272
 
 **Used by component(s):**
 - `html-url-attributes@3.0.1` (npm, file: `license`)
@@ -22235,7 +21950,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 272
+### Notice Entry 273
 
 **Used by component(s):**
 - `html5ever@0.38.0` (cargo, file: `LICENSE-MIT`)
@@ -22272,10 +21987,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-http"></a>
 
-### Notice Entry 273
+### Notice Entry 274
 
 **Used by component(s):**
-- `http@1.5.0` (cargo, file: `LICENSE-APACHE`)
+- `http@1.6.0` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -22481,10 +22196,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 274
+### Notice Entry 275
 
 **Used by component(s):**
-- `http@1.5.0` (cargo, file: `LICENSE-MIT`)
+- `http@1.6.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2017 http-rs authors
@@ -22517,7 +22232,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-http-body"></a>
 <a id="notice-http-body-util"></a>
 
-### Notice Entry 275
+### Notice Entry 276
 
 **Used by component(s):**
 - `http-body@1.1.0` (cargo, file: `LICENSE`)
@@ -22553,10 +22268,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-http-range"></a>
 
-### Notice Entry 276
+### Notice Entry 277
 
 **Used by component(s):**
-- `http-range@0.1.5` (cargo, file: `LICENSE`)
+- `http-range@0.1.6` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -22582,7 +22297,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 277
+### Notice Entry 278
 
 **Used by component(s):**
 - `httparse@1.10.1` (cargo, file: `LICENSE-MIT`)
@@ -22611,7 +22326,7 @@ THE SOFTWARE.
 
 <a id="notice-httpdate"></a>
 
-### Notice Entry 278
+### Notice Entry 279
 
 **Used by component(s):**
 - `httpdate@1.0.3` (cargo, file: `LICENSE-APACHE`)
@@ -22820,7 +22535,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 279
+### Notice Entry 280
 
 **Used by component(s):**
 - `httpdate@1.0.3` (cargo, file: `LICENSE-MIT`)
@@ -22849,11 +22564,11 @@ THE SOFTWARE.
 
 <a id="notice-hyper"></a>
 
-### Notice Entry 280
+### Notice Entry 281
 
 **Used by component(s):**
-- `hyper@1.12.0` (cargo, file: `LICENSE`)
-- `unicase@2.9.0` (cargo, file: `LICENSE-MIT`)
+- `hyper@1.13.1` (cargo, file: `LICENSE`)
+- `unicase@2.10.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014-2026 Sean McArthur
@@ -22877,11 +22592,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 281
+### Notice Entry 282
 
 **Used by component(s):**
-- `hyper-rustls@0.27.9` (cargo, file: `LICENSE-ISC`)
-- `rustls@0.23.46` (cargo, file: `LICENSE-ISC`)
+- `hyper-rustls@0.27.10` (cargo, file: `LICENSE-ISC`)
+- `rustls@0.23.48` (cargo, file: `LICENSE-ISC`)
 - `rustls-native-certs@0.8.5` (cargo, file: `LICENSE-ISC`)
 
 ```text
@@ -22902,11 +22617,11 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### Notice Entry 282
+### Notice Entry 283
 
 **Used by component(s):**
-- `hyper-rustls@0.27.9` (cargo, file: `LICENSE-MIT`)
-- `rustls@0.23.46` (cargo, file: `LICENSE-MIT`)
+- `hyper-rustls@0.27.10` (cargo, file: `LICENSE-MIT`)
+- `rustls@0.23.48` (cargo, file: `LICENSE-MIT`)
 - `rustls-native-certs@0.8.5` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -22937,7 +22652,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 283
+### Notice Entry 284
 
 **Used by component(s):**
 - `hyper-tls@0.6.0` (cargo, file: `LICENSE-MIT`)
@@ -22966,10 +22681,10 @@ THE SOFTWARE.
 
 <a id="notice-hyper-util"></a>
 
-### Notice Entry 284
+### Notice Entry 285
 
 **Used by component(s):**
-- `hyper-util@0.1.21` (cargo, file: `LICENSE`)
+- `hyper-util@0.1.22` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2023-2025 Sean McArthur
@@ -22996,7 +22711,7 @@ THE SOFTWARE.
 <a id="notice-iana-time-zone"></a>
 <a id="notice-iana-time-zone-haiku"></a>
 
-### Notice Entry 285
+### Notice Entry 286
 
 **Used by component(s):**
 - `iana-time-zone@0.1.65` (cargo, file: `LICENSE-APACHE`)
@@ -23206,7 +22921,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 286
+### Notice Entry 287
 
 **Used by component(s):**
 - `iana-time-zone@0.1.65` (cargo, file: `LICENSE-MIT`)
@@ -23242,7 +22957,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-ico"></a>
 
-### Notice Entry 287
+### Notice Entry 288
 
 **Used by component(s):**
 - `ico@0.5.0` (cargo, file: `LICENSE`)
@@ -23290,30 +23005,32 @@ SOFTWARE.
 <a id="notice-zerovec"></a>
 <a id="notice-zerovec-derive"></a>
 
-### Notice Entry 288
+### Notice Entry 289
 
 **Used by component(s):**
-- `icu_collections@2.3.0` (cargo, file: `LICENSE`)
+- `icu_collections@2.4.0` (cargo, file: `LICENSE`)
   - Copyright (C) 2021 and later: Unicode, Inc. and others. (tests/data/char16trie/empty.toml)
-- `icu_locale_core@2.3.0` (cargo, file: `LICENSE`)
-- `icu_normalizer@2.3.0` (cargo, file: `LICENSE`)
-  - © 2025 Unicode®, Inc. (tests/data/NormalizationTest.txt)
-- `icu_normalizer_data@2.3.0` (cargo, file: `LICENSE`)
-- `icu_properties@2.3.0` (cargo, file: `LICENSE`)
-- `icu_properties_data@2.3.0` (cargo, file: `LICENSE`)
-- `icu_provider@2.3.1` (cargo, file: `LICENSE`)
+- `icu_locale_core@2.4.0` (cargo, file: `LICENSE`)
+- `icu_normalizer@2.4.0` (cargo, file: `LICENSE`)
+  - © 2026 Unicode®, Inc. (tests/data/NormalizationTest.txt)
+- `icu_normalizer_data@2.4.0` (cargo, file: `LICENSE`)
+- `icu_properties@2.4.0` (cargo, file: `LICENSE`)
+  - Copyright (C) 2026 and later: Unicode, Inc. and others. (data/prop_numbers.txt)
+  - © 2026 Unicode®, Inc. (data/PropertyValueAliases.txt)
+- `icu_properties_data@2.4.0` (cargo, file: `LICENSE`)
+- `icu_provider@2.4.0` (cargo, file: `LICENSE`)
   - Copyright 2015 The Rust Project Developers. (src/marker.rs)
 - `litemap@0.8.3` (cargo, file: `LICENSE`)
 - `potential_utf@0.1.6` (cargo, file: `LICENSE`)
-- `tinystr@0.8.4` (cargo, file: `LICENSE`)
+- `tinystr@0.8.5` (cargo, file: `LICENSE`)
 - `writeable@0.6.4` (cargo, file: `LICENSE`)
-- `yoke@0.8.3` (cargo, file: `LICENSE`)
-- `yoke-derive@0.8.2` (cargo, file: `LICENSE`)
+- `yoke@0.8.4` (cargo, file: `LICENSE`)
+- `yoke-derive@0.8.4` (cargo, file: `LICENSE`)
 - `zerofrom@0.1.8` (cargo, file: `LICENSE`)
-- `zerofrom-derive@0.1.7` (cargo, file: `LICENSE`)
+- `zerofrom-derive@0.1.8` (cargo, file: `LICENSE`)
 - `zerotrie@0.2.5` (cargo, file: `LICENSE`)
-- `zerovec@0.11.8` (cargo, file: `LICENSE`)
-- `zerovec-derive@0.11.6` (cargo, file: `LICENSE`)
+- `zerovec@0.11.9` (cargo, file: `LICENSE`)
+- `zerovec-derive@0.11.7` (cargo, file: `LICENSE`)
 
 ```text
 UNICODE LICENSE V3
@@ -23364,7 +23081,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### Notice Entry 289
+### Notice Entry 290
 
 **Used by component(s):**
 - `idea@0.5.1` (cargo, file: `LICENSE-MIT`)
@@ -23397,7 +23114,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 290
+### Notice Entry 291
 
 **Used by component(s):**
 - `identity-hash@0.1.0` (cargo, file: `LICENSE-MIT`)
@@ -23424,7 +23141,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 291
+### Notice Entry 292
 
 **Used by component(s):**
 - `idna@1.1.0` (cargo, file: `LICENSE-MIT`)
@@ -23459,7 +23176,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 292
+### Notice Entry 293
 
 **Used by component(s):**
 - `idna_adapter@1.2.2` (cargo, file: `LICENSE-MIT`)
@@ -23494,10 +23211,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-igd-next"></a>
 
-### Notice Entry 293
+### Notice Entry 294
 
 **Used by component(s):**
-- `igd-next@0.17.1` (cargo, file: `LICENSE`)
+- `igd-next@0.18.0` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -23523,7 +23240,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 294
+### Notice Entry 295
 
 **Used by component(s):**
 - `image_hasher@3.1.1` (cargo, file: `LICENSE-MIT`)
@@ -23556,7 +23273,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 295
+### Notice Entry 296
 
 **Used by component(s):**
 - `indexmap@1.9.3` (cargo, file: `LICENSE-MIT`)
@@ -23592,7 +23309,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-infer"></a>
 
-### Notice Entry 296
+### Notice Entry 297
 
 **Used by component(s):**
 - `infer@0.19.0` (cargo, file: `LICENSE`)
@@ -23623,7 +23340,7 @@ SOFTWARE.
 
 <a id="notice-inline-style-parser"></a>
 
-### Notice Entry 297
+### Notice Entry 298
 
 **Used by component(s):**
 - `inline-style-parser@0.2.7` (npm, file: `LICENSE`)
@@ -23643,7 +23360,7 @@ THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 <a id="notice-inotify"></a>
 <a id="notice-inotify-sys"></a>
 
-### Notice Entry 298
+### Notice Entry 299
 
 **Used by component(s):**
 - `inotify@0.11.5` (cargo, file: `LICENSE`)
@@ -23665,7 +23382,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### Notice Entry 299
+### Notice Entry 300
 
 **Used by component(s):**
 - `inout@0.1.4` (cargo, file: `LICENSE-MIT`)
@@ -23699,10 +23416,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 300
+### Notice Entry 301
 
 **Used by component(s):**
-- `inout@0.2.2` (cargo, file: `LICENSE-MIT`)
+- `inout@0.2.6` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2022-2025 The RustCrypto Project Developers
@@ -23735,10 +23452,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-instability"></a>
 
-### Notice Entry 301
+### Notice Entry 302
 
 **Used by component(s):**
-- `instability@0.3.13` (cargo, file: `LICENSE.md`)
+- `instability@0.3.14` (cargo, file: `LICENSE.md`)
 
 ```text
 # MIT License
@@ -23767,7 +23484,7 @@ SOFTWARE.
 
 <a id="notice-instant"></a>
 
-### Notice Entry 302
+### Notice Entry 303
 
 **Used by component(s):**
 - `instant@0.1.13` (cargo, file: `LICENSE`)
@@ -23802,10 +23519,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 303
+### Notice Entry 304
 
 **Used by component(s):**
-- `io-extras@0.19.0` (cargo, file: `COPYRIGHT`)
+- `io-extras@0.19.1` (cargo, file: `COPYRIGHT`)
 
 ```text
 Short version for non-lawyers:
@@ -23839,11 +23556,11 @@ is licensed under:
 at your option.
 ```
 
-### Notice Entry 304
+### Notice Entry 305
 
 **Used by component(s):**
 - `io-lifetimes@2.0.4` (cargo, file: `COPYRIGHT`)
-- `io-lifetimes@3.0.1` (cargo, file: `COPYRIGHT`)
+- `io-lifetimes@3.0.2` (cargo, file: `COPYRIGHT`)
 
 ```text
 Short version for non-lawyers:
@@ -23877,7 +23594,7 @@ is licensed under:
 at your option.
 ```
 
-### Notice Entry 305
+### Notice Entry 306
 
 **Used by component(s):**
 - `ipconfig@0.3.4` (cargo, file: `LICENSE-MIT`)
@@ -23912,10 +23629,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-ipnet"></a>
 
-### Notice Entry 306
+### Notice Entry 307
 
 **Used by component(s):**
-- `ipnet@2.12.2` (cargo, file: `LICENSE-APACHE`)
+- `ipnet@2.12.3` (cargo, file: `LICENSE-APACHE`)
   - Copyright (c) 2017, Juniper Networks, Inc. All rights reserved. (README.md)
 
 ```text
@@ -24122,10 +23839,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 307
+### Notice Entry 308
 
 **Used by component(s):**
-- `ipnet@2.12.2` (cargo, file: `LICENSE-MIT`)
+- `ipnet@2.12.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright 2017 Juniper Networks, Inc.
@@ -24137,10 +23854,10 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 308
+### Notice Entry 309
 
 **Used by component(s):**
-- `iroh@1.2.0` (cargo, file: `LICENSE-BSD3`)
+- `iroh@1.7.0` (cargo, file: `LICENSE-BSD3`)
 
 ```text
 Parts of the code has been derived from tailscale, which is under the following license.
@@ -24183,7 +23900,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 <a id="notice-n0-future"></a>
 <a id="notice-nested-enum-utils"></a>
 
-### Notice Entry 309
+### Notice Entry 310
 
 **Used by component(s):**
 - `iroh-blobs@0.103.1` (cargo, file: `LICENSE-APACHE`)
@@ -24396,7 +24113,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 310
+### Notice Entry 311
 
 **Used by component(s):**
 - `iroh-blobs@0.103.1` (cargo, file: `LICENSE-MIT`)
@@ -24439,15 +24156,15 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-n0-error"></a>
 <a id="notice-n0-watcher"></a>
 
-### Notice Entry 311
+### Notice Entry 312
 
 **Used by component(s):**
 - `iroh-docs@0.101.0` (cargo, file: `LICENSE-APACHE`)
-- `iroh-metrics@1.0.1` (cargo, file: `LICENSE-APACHE`)
+- `iroh-metrics@1.0.3` (cargo, file: `LICENSE-APACHE`)
 - `iroh-tickets@1.0.0` (cargo, file: `LICENSE-APACHE`)
 - `irpc@0.17.0` (cargo, file: `LICENSE-APACHE`)
 - `n0-error@1.0.1` (cargo, file: `LICENSE-APACHE`)
-- `n0-watcher@1.0.0` (cargo, file: `LICENSE-APACHE`)
+- `n0-watcher@1.0.1` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -24653,15 +24370,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 312
+### Notice Entry 313
 
 **Used by component(s):**
 - `iroh-docs@0.101.0` (cargo, file: `LICENSE-MIT`)
-- `iroh-metrics@1.0.1` (cargo, file: `LICENSE-MIT`)
+- `iroh-metrics@1.0.3` (cargo, file: `LICENSE-MIT`)
 - `iroh-tickets@1.0.0` (cargo, file: `LICENSE-MIT`)
 - `irpc@0.17.0` (cargo, file: `LICENSE-MIT`)
 - `n0-error@1.0.1` (cargo, file: `LICENSE-MIT`)
-- `n0-watcher@1.0.0` (cargo, file: `LICENSE-MIT`)
+- `n0-watcher@1.0.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright 2026 N0, INC.
@@ -24691,7 +24408,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 313
+### Notice Entry 314
 
 **Used by component(s):**
 - `iroh-io@0.6.2` (cargo, file: `LICENSE-MIT`)
@@ -24724,10 +24441,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 314
+### Notice Entry 315
 
 **Used by component(s):**
-- `iroh-relay@1.2.0` (cargo, file: `LICENSE-BSD3`)
+- `iroh-relay@1.7.0` (cargo, file: `LICENSE-BSD3`)
 
 ```text
 Parts of the code has been derived from tailscale, which is under the following license.
@@ -24765,7 +24482,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 <a id="notice-is-docker"></a>
 <a id="notice-is-wsl"></a>
 
-### Notice Entry 315
+### Notice Entry 316
 
 **Used by component(s):**
 - `is-docker@0.2.0` (cargo, file: `LICENSE`)
@@ -24798,7 +24515,7 @@ SOFTWARE.
 
 <a id="notice-javascriptcore-rs"></a>
 
-### Notice Entry 316
+### Notice Entry 317
 
 **Used by component(s):**
 - `javascriptcore-rs@1.1.2` (cargo, file: `LICENSE`)
@@ -24833,7 +24550,7 @@ SOFTWARE.
 <a id="notice-soup3"></a>
 <a id="notice-soup3-sys"></a>
 
-### Notice Entry 317
+### Notice Entry 318
 
 **Used by component(s):**
 - `javascriptcore-rs-sys@1.1.1` (cargo, file: `LICENSE`)
@@ -24864,7 +24581,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 318
+### Notice Entry 319
 
 **Used by component(s):**
 - `jni@0.21.1` (cargo, file: `LICENSE-MIT`)
@@ -24893,7 +24610,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 319
+### Notice Entry 320
 
 **Used by component(s):**
 - `jni-sys@0.3.1` (cargo, file: `LICENSE-MIT`)
@@ -24923,7 +24640,7 @@ SOFTWARE.
 
 <a id="notice-js-tokens"></a>
 
-### Notice Entry 320
+### Notice Entry 321
 
 **Used by component(s):**
 - `js-tokens@4.0.0` (npm, file: `LICENSE`)
@@ -24952,7 +24669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 321
+### Notice Entry 322
 
 **Used by component(s):**
 - `json-patch@3.0.1` (cargo, file: `LICENSE-MIT`)
@@ -24983,7 +24700,7 @@ SOFTWARE.
 
 <a id="notice-jsonptr"></a>
 
-### Notice Entry 322
+### Notice Entry 323
 
 **Used by component(s):**
 - `jsonptr@0.6.3` (cargo, file: `LICENSE-APACHE`)
@@ -25192,7 +24909,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 323
+### Notice Entry 324
 
 **Used by component(s):**
 - `jsonptr@0.6.3` (cargo, file: `LICENSE-MIT`)
@@ -25223,7 +24940,7 @@ SOFTWARE.
 
 <a id="notice-jsonwebtoken"></a>
 
-### Notice Entry 324
+### Notice Entry 325
 
 **Used by component(s):**
 - `jsonwebtoken@10.4.0` (cargo, file: `LICENSE`)
@@ -25252,7 +24969,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 325
+### Notice Entry 326
 
 **Used by component(s):**
 - `k256@0.13.4` (cargo, file: `LICENSE-MIT`)
@@ -25285,10 +25002,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 326
+### Notice Entry 327
 
 **Used by component(s):**
-- `kasuari@0.4.12` (cargo, file: `LICENSE-MIT`)
+- `kasuari@0.4.13` (cargo, file: `LICENSE-MIT`)
 
 ```text
 The MIT License (MIT)
@@ -25315,7 +25032,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 327
+### Notice Entry 328
 
 **Used by component(s):**
 - `keccak@0.2.2` (cargo, file: `LICENSE-MIT`)
@@ -25349,7 +25066,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 328
+### Notice Entry 329
 
 **Used by component(s):**
 - `kem@0.3.0` (cargo, file: `LICENSE-APACHE`)
@@ -25370,7 +25087,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 329
+### Notice Entry 330
 
 **Used by component(s):**
 - `keyboard-types@0.7.0` (cargo, file: `LICENSE-MIT`)
@@ -25399,7 +25116,7 @@ THE SOFTWARE.
 
 <a id="notice-keyring"></a>
 
-### Notice Entry 330
+### Notice Entry 331
 
 **Used by component(s):**
 - `keyring@3.6.3` (cargo, file: `LICENSE-APACHE`)
@@ -25608,7 +25325,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 331
+### Notice Entry 332
 
 **Used by component(s):**
 - `keyring@3.6.3` (cargo, file: `LICENSE-MIT`)
@@ -25644,7 +25361,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-kqueue"></a>
 <a id="notice-kqueue-sys"></a>
 
-### Notice Entry 332
+### Notice Entry 333
 
 **Used by component(s):**
 - `kqueue@1.2.1` (cargo, file: `LICENSE`)
@@ -25674,10 +25391,10 @@ SOFTWARE.
 
 <a id="notice-lazy-regex"></a>
 
-### Notice Entry 333
+### Notice Entry 334
 
 **Used by component(s):**
-- `lazy-regex@3.6.1` (cargo, file: `LICENSE`)
+- `lazy-regex@3.6.2` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -25703,7 +25420,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 334
+### Notice Entry 335
 
 **Used by component(s):**
 - `libappindicator@0.9.0` (cargo, file: `LICENSE-MIT`)
@@ -25735,10 +25452,10 @@ SOFTWARE.
 
 <a id="notice-libbz2-rs-sys"></a>
 
-### Notice Entry 335
+### Notice Entry 336
 
 **Used by component(s):**
-- `libbz2-rs-sys@0.2.5` (cargo, file: `LICENSE`)
+- `libbz2-rs-sys@0.2.7` (cargo, file: `LICENSE`)
   - Copyright (C) 1996-2010 Julian Seward <jseward@acm.org> (include/bzlib.h)
 
 ```text
@@ -25791,10 +25508,10 @@ bzip2/libbzip2 version 1.1.0 of 6 September 2010
 --------------------------------------------------------------------------
 ```
 
-### Notice Entry 336
+### Notice Entry 337
 
 **Used by component(s):**
-- `libc@0.2.191` (cargo, file: `LICENSE-MIT`)
+- `libc@0.2.192` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) The Rust Project Developers
@@ -25824,7 +25541,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 337
+### Notice Entry 338
 
 **Used by component(s):**
 - `libdbus-sys@0.2.7` (cargo, file: `vendor/dbus/COPYING`)
@@ -26493,7 +26210,7 @@ library.  If this is what you want to do, use the GNU Library General
 Public License instead of this License.
 ```
 
-### Notice Entry 338
+### Notice Entry 339
 
 **Used by component(s):**
 - `libdbus-sys@0.2.7` (cargo, file: `vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS`)
@@ -26529,7 +26246,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="notice-libloading"></a>
 
-### Notice Entry 339
+### Notice Entry 340
 
 **Used by component(s):**
 - `libloading@0.7.4` (cargo, file: `LICENSE`)
@@ -26552,7 +26269,7 @@ THIS SOFTWARE.
 
 <a id="notice-libm"></a>
 
-### Notice Entry 340
+### Notice Entry 341
 
 **Used by component(s):**
 - `libm@0.2.16` (cargo, file: `LICENSE.txt`)
@@ -26825,10 +26542,10 @@ Copyright notices are retained in src/* files where relevant.
 
 <a id="notice-libredox"></a>
 
-### Notice Entry 341
+### Notice Entry 342
 
 **Used by component(s):**
-- `libredox@0.1.23` (cargo, file: `LICENSE`)
+- `libredox@0.1.25` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -26857,7 +26574,7 @@ SOFTWARE.
 <a id="notice-libsqlite3-sys"></a>
 <a id="notice-rusqlite"></a>
 
-### Notice Entry 342
+### Notice Entry 343
 
 **Used by component(s):**
 - `libsqlite3-sys@0.30.1` (cargo, file: `LICENSE`)
@@ -26885,7 +26602,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 343
+### Notice Entry 344
 
 **Used by component(s):**
 - `libsqlite3-sys@0.30.1` (cargo, file: `sqlcipher/LICENSE`)
@@ -26919,44 +26636,11 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 344
+### Notice Entry 345
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/COPYING`)
-  - Copyright (C) 1994, 1995, 1996, 1999, 2000, 2001, 2002, 2004, 2005 Free (libssh2/docs/INSTALL-AUTOTOOLS.md)
-  - Copyright (C) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland (libssh2/src/agent.c)
-  - Copyright (C) 2000 Markus Friedl.  All rights reserved. (libssh2/src/agent.c)
-  - Copyright (C) 2001-2007 Free Software Foundation, Inc. (libssh2/m4/libssh2-link.m4)
-  - Copyright (C) 2015 Microsoft Corp. (libssh2/src/agent.c)
-  - Copyright (C) Alexander Lamaison (libssh2/appveyor.yml)
-  - Copyright (C) Alexander Lamaison <alexander.lamaison@gmail.com> (libssh2/CMakeLists.txt)
-  - Copyright (C) Art <https://github.com/wildart> (libssh2/src/mbedtls.c)
-  - Copyright (C) Daiki Ueno (libssh2/src/agent.c)
-  - Copyright (C) Dan Fandrich, <dan@coneharvesters.com>, Viktor Szakats, et al. (libssh2/scripts/cmakelint.sh)
-  - Copyright (C) Daniel Stenberg (libssh2/include/libssh2.h)
-  - Copyright (C) Daniel Stenberg <daniel@haxx.se> (libssh2/src/comp.c)
-  - Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al. (libssh2/scripts/badwords)
-  - Copyright (C) Douglas Gilbert (libssh2/src/libssh2_config_cmake.h.in)
-  - Copyright (C) Eli Fant <elifantu@mail.ru> (libssh2/src/sftp.c)
-  - Copyright (C) Lars Nordin <Lars.Nordin@SDlabs.se> (libssh2/src/global.c)
-  - Copyright (C) Marc Hoersken (libssh2/.github/workflows/appveyor_docker.yml)
-  - Copyright (C) Marc Hoersken <info@marc-hoersken.de> (libssh2/src/wincng.c)
-  - Copyright (C) Mikhail Gusarov (libssh2/src/packet.c)
-  - Copyright (C) Mikhail Gusarov <dottedmag@dottedmag.net> (libssh2/src/channel.c)
-  - Copyright (C) Niels Provos <provos@physnet.uni-hamburg.de> (libssh2/src/blowfish.c)
-  - Copyright (C) Patrick Monnerat <patrick@monnerat.net> (libssh2/os400/ccsid.c)
-  - Copyright (C) Ruslan Baratov (libssh2/appveyor.yml)
-  - Copyright (C) Sara Golemon <sarag@libssh2.org> (libssh2/include/libssh2.h)
-  - Copyright (C) Simon Josefsson (libssh2/src/crypto.h)
-  - Copyright (C) Simon Josefsson <simon@josefsson.org> (libssh2/include/libssh2.h)
-  - Copyright (C) Ted Unangst <tedu@openbsd.org> (libssh2/src/bcrypt_pbkdf.c)
-  - Copyright (C) The Written Word, Inc. (libssh2/src/crypto.h)
-  - Copyright (C) The libssh2 project and its contributors. (libssh2/.clang-tidy.yml)
-  - Copyright (C) Viktor Szakats (libssh2/.github/actions/macos-fix-certs/action.yml)
-  - Copyright (C) Xaver Loppenstedt (libssh2/tests/test_auth_keyboard_info_request.c)
-  - Copyright (C) Xaver Loppenstedt <xaver@loppenstedt.de> (libssh2/src/userauth_kbd_packet.c)
-  - Copyright (c) 2013 Damien Miller <djm@mindrot.org> (libssh2/src/cipher-chachapoly.c)
-  - Copyright (c) Damien Miller 2013 <djm@mindrot.org> (libssh2/src/cipher-chachapoly.h)
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 /* Copyright (C) 2004-2007 Sara Golemon <sarag@libssh2.org>
@@ -26997,11 +26681,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 ```
 
-### Notice Entry 345
+### Notice Entry 346
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/BSD-2-Clause.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 Copyright <YEAR> <COPYRIGHT HOLDER>
@@ -27028,11 +26712,11 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 346
+### Notice Entry 347
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/BSD-3-Clause.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 Copyright (c) <year> <owner>.
@@ -27063,11 +26747,11 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 347
+### Notice Entry 348
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/FSFULLR.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 # Copyright Free Software Foundation, Inc.
@@ -27077,41 +26761,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # modifications, as long as this notice is preserved.
 ```
 
-### Notice Entry 348
-
-**Used by component(s):**
-- `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/MIT.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
-
-```text
-MIT License
-
-Copyright (c) [year] [fullname]
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### Notice Entry 349
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/SAX-PD-2.0.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 SAX IS FREE -----------
@@ -27130,7 +26784,7 @@ David Megginson, Megginson Technologies Ltd.
 
 **Used by component(s):**
 - `libssh2-sys@0.3.4` (cargo, file: `libssh2/LICENSES/curl.txt`)
-  - The notices of `libssh2/` are listed with `libssh2/COPYING`
+  - The notices of `libssh2/` are listed with `libssh2/LICENSES/MIT.txt`
 
 ```text
 COPYRIGHT AND PERMISSION NOTICE
@@ -27159,7 +26813,7 @@ in this Software without prior written authorization of the copyright holder.
 ### Notice Entry 351
 
 **Used by component(s):**
-- `libunftp@0.25.1` (cargo, file: `COPYRIGHT`)
+- `libunftp@0.27.1` (cargo, file: `COPYRIGHT`)
 
 ```text
 Copyright 2019 bol.com.
@@ -27675,7 +27329,7 @@ at your option.
 ### Notice Entry 359
 
 **Used by component(s):**
-- `litrs@1.0.0` (cargo, file: `LICENSE-MIT`)
+- `litrs@1.1.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2020 Project Developers
@@ -27786,7 +27440,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### Notice Entry 362
 
 **Used by component(s):**
-- `loom@0.7.2` (cargo, file: `LICENSE`)
+- `loom@0.7.3` (cargo, file: `LICENSE`)
 - `slab@0.4.12` (cargo, file: `LICENSE`)
 
 ```text
@@ -27853,7 +27507,8 @@ THE SOFTWARE.
 ### Notice Entry 364
 
 **Used by component(s):**
-- `lru@0.18.4` (cargo, file: `LICENSE`)
+- `lru@0.18.5` (cargo, file: `LICENSE`)
+- `lru@0.19.2` (cargo, file: `LICENSE`)
 - `lru@0.7.8` (cargo, file: `LICENSE`)
 
 ```text
@@ -27883,7 +27538,7 @@ SOFTWARE.
 ### Notice Entry 365
 
 **Used by component(s):**
-- `lru-slab@0.1.2` (cargo, file: `LICENSE-MIT`)
+- `lru-slab@0.1.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2024 The lru-slab Developers
@@ -27898,7 +27553,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### Notice Entry 366
 
 **Used by component(s):**
-- `lru-slab@0.1.2` (cargo, file: `LICENSE-ZLIB`)
+- `lru-slab@0.1.3` (cargo, file: `LICENSE-ZLIB`)
 
 ```text
 Copyright (c) 2024 The lru-slab Developers
@@ -27927,7 +27582,7 @@ the following restrictions:
 ### Notice Entry 367
 
 **Used by component(s):**
-- `lucide-react@1.43.0` (npm, file: `LICENSE`)
+- `lucide-react@1.96.0` (npm, file: `LICENSE`)
 
 ```text
 ISC License
@@ -28087,7 +27742,7 @@ XZ Utils Licensing
 - `lzma-sys@0.1.20` (cargo, file: `xz-5.2/COPYING.GPLv2`)
   - The notices of `xz-5.2/` are listed with `xz-5.2/COPYING.LGPLv2.1`
 - `self_cell@1.3.0` (cargo, file: `LICENSE-GPLv2`)
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, file: `zstd/COPYING`)
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, file: `zstd/COPYING`)
   - Copyright (C) 2013-2015, Yann Collet (zstd/lib/legacy/zstd_v02.c)
   - Copyright (C) 2013-2016, Yann Collet (zstd/lib/legacy/zstd_v05.c)
   - Copyright (C) 2014-2015, Yann Collet. (zstd/lib/legacy/zstd_v01.c)
@@ -29602,7 +29257,7 @@ DEALINGS IN THE SOFTWARE.
 **Used by component(s):**
 - `md-5@0.11.0` (cargo, file: `LICENSE-MIT`)
 - `sha1@0.11.0` (cargo, file: `LICENSE-MIT`)
-- `sha2@0.11.0` (cargo, file: `LICENSE-MIT`)
+- `sha2@0.11.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -29825,7 +29480,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### Notice Entry 386
 
 **Used by component(s):**
-- `mime@0.3.17` (cargo, file: `LICENSE-MIT`)
+- `mime@0.3.18` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014 Sean McArthur
@@ -30020,7 +29675,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 ### Notice Entry 392
 
 **Used by component(s):**
-- `mio@1.2.4` (cargo, file: `LICENSE`)
+- `mio@1.2.5` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -30044,11 +29699,256 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+<a id="notice-ml-dsa"></a>
+
 ### Notice Entry 393
 
 **Used by component(s):**
-- `ml-kem@0.3.2` (cargo, file: `LICENSE-MIT`)
-- `module-lattice@0.2.3` (cargo, file: `LICENSE-MIT`)
+- `ml-dsa@0.1.2` (cargo, file: `LICENSE-APACHE`)
+
+```text
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright 2024 Trail of Bits
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+### Notice Entry 394
+
+**Used by component(s):**
+- `ml-dsa@0.1.2` (cargo, file: `LICENSE-MIT`)
+- `primefield@0.14.0` (cargo, file: `LICENSE-MIT`)
+
+```text
+Copyright (c) 2024-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### Notice Entry 395
+
+**Used by component(s):**
+- `ml-kem@0.3.4` (cargo, file: `LICENSE-MIT`)
+- `module-lattice@0.2.4` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2024-2026 RustCrypto Developers
@@ -30072,279 +29972,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="notice-moka"></a>
-
-### Notice Entry 394
-
-**Used by component(s):**
-- `moka@0.12.16` (cargo, file: `LICENSE-APACHE`)
-
-```text
-Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright 2020 - 2026 Tatsuya Kawano
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-```
-
-### Notice Entry 395
-
-**Used by component(s):**
-- `moka@0.12.16` (cargo, file: `LICENSE-MIT`)
-
-```text
-MIT License
-
-Copyright (c) 2020 - 2026 Tatsuya Kawano
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+<a id="notice-monaco-editor"></a>
 
 ### Notice Entry 396
 
 **Used by component(s):**
-- `moka@0.12.16` (cargo, file: `NOTICE`)
-
-```text
-Additional Notices for Moka
-
-The majority of the Moka library is dual-licensed under the MIT and Apache 2.0
-licenses.
-
-However, the following files are an exception and are licensed solely under
-the Apache License 2.0:
-
-- src/common/frequency_sketch.rs
-- src/common/timer_wheel.rs
-
-These files were ported from the Java Caffeine library and are not dual-licensed.
-
-Please refer to the LICENSE-APACHE file for more details on the Apache License 2.0.
-```
-
-<a id="notice-monaco-editor"></a>
-
-### Notice Entry 397
-
-**Used by component(s):**
-- `monaco-editor@0.57.0` (npm, file: `LICENSE`)
+- `monaco-editor@0.58.0` (npm, file: `LICENSE`)
   - Copyright (C) David Owens II, owensd.io. All rights reserved. (esm/vs/languages/definitions/swift/swift.js)
   - Copyright (c) 2007-2018 Einar Lielmanis, Liam Newman, and contributors. (esm/external/vscode-css-languageservice/lib/esm/beautify/beautify-css.js)
   - Copyright (c) 2011-2024, Christopher Jeffrey. (MIT Licensed) (esm/vs/base/common/marked/marked.js)
   - Copyright (c) 2013, Nick Fitzgerald (esm/external/vscode-json-languageservice/lib/esm/utils/glob.js)
-  - Copyright (c) Microsoft Corporation. All rights reserved. (dev/vs/assets/ts.worker-C2JmUdEW.js)
+  - Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE (esm/vs/base/browser/dompurify/dompurify.js)
+  - Copyright (c) Microsoft Corporation. All rights reserved. (dev/vs/assets/ts.worker-DxbAI51J.js)
   - Copyright Joyent, Inc. and other Node contributors. (esm/vs/base/common/path.js)
 
 ```text
@@ -30371,10 +30010,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 398
+### Notice Entry 397
 
 **Used by component(s):**
-- `monaco-editor@0.57.0` (npm, file: `ThirdPartyNotices.txt`)
+- `monaco-editor@0.58.0` (npm, file: `ThirdPartyNotices.txt`)
 
 ```text
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
@@ -30829,7 +30468,7 @@ END OF vscode-swift NOTICES AND INFORMATION
 <a id="notice-moxcms"></a>
 <a id="notice-pxfm"></a>
 
-### Notice Entry 399
+### Notice Entry 398
 
 **Used by component(s):**
 - `moxcms@0.8.1` (cargo, file: `LICENSE-APACHE.md`)
@@ -31040,7 +30679,7 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 400
+### Notice Entry 399
 
 **Used by component(s):**
 - `moxcms@0.8.1` (cargo, file: `LICENSE.md`)
@@ -31077,7 +30716,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="notice-ms"></a>
 
-### Notice Entry 401
+### Notice Entry 400
 
 **Used by component(s):**
 - `ms@2.1.3` (npm, file: `license.md`)
@@ -31106,7 +30745,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 402
+### Notice Entry 401
 
 **Used by component(s):**
 - `muda@0.19.3` (cargo, file: `LICENSE-MIT`)
@@ -31136,7 +30775,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 403
+### Notice Entry 402
 
 **Used by component(s):**
 - `muda@0.19.3` (cargo, file: `LICENSE.spdx`)
@@ -31163,7 +30802,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Notice Entry 404
+### Notice Entry 403
 
 **Used by component(s):**
 - `multimap@0.10.1` (cargo, file: `LICENSE-MIT`)
@@ -31196,23 +30835,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 405
-
-**Used by component(s):**
-- `multiversion@0.9.0` (cargo, file: `LICENSE-MIT`)
-- `multiversion-macros@0.9.0` (cargo, file: `LICENSE-MIT`)
-
-```text
-Copyright 2019 Caleb Zulawski
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-### Notice Entry 406
+### Notice Entry 404
 
 **Used by component(s):**
 - `multiversion_no_op@1.0.0` (cargo, file: `COPYRIGHT`)
@@ -31235,7 +30858,7 @@ See the Licenses for the specific language governing permissions and
 limitations under the Licenses.
 ```
 
-### Notice Entry 407
+### Notice Entry 405
 
 **Used by component(s):**
 - `n0-mainline@0.5.0` (cargo, file: `LICENSE-MIT`)
@@ -31266,7 +30889,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 408
+### Notice Entry 406
 
 **Used by component(s):**
 - `native-tls@0.2.18` (cargo, file: `LICENSE-MIT`)
@@ -31295,11 +30918,10 @@ SOFTWARE.
 
 <a id="notice-netdev"></a>
 
-### Notice Entry 409
+### Notice Entry 407
 
 **Used by component(s):**
-- `netdev@0.45.1` (cargo, file: `LICENSE`)
-- `netdev@0.46.2` (cargo, file: `LICENSE`)
+- `netdev@0.48.1` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -31325,16 +30947,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 410
+### Notice Entry 408
 
 **Used by component(s):**
-- `netlink-packet-core@0.8.2` (cargo, file: `LICENSE-MIT`)
-  - No copyright notice is shipped in the package
 - `netlink-packet-core@0.9.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `netlink-proto@0.12.2` (cargo, file: `LICENSE-MIT`)
-  - No copyright notice is shipped in the package
-- `netlink-sys@0.8.8` (cargo, file: `LICENSE-MIT`)
+- `netlink-proto@0.13.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `netlink-sys@0.9.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
@@ -31369,11 +30987,9 @@ SOFTWARE.
 
 <a id="notice-netlink-packet-route"></a>
 
-### Notice Entry 411
+### Notice Entry 409
 
 **Used by component(s):**
-- `netlink-packet-route@0.31.0` (cargo, file: `LICENSE-MIT`)
-  - No copyright notice is shipped in the package
 - `netlink-packet-route@0.33.0` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 
@@ -31400,7 +31016,7 @@ SOFTWARE.
 <a id="notice-new-debug-unreachable"></a>
 <a id="notice-ordered-float"></a>
 
-### Notice Entry 412
+### Notice Entry 410
 
 **Used by component(s):**
 - `new_debug_unreachable@1.0.6` (cargo, file: `LICENSE-MIT`)
@@ -31436,13 +31052,14 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-nix"></a>
 
-### Notice Entry 413
+### Notice Entry 411
 
 **Used by component(s):**
 - `nix@0.28.0` (cargo, file: `LICENSE`)
   - Copyright 2014 The Rust Project Developers. (src/sys/signal.rs)
 - `nix@0.30.1` (cargo, file: `LICENSE`)
 - `nix@0.31.4` (cargo, file: `LICENSE`)
+- `nix@0.32.0` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -31470,7 +31087,7 @@ THE SOFTWARE.
 
 <a id="notice-nom"></a>
 
-### Notice Entry 414
+### Notice Entry 412
 
 **Used by component(s):**
 - `nom@7.1.3` (cargo, file: `LICENSE`)
@@ -31503,13 +31120,13 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 <a id="notice-noq-proto"></a>
 <a id="notice-noq-udp"></a>
 
-### Notice Entry 415
+### Notice Entry 413
 
 **Used by component(s):**
-- `noq@1.3.0` (cargo, file: `LICENSE-APACHE`)
+- `noq@1.7.0` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2025 The quinn developers (README.md)
-- `noq-proto@1.3.0` (cargo, file: `LICENSE-APACHE`)
-- `noq-udp@1.3.0` (cargo, file: `LICENSE-APACHE`)
+- `noq-proto@1.7.0` (cargo, file: `LICENSE-APACHE`)
+- `noq-udp@1.7.0` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -31716,12 +31333,12 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 416
+### Notice Entry 414
 
 **Used by component(s):**
-- `noq@1.3.0` (cargo, file: `LICENSE-MIT`)
-- `noq-proto@1.3.0` (cargo, file: `LICENSE-MIT`)
-- `noq-udp@1.3.0` (cargo, file: `LICENSE-MIT`)
+- `noq@1.7.0` (cargo, file: `LICENSE-MIT`)
+- `noq-proto@1.7.0` (cargo, file: `LICENSE-MIT`)
+- `noq-udp@1.7.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2018-2025 The quinn Developers
@@ -31734,10 +31351,10 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 417
+### Notice Entry 415
 
 **Used by component(s):**
-- `notify@8.2.2` (cargo, file: `LICENSE-CC0`)
+- `notify@9.0.1` (cargo, file: `LICENSE-CC0`)
   - No copyright notice is shipped in the package
 
 ```text
@@ -31784,7 +31401,7 @@ For these and/or other purposes and motivations, and without any expectation of 
      d. Affirmer understands and acknowledges that Creative Commons is not a party to this document and has no duty or obligation with respect to this CC0 or use of the Work.
 ```
 
-### Notice Entry 418
+### Notice Entry 416
 
 **Used by component(s):**
 - `notify-rust@4.18.0` (cargo, file: `LICENSE-MIT`)
@@ -31815,7 +31432,7 @@ SOFTWARE.
 
 <a id="notice-nu-ansi-term"></a>
 
-### Notice Entry 419
+### Notice Entry 417
 
 **Used by component(s):**
 - `nu-ansi-term@0.50.3` (cargo, file: `LICENSE`)
@@ -31845,7 +31462,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 420
+### Notice Entry 418
 
 **Used by component(s):**
 - `num-conv@0.2.2` (cargo, file: `LICENSE-MIT`)
@@ -31872,7 +31489,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 421
+### Notice Entry 419
 
 **Used by component(s):**
 - `num_enum@0.7.6` (cargo, file: `LICENSE-BSD`)
@@ -31910,10 +31527,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="notice-num-threads"></a>
 
-### Notice Entry 422
+### Notice Entry 420
 
 **Used by component(s):**
-- `num_threads@0.1.7` (cargo, file: `LICENSE-Apache`)
+- `num_threads@0.1.8` (cargo, file: `LICENSE-Apache`)
 
 ```text
 Apache License
@@ -32119,10 +31736,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 423
+### Notice Entry 421
 
 **Used by component(s):**
-- `num_threads@0.1.7` (cargo, file: `LICENSE-MIT`)
+- `num_threads@0.1.8` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2021 Jacob Pratt
@@ -32146,7 +31763,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 424
+### Notice Entry 422
 
 **Used by component(s):**
 - `ocb3@0.1.0` (cargo, file: `LICENSE-MIT`)
@@ -32179,11 +31796,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 425
+### Notice Entry 423
 
 **Used by component(s):**
 - `olpc-cjson@0.1.4` (cargo, file: `LICENSE-MIT`)
-- `tough@0.22.0` (cargo, file: `LICENSE-MIT`)
+- `tough@0.24.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 MIT License
@@ -32196,7 +31813,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 426
+### Notice Entry 424
 
 **Used by component(s):**
 - `opaque-debug@0.3.1` (cargo, file: `LICENSE-MIT`)
@@ -32231,7 +31848,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-open"></a>
 
-### Notice Entry 427
+### Notice Entry 425
 
 **Used by component(s):**
 - `open@5.4.5` (cargo, file: `LICENSE.md`)
@@ -32264,38 +31881,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="notice-openidconnect"></a>
-
-### Notice Entry 428
-
-**Used by component(s):**
-- `openidconnect@4.0.1` (cargo, file: `LICENSE`)
-
-```text
-MIT License
-
-Copyright (c) 2018 David Ramos
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### Notice Entry 429
+### Notice Entry 426
 
 **Used by component(s):**
 - `openssl@0.10.82` (cargo, file: `LICENSE`)
@@ -32318,7 +31904,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 430
+### Notice Entry 427
 
 **Used by component(s):**
 - `openssl-macros@0.1.1` (cargo, file: `LICENSE-MIT`)
@@ -32345,7 +31931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 431
+### Notice Entry 428
 
 **Used by component(s):**
 - `openssl-src@300.6.1+3.6.3` (cargo, file: `openssl/LICENSE.txt`)
@@ -32782,7 +32368,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 ```
 
-### Notice Entry 432
+### Notice Entry 429
 
 **Used by component(s):**
 - `openssl-src@300.6.1+3.6.3` (cargo, file: `openssl/external/perl/Text-Template-1.56/LICENSE`)
@@ -33172,7 +32758,7 @@ The End
 
 <a id="notice-option-ext"></a>
 
-### Notice Entry 433
+### Notice Entry 430
 
 **Used by component(s):**
 - `option-ext@0.2.0` (cargo, file: `LICENSE.txt`)
@@ -33557,10 +33143,10 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 <a id="notice-os-pipe"></a>
 <a id="notice-shared-child"></a>
 
-### Notice Entry 434
+### Notice Entry 431
 
 **Used by component(s):**
-- `os_pipe@1.2.3` (cargo, file: `LICENSE`)
+- `os_pipe@1.2.4` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
 - `shared_child@1.1.2` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
@@ -33587,7 +33173,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 435
+### Notice Entry 432
 
 **Used by component(s):**
 - `p256@0.13.2` (cargo, file: `LICENSE-MIT`)
@@ -33623,7 +33209,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 436
+### Notice Entry 433
 
 **Used by component(s):**
 - `p384@0.13.1` (cargo, file: `LICENSE-MIT`)
@@ -33657,7 +33243,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 437
+### Notice Entry 434
 
 **Used by component(s):**
 - `parking@2.2.1` (cargo, file: `LICENSE-THIRD-PARTY`)
@@ -33677,7 +33263,7 @@ copied, modified, or distributed except according to those terms.
 <a id="notice-parse-entities"></a>
 <a id="notice-property-information"></a>
 
-### Notice Entry 438
+### Notice Entry 435
 
 **Used by component(s):**
 - `parse-entities@4.0.2` (npm, file: `license`)
@@ -33708,7 +33294,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 439
+### Notice Entry 436
 
 **Used by component(s):**
 - `pbkdf2@0.12.2` (cargo, file: `LICENSE-MIT`)
@@ -33745,7 +33331,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-pem"></a>
 
-### Notice Entry 440
+### Notice Entry 437
 
 **Used by component(s):**
 - `pem@3.0.6` (cargo, file: `LICENSE.md`)
@@ -33779,10 +33365,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 441
+### Notice Entry 438
 
 **Used by component(s):**
 - `pem-rfc7468@1.0.0` (cargo, file: `LICENSE-MIT`)
+- `x509-cert@0.3.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2021-2025 The RustCrypto Project Developers
@@ -33812,7 +33399,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 442
+### Notice Entry 439
 
 **Used by component(s):**
 - `petgraph@0.8.3` (cargo, file: `assets/images/LICENSE.md`)
@@ -33833,7 +33420,7 @@ work.  If not, see <http://creativecommons.org/licenses/by-sa/4.0/>.
 <a id="notice-phf-macros"></a>
 <a id="notice-phf-shared"></a>
 
-### Notice Entry 443
+### Notice Entry 440
 
 **Used by component(s):**
 - `phf@0.13.1` (cargo, file: `LICENSE`)
@@ -33865,11 +33452,10 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 444
+### Notice Entry 441
 
 **Used by component(s):**
 - `pkcs1@0.7.5` (cargo, file: `LICENSE-MIT`)
-- `pkcs5@0.7.1` (cargo, file: `LICENSE-MIT`)
 - `scrypt@0.11.0` (cargo, file: `LICENSE-MIT`)
 - `spki@0.7.3` (cargo, file: `LICENSE-MIT`)
 
@@ -33903,10 +33489,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-plist"></a>
 
-### Notice Entry 445
+### Notice Entry 442
 
 **Used by component(s):**
-- `plist@1.10.1` (cargo, file: `LICENCE`)
+- `plist@1.10.5` (cargo, file: `LICENCE`)
 
 ```text
 Copyright (c) 2015 Edward Barnard
@@ -33930,7 +33516,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 446
+### Notice Entry 443
 
 **Used by component(s):**
 - `png@0.17.16` (cargo, file: `LICENSE-MIT`)
@@ -33964,7 +33550,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 447
+### Notice Entry 444
 
 **Used by component(s):**
 - `poly1305@0.8.0` (cargo, file: `LICENSE-MIT`)
@@ -33997,7 +33583,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 448
+### Notice Entry 445
 
 **Used by component(s):**
 - `poly1305@0.9.1` (cargo, file: `LICENSE-MIT`)
@@ -34030,7 +33616,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 449
+### Notice Entry 446
 
 **Used by component(s):**
 - `polyval@0.6.2` (cargo, file: `LICENSE-MIT`)
@@ -34065,7 +33651,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-positioned-io"></a>
 
-### Notice Entry 450
+### Notice Entry 447
 
 **Used by component(s):**
 - `positioned-io@0.3.5` (cargo, file: `LICENSE-MIT`)
@@ -34096,7 +33682,7 @@ THE SOFTWARE.
 
 <a id="notice-posix-acl"></a>
 
-### Notice Entry 451
+### Notice Entry 448
 
 **Used by component(s):**
 - `posix-acl@1.2.0` (cargo, file: `LICENSE`)
@@ -34125,7 +33711,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 452
+### Notice Entry 449
 
 **Used by component(s):**
 - `postcard@1.1.3` (cargo, file: `LICENSE-MIT`)
@@ -34161,10 +33747,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-powerfmt"></a>
 
-### Notice Entry 453
+### Notice Entry 450
 
 **Used by component(s):**
-- `powerfmt@0.2.0` (cargo, file: `LICENSE-Apache`)
+- `powerfmt@0.2.1` (cargo, file: `LICENSE-Apache`)
 
 ```text
 Apache License
@@ -34370,10 +33956,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 454
+### Notice Entry 451
 
 **Used by component(s):**
-- `powerfmt@0.2.0` (cargo, file: `LICENSE-MIT`)
+- `powerfmt@0.2.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2023 Jacob Pratt et al.
@@ -34399,10 +33985,10 @@ SOFTWARE.
 
 <a id="notice-ppmd-rust"></a>
 
-### Notice Entry 455
+### Notice Entry 452
 
 **Used by component(s):**
-- `ppmd-rust@1.4.1` (cargo, file: `LICENSE-CC0.md`)
+- `ppmd-rust@1.6.0` (cargo, file: `LICENSE-CC0.md`)
 
 ```text
 CC0 1.0 Universal
@@ -34526,10 +34112,10 @@ party to this document and has no duty or obligation with respect to
 this CC0 or use of the Work.
 ```
 
-### Notice Entry 456
+### Notice Entry 453
 
 **Used by component(s):**
-- `ppmd-rust@1.4.1` (cargo, file: `LICENSE-MIT-0.md`)
+- `ppmd-rust@1.6.0` (cargo, file: `LICENSE-MIT-0.md`)
 
 ```text
 MIT No Attribution
@@ -34552,7 +34138,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-ppv-lite86"></a>
 
-### Notice Entry 457
+### Notice Entry 454
 
 **Used by component(s):**
 - `ppv-lite86@0.2.21` (cargo, file: `LICENSE-APACHE`)
@@ -34761,7 +34347,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 458
+### Notice Entry 455
 
 **Used by component(s):**
 - `ppv-lite86@0.2.21` (cargo, file: `LICENSE-MIT`)
@@ -34796,7 +34382,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-precomputed-hash"></a>
 
-### Notice Entry 459
+### Notice Entry 456
 
 **Used by component(s):**
 - `precomputed-hash@0.1.1` (cargo, file: `LICENSE`)
@@ -34825,7 +34411,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 460
+### Notice Entry 457
 
 **Used by component(s):**
 - `primal-check@0.3.4` (cargo, file: `LICENSE-MIT`)
@@ -34858,42 +34444,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 461
-
-**Used by component(s):**
-- `primefield@0.14.0` (cargo, file: `LICENSE-MIT`)
-
-```text
-Copyright (c) 2024-2026 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 <a id="notice-prismjs"></a>
 
-### Notice Entry 462
+### Notice Entry 458
 
 **Used by component(s):**
 - `prismjs@1.30.0` (npm, file: `LICENSE`)
@@ -34924,7 +34477,7 @@ THE SOFTWARE.
 
 <a id="notice-proc-macro-error"></a>
 
-### Notice Entry 463
+### Notice Entry 459
 
 **Used by component(s):**
 - `proc-macro-error@0.4.12` (cargo, file: `LICENSE-APACHE`)
@@ -35133,7 +34686,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 464
+### Notice Entry 460
 
 **Used by component(s):**
 - `proc-macro-error@0.4.12` (cargo, file: `LICENSE-MIT`)
@@ -35164,7 +34717,7 @@ SOFTWARE.
 
 <a id="notice-proc-macro-error-attr"></a>
 
-### Notice Entry 465
+### Notice Entry 461
 
 **Used by component(s):**
 - `proc-macro-error@1.0.4` (cargo, file: `LICENSE-APACHE`)
@@ -35375,7 +34928,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 466
+### Notice Entry 462
 
 **Used by component(s):**
 - `proc-macro-error@1.0.4` (cargo, file: `LICENSE-MIT`)
@@ -35406,7 +34959,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 467
+### Notice Entry 463
 
 **Used by component(s):**
 - `proc-macro-hack@0.5.20+deprecated` (cargo, file: `LICENSE-MIT`)
@@ -35441,7 +34994,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-prometheus"></a>
 
-### Notice Entry 468
+### Notice Entry 464
 
 **Used by component(s):**
 - `prometheus@0.14.0` (cargo, file: `LICENSE`)
@@ -35660,7 +35213,7 @@ Apache License
 <a id="notice-snafu"></a>
 <a id="notice-snafu-derive"></a>
 
-### Notice Entry 469
+### Notice Entry 465
 
 **Used by component(s):**
 - `proxy-protocol@0.5.0` (cargo, file: `LICENCE-APACHE-2.0`)
@@ -35875,7 +35428,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 470
+### Notice Entry 466
 
 **Used by component(s):**
 - `proxy-protocol@0.5.0` (cargo, file: `LICENCE-MIT`)
@@ -35906,7 +35459,7 @@ SOFTWARE.
 
 <a id="notice-qrcode.react"></a>
 
-### Notice Entry 471
+### Notice Entry 467
 
 **Used by component(s):**
 - `qrcode.react@4.2.0` (npm, file: `LICENSE`)
@@ -35933,7 +35486,7 @@ This product bundles QR Code Generator, which is available under a
 "MIT" license. For details, see src/third-party/qrcodegen.
 ```
 
-### Notice Entry 472
+### Notice Entry 468
 
 **Used by component(s):**
 - `quick-error@2.0.1` (cargo, file: `LICENSE-MIT`)
@@ -35962,7 +35515,7 @@ SOFTWARE.
 
 <a id="notice-quick-xml"></a>
 
-### Notice Entry 473
+### Notice Entry 469
 
 **Used by component(s):**
 - `quick-xml@0.42.0` (cargo, file: `LICENSE-MIT.md`)
@@ -35995,7 +35548,7 @@ THE SOFTWARE.
 
 <a id="notice-radium"></a>
 
-### Notice Entry 474
+### Notice Entry 470
 
 **Used by component(s):**
 - `radium@0.7.0` (cargo, file: `LICENSE.txt`)
@@ -36024,45 +35577,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 475
+### Notice Entry 471
 
 **Used by component(s):**
-- `rand@0.10.3` (cargo, file: `COPYRIGHT`)
+- `rand@0.10.5` (cargo, file: `COPYRIGHT`)
   - Copyright 2013-2017 The Rust Project Developers. (src/distr/distribution.rs)
   - Copyright 2017 The Rust Project Developers. (src/distr/uniform.rs)
   - Copyright 2018-2020 Developers of the Rand project. (src/distr/uniform.rs)
   - Copyright 2018-2023 Developers of the Rand project. (src/seq/coin_flipper.rs)
   - Copyright 2018-2024 Developers of the Rand project. (src/seq/iterator.rs)
   - Copyright 2021 Developers of the Rand project. (src/distr/slice.rs)
-- `rand@0.8.8` (cargo, file: `COPYRIGHT`)
-  - Copyright 2013 The Rust Project Developers. (src/rngs/adapter/read.rs)
-  - Copyright 2013-2017 The Rust Project Developers. (src/distributions/distribution.rs)
-  - Copyright 2017 The Rust Project Developers. (src/distributions/uniform.rs)
-  - Copyright 2018-2020 Developers of the Rand project. (src/distributions/uniform.rs)
-  - Copyright 2021 Developers of the Rand project. (src/distributions/slice.rs)
-- `rand@0.9.5` (cargo, file: `COPYRIGHT`)
-  - Copyright 2013 The Rust Project Developers. (src/rngs/reseeding.rs)
-  - Copyright 2013-2017 The Rust Project Developers. (src/distr/distribution.rs)
-  - Copyright 2017 The Rust Project Developers. (src/distr/uniform.rs)
-  - Copyright 2018-2020 Developers of the Rand project. (src/distr/uniform.rs)
-  - Copyright 2018-2023 Developers of the Rand project. (src/seq/coin_flipper.rs)
-  - Copyright 2018-2024 Developers of the Rand project. (src/seq/iterator.rs)
-  - Copyright 2021 Developers of the Rand project. (src/distr/slice.rs)
-- `rand_chacha@0.3.1` (cargo, file: `COPYRIGHT`)
-- `rand_chacha@0.9.0` (cargo, file: `COPYRIGHT`)
-  - Copyright 2019 The CryptoCorrosion Contributors (src/guts.rs)
-  - Copyright 2020 Developers of the Rand project. (src/guts.rs)
-- `rand_core@0.6.4` (cargo, file: `COPYRIGHT`)
-  - Copyright 2017-2018 The Rust Project Developers. (src/lib.rs)
-  - Copyright 2019 Developers of the Rand project. (src/os.rs)
-- `rand_core@0.9.5` (cargo, file: `COPYRIGHT`)
-  - Copyright 2017-2018 The Rust Project Developers. (src/lib.rs)
-  - Copyright 2019 Developers of the Rand project. (src/os.rs)
-- `rand_pcg@0.10.2` (cargo, file: `COPYRIGHT`)
-  - Copyright 2014-2017, 2019 Melissa O'Neill and PCG Project contributors (src/pcg128cm.rs)
-  - Copyright 2017 Paul Dicker. (src/pcg128.rs)
-  - Copyright 2018-2021 Developers of the Rand project. (src/pcg128cm.rs)
-  - Copyright 2018-2023 Developers of the Rand project. (src/lib.rs)
 
 ```text
 Copyrights in the Rand project are retained by their contributors. No
@@ -36072,8 +35596,8 @@ For full authorship information, see the version control history.
 
 Except as otherwise noted (below and/or in individual files), Rand is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+<https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <https://opensource.org/license/mit>, at your option.
 
 The Rand project includes code from the Rust project
 published under these same licenses.
@@ -36081,13 +35605,30 @@ published under these same licenses.
 
 <a id="notice-rand"></a>
 
-### Notice Entry 476
+### Notice Entry 472
 
 **Used by component(s):**
-- `rand@0.10.3` (cargo, file: `LICENSE-APACHE`)
+- `rand@0.10.5` (cargo, file: `LICENSE-APACHE`)
 - `rand@0.8.8` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2013 The Rust Project Developers. (src/rngs/adapter/read.rs)
+  - Copyright 2013-2017 The Rust Project Developers. (src/distributions/distribution.rs)
+  - Copyright 2017 The Rust Project Developers. (src/distributions/uniform.rs)
+  - Copyright 2018-2020 Developers of the Rand project. (src/distributions/uniform.rs)
+  - Copyright 2021 Developers of the Rand project. (src/distributions/slice.rs)
 - `rand@0.9.5` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2013 The Rust Project Developers. (src/rngs/reseeding.rs)
+  - Copyright 2013-2017 The Rust Project Developers. (src/distr/distribution.rs)
+  - Copyright 2017 The Rust Project Developers. (src/distr/uniform.rs)
+  - Copyright 2018-2020 Developers of the Rand project. (src/distr/uniform.rs)
+  - Copyright 2018-2023 Developers of the Rand project. (src/seq/coin_flipper.rs)
+  - Copyright 2018-2024 Developers of the Rand project. (src/seq/iterator.rs)
+  - Copyright 2021 Developers of the Rand project. (src/distr/slice.rs)
+- `rand_chacha@0.10.0` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2019 The CryptoCorrosion Contributors (src/guts.rs)
+  - Copyright 2020 Developers of the Rand project. (src/guts.rs)
 - `rand_chacha@0.9.0` (cargo, file: `LICENSE-APACHE`)
+  - Copyright 2019 The CryptoCorrosion Contributors (src/guts.rs)
+  - Copyright 2020 Developers of the Rand project. (src/guts.rs)
 
 ```text
 Apache License
@@ -36270,16 +35811,21 @@ END OF TERMS AND CONDITIONS
 
 <a id="notice-rand-core"></a>
 
-### Notice Entry 477
+### Notice Entry 473
 
 **Used by component(s):**
-- `rand@0.10.3` (cargo, file: `LICENSE-MIT`)
+- `rand@0.10.5` (cargo, file: `LICENSE-MIT`)
 - `rand@0.8.8` (cargo, file: `LICENSE-MIT`)
 - `rand@0.9.5` (cargo, file: `LICENSE-MIT`)
+- `rand_chacha@0.10.0` (cargo, file: `LICENSE-MIT`)
 - `rand_chacha@0.3.1` (cargo, file: `LICENSE-MIT`)
 - `rand_chacha@0.9.0` (cargo, file: `LICENSE-MIT`)
 - `rand_core@0.6.4` (cargo, file: `LICENSE-MIT`)
+  - Copyright 2017-2018 The Rust Project Developers. (src/lib.rs)
+  - Copyright 2019 Developers of the Rand project. (src/os.rs)
 - `rand_core@0.9.5` (cargo, file: `LICENSE-MIT`)
+  - Copyright 2017-2018 The Rust Project Developers. (src/lib.rs)
+  - Copyright 2019 Developers of the Rand project. (src/os.rs)
 
 ```text
 Copyright 2018 Developers of the Rand project
@@ -36310,7 +35856,38 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 478
+### Notice Entry 474
+
+**Used by component(s):**
+- `rand@0.8.8` (cargo, file: `COPYRIGHT`)
+- `rand@0.9.5` (cargo, file: `COPYRIGHT`)
+- `rand_chacha@0.10.0` (cargo, file: `COPYRIGHT`)
+- `rand_chacha@0.3.1` (cargo, file: `COPYRIGHT`)
+- `rand_chacha@0.9.0` (cargo, file: `COPYRIGHT`)
+- `rand_core@0.6.4` (cargo, file: `COPYRIGHT`)
+- `rand_core@0.9.5` (cargo, file: `COPYRIGHT`)
+- `rand_pcg@0.10.3` (cargo, file: `COPYRIGHT`)
+  - Copyright 2014-2017, 2019 Melissa O'Neill and PCG Project contributors (src/pcg128cm.rs)
+  - Copyright 2017 Paul Dicker. (src/pcg128.rs)
+  - Copyright 2018-2021 Developers of the Rand project. (src/pcg128cm.rs)
+  - Copyright 2018-2023 Developers of the Rand project. (src/lib.rs)
+
+```text
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+The Rand project includes code from the Rust project
+published under these same licenses.
+```
+
+### Notice Entry 475
 
 **Used by component(s):**
 - `rand_core@0.10.1` (cargo, file: `COPYRIGHT`)
@@ -36329,13 +35906,13 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 <a id="notice-rand-pcg"></a>
 
-### Notice Entry 479
+### Notice Entry 476
 
 **Used by component(s):**
 - `rand_core@0.10.1` (cargo, file: `LICENSE-APACHE`)
 - `rand_core@0.6.4` (cargo, file: `LICENSE-APACHE`)
 - `rand_core@0.9.5` (cargo, file: `LICENSE-APACHE`)
-- `rand_pcg@0.10.2` (cargo, file: `LICENSE-APACHE`)
+- `rand_pcg@0.10.3` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -36527,7 +36104,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 ```
 
-### Notice Entry 480
+### Notice Entry 477
 
 **Used by component(s):**
 - `rand_core@0.10.1` (cargo, file: `LICENSE-MIT`)
@@ -36560,10 +36137,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 481
+### Notice Entry 478
 
 **Used by component(s):**
-- `rand_pcg@0.10.2` (cargo, file: `LICENSE-MIT`)
+- `rand_pcg@0.10.3` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
@@ -36594,7 +36171,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 482
+### Notice Entry 479
 
 **Used by component(s):**
 - `range-collections@0.4.6` (cargo, file: `LICENSE-MIT.md`)
@@ -36628,7 +36205,7 @@ SOFTWARE.
 <a id="notice-ratatui-crossterm"></a>
 <a id="notice-ratatui-widgets"></a>
 
-### Notice Entry 483
+### Notice Entry 480
 
 **Used by component(s):**
 - `ratatui@0.30.2` (cargo, file: `LICENSE`)
@@ -36663,7 +36240,7 @@ SOFTWARE.
 
 <a id="notice-ratatui-macros"></a>
 
-### Notice Entry 484
+### Notice Entry 481
 
 **Used by component(s):**
 - `ratatui-macros@0.7.2` (cargo, file: `LICENSE`)
@@ -36691,7 +36268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 485
+### Notice Entry 482
 
 **Used by component(s):**
 - `raw-window-handle@0.6.2` (cargo, file: `LICENSE-MIT.md`)
@@ -36720,7 +36297,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 486
+### Notice Entry 483
 
 **Used by component(s):**
 - `raw-window-handle@0.6.2` (cargo, file: `LICENSE-ZLIB.md`)
@@ -36741,10 +36318,10 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 <a id="notice-rcgen"></a>
 
-### Notice Entry 487
+### Notice Entry 484
 
 **Used by component(s):**
-- `rcgen@0.14.10` (cargo, file: `LICENSE`)
+- `rcgen@0.14.12` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2019-2026 est31 <MTest31@outlook.com> and contributors
@@ -36967,7 +36544,7 @@ Apache License, version 2.0
 <a id="notice-react-dom"></a>
 <a id="notice-scheduler"></a>
 
-### Notice Entry 488
+### Notice Entry 485
 
 **Used by component(s):**
 - `react@18.3.1` (npm, file: `LICENSE`)
@@ -37000,7 +36577,7 @@ SOFTWARE.
 
 <a id="notice-react-markdown"></a>
 
-### Notice Entry 489
+### Notice Entry 486
 
 **Used by component(s):**
 - `react-markdown@10.1.0` (npm, file: `license`)
@@ -37031,10 +36608,10 @@ SOFTWARE.
 
 <a id="notice-react-virtuoso"></a>
 
-### Notice Entry 490
+### Notice Entry 487
 
 **Used by component(s):**
-- `react-virtuoso@4.18.24` (npm, file: `LICENSE`)
+- `react-virtuoso@4.18.28` (npm, file: `LICENSE`)
 
 ```text
 MIT License
@@ -37060,42 +36637,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="notice-react-window"></a>
-
-### Notice Entry 491
-
-**Used by component(s):**
-- `react-window@2.5.4` (npm, file: `LICENSE.md`)
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2018 Brian Vaughn
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### Notice Entry 492
+### Notice Entry 488
 
 **Used by component(s):**
 - `redb@3.1.3` (cargo, file: `LICENSE-MIT`)
-- `redb@4.2.0` (cargo, file: `LICENSE-MIT`)
+- `redb@4.6.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2021 Christopher Berner
@@ -37121,7 +36667,7 @@ SOFTWARE.
 
 <a id="notice-redox-syscall"></a>
 
-### Notice Entry 493
+### Notice Entry 489
 
 **Used by component(s):**
 - `redox_syscall@0.2.16` (cargo, file: `LICENSE`)
@@ -37154,11 +36700,11 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-redox-users"></a>
 
-### Notice Entry 494
+### Notice Entry 490
 
 **Used by component(s):**
 - `redox_users@0.4.6` (cargo, file: `LICENSE`)
-- `redox_users@0.5.2` (cargo, file: `LICENSE`)
+- `redox_users@0.5.3` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -37186,7 +36732,7 @@ SOFTWARE.
 
 <a id="notice-reed-solomon-erasure"></a>
 
-### Notice Entry 495
+### Notice Entry 491
 
 **Used by component(s):**
 - `reed-solomon-erasure@6.0.0` (cargo, file: `LICENSE`)
@@ -37219,7 +36765,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 496
+### Notice Entry 492
 
 **Used by component(s):**
 - `regex-syntax@0.8.12` (cargo, file: `src/unicode_tables/LICENSE-UNICODE`)
@@ -37287,7 +36833,7 @@ written authorization of the copyright holder.
 <a id="notice-remark-parse"></a>
 <a id="notice-remark-stringify"></a>
 
-### Notice Entry 497
+### Notice Entry 493
 
 **Used by component(s):**
 - `remark-parse@11.0.0` (npm, file: `license`)
@@ -37319,7 +36865,7 @@ THE SOFTWARE.
 
 <a id="notice-reqwest"></a>
 
-### Notice Entry 498
+### Notice Entry 494
 
 **Used by component(s):**
 - `reqwest@0.13.5` (cargo, file: `LICENSE-APACHE`)
@@ -37528,7 +37074,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 499
+### Notice Entry 495
 
 **Used by component(s):**
 - `reqwest@0.13.5` (cargo, file: `LICENSE-MIT`)
@@ -37557,10 +37103,10 @@ THE SOFTWARE.
 
 <a id="notice-rfd"></a>
 
-### Notice Entry 500
+### Notice Entry 496
 
 **Used by component(s):**
-- `rfd@0.16.0` (cargo, file: `LICENSE`)
+- `rfd@0.16.1` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -37586,7 +37132,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 501
+### Notice Entry 497
 
 **Used by component(s):**
 - `ring@0.17.14` (cargo, file: `LICENSE`)
@@ -37676,7 +37222,7 @@ for the license to code that was sourced from the once_cell project.
 
 <a id="notice-ring"></a>
 
-### Notice Entry 502
+### Notice Entry 498
 
 **Used by component(s):**
 - `ring@0.17.14` (cargo, file: `LICENSE-BoringSSL`)
@@ -37955,7 +37501,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 503
+### Notice Entry 499
 
 **Used by component(s):**
 - `ring@0.17.14` (cargo, file: `LICENSE-other-bits`)
@@ -37976,7 +37522,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Notice Entry 504
+### Notice Entry 500
 
 **Used by component(s):**
 - `ring@0.17.14` (cargo, file: `src/polyfill/once_cell/LICENSE-MIT`)
@@ -38008,7 +37554,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 505
+### Notice Entry 501
 
 **Used by component(s):**
 - `rustdct@0.7.1` (cargo, file: `LICENSE-MIT`)
@@ -38037,10 +37583,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 506
+### Notice Entry 502
 
 **Used by component(s):**
-- `rustix@1.1.6` (cargo, file: `COPYRIGHT`)
+- `rustix@1.1.7` (cargo, file: `COPYRIGHT`)
 
 ```text
 Short version for non-lawyers:
@@ -38074,7 +37620,7 @@ is licensed under:
 at your option.
 ```
 
-### Notice Entry 507
+### Notice Entry 503
 
 **Used by component(s):**
 - `rustix-linux-procfs@0.1.1` (cargo, file: `COPYRIGHT`)
@@ -38111,7 +37657,7 @@ is licensed under:
 at your option.
 ```
 
-### Notice Entry 508
+### Notice Entry 504
 
 **Used by component(s):**
 - `rustls-native-certs@0.8.5` (cargo, file: `LICENSE`)
@@ -38130,7 +37676,7 @@ of these licenses, at your option.
 
 <a id="notice-rustls-pki-types"></a>
 
-### Notice Entry 509
+### Notice Entry 505
 
 **Used by component(s):**
 - `rustls-pki-types@1.16.0` (cargo, file: `LICENSE-APACHE`)
@@ -38339,7 +37885,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 510
+### Notice Entry 506
 
 **Used by component(s):**
 - `rustls-pki-types@1.16.0` (cargo, file: `LICENSE-MIT`)
@@ -38372,10 +37918,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 511
+### Notice Entry 507
 
 **Used by component(s):**
-- `rustls-platform-verifier@0.7.0` (cargo, file: `LICENSE-MIT`)
+- `rustls-platform-verifier@0.7.1` (cargo, file: `LICENSE-MIT`)
 
 ```text
 MIT License
@@ -38403,7 +37949,7 @@ SOFTWARE.
 
 <a id="notice-rustls-webpki"></a>
 
-### Notice Entry 512
+### Notice Entry 508
 
 **Used by component(s):**
 - `rustls-webpki@0.103.17` (cargo, file: `LICENSE`)
@@ -38435,7 +37981,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 ```
 
-### Notice Entry 513
+### Notice Entry 509
 
 **Used by component(s):**
 - `salsa20@0.10.2` (cargo, file: `LICENSE-MIT`)
@@ -38468,7 +38014,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 514
+### Notice Entry 510
 
 **Used by component(s):**
 - `salsa20@0.11.0` (cargo, file: `LICENSE-MIT`)
@@ -38502,7 +38048,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 515
+### Notice Entry 511
 
 **Used by component(s):**
 - `same-file@1.0.6` (cargo, file: `LICENSE-MIT`)
@@ -38534,10 +38080,10 @@ THE SOFTWARE.
 
 <a id="notice-schannel"></a>
 
-### Notice Entry 516
+### Notice Entry 512
 
 **Used by component(s):**
-- `schannel@0.1.29` (cargo, file: `LICENSE.md`)
+- `schannel@0.1.30` (cargo, file: `LICENSE.md`)
 
 ```text
 Copyright (c) 2015 steffengy
@@ -38552,7 +38098,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 <a id="notice-schemars"></a>
 <a id="notice-schemars-derive"></a>
 
-### Notice Entry 517
+### Notice Entry 513
 
 **Used by component(s):**
 - `schemars@0.8.22` (cargo, file: `LICENSE`)
@@ -38583,7 +38129,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 518
+### Notice Entry 514
 
 **Used by component(s):**
 - `scopeguard@1.2.0` (cargo, file: `LICENSE-MIT`)
@@ -38616,7 +38162,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 519
+### Notice Entry 515
 
 **Used by component(s):**
 - `sec1@0.7.3` (cargo, file: `LICENSE-MIT`)
@@ -38649,7 +38195,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 520
+### Notice Entry 516
 
 **Used by component(s):**
 - `secrecy@0.10.3` (cargo, file: `LICENSE-MIT`)
@@ -38678,7 +38224,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 521
+### Notice Entry 517
 
 **Used by component(s):**
 - `secrecy@0.8.0` (cargo, file: `LICENSE-MIT`)
@@ -38707,7 +38253,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 522
+### Notice Entry 518
 
 **Used by component(s):**
 - `security-framework@2.11.1` (cargo, file: `LICENSE-MIT`)
@@ -38737,7 +38283,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 523
+### Notice Entry 519
 
 **Used by component(s):**
 - `security-framework@2.11.1` (cargo, file: `THIRD_PARTY`)
@@ -38851,7 +38397,7 @@ The Original Code and all software distributed under the License are distributed
 
 <a id="notice-serde-error"></a>
 
-### Notice Entry 524
+### Notice Entry 520
 
 **Used by component(s):**
 - `serde-error@0.1.3` (cargo, file: `LICENSE`)
@@ -38879,7 +38425,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-serde-value"></a>
 
-### Notice Entry 525
+### Notice Entry 521
 
 **Used by component(s):**
 - `serde-value@0.7.0` (cargo, file: `COPYING`)
@@ -38908,10 +38454,10 @@ THE SOFTWARE.
 
 <a id="notice-serde-bencode"></a>
 
-### Notice Entry 526
+### Notice Entry 522
 
 **Used by component(s):**
-- `serde_bencode@0.2.4` (cargo, file: `LICENSE.md`)
+- `serde_bencode@0.2.5` (cargo, file: `LICENSE.md`)
 
 ```text
 The MIT License (MIT)
@@ -38939,10 +38485,10 @@ SOFTWARE.
 
 <a id="notice-serde-json-canonicalizer"></a>
 
-### Notice Entry 527
+### Notice Entry 523
 
 **Used by component(s):**
-- `serde_json_canonicalizer@0.3.2` (cargo, file: `LICENSE`)
+- `serde_json_canonicalizer@0.4.1` (cargo, file: `LICENSE`)
   - Copyright 2006-2021 WebPKI.org (http://webpki.org). (tests/resources/generated-numbers/numgen.js)
 
 ```text
@@ -38969,7 +38515,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 528
+### Notice Entry 524
 
 **Used by component(s):**
 - `serde_urlencoded@0.7.1` (cargo, file: `LICENSE-MIT`)
@@ -39002,7 +38548,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 529
+### Notice Entry 525
 
 **Used by component(s):**
 - `serdect@0.2.0` (cargo, file: `LICENSE-MIT`)
@@ -39032,7 +38578,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 530
+### Notice Entry 526
 
 **Used by component(s):**
 - `serdect@0.4.3` (cargo, file: `LICENSE-MIT`)
@@ -39061,10 +38607,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 531
+### Notice Entry 527
 
 **Used by component(s):**
-- `serial2@0.2.38` (cargo, file: `LICENSE-APACHE`)
+- `serial2@0.2.39` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Copyright 2021, Maarten de Vries <maarten@de-vri.es>
@@ -39084,10 +38630,10 @@ limitations under the License.
 
 <a id="notice-serial2"></a>
 
-### Notice Entry 532
+### Notice Entry 528
 
 **Used by component(s):**
-- `serial2@0.2.38` (cargo, file: `LICENSE-BSD`)
+- `serial2@0.2.39` (cargo, file: `LICENSE-BSD`)
 
 ```text
 BSD 2-Clause License
@@ -39116,7 +38662,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 533
+### Notice Entry 529
 
 **Used by component(s):**
 - `serialize-to-javascript@0.1.2` (cargo, file: `LICENSE-MIT`)
@@ -39146,7 +38692,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 534
+### Notice Entry 530
 
 **Used by component(s):**
 - `sha1-checked@0.10.0` (cargo, file: `LICENSE-MIT`)
@@ -39181,7 +38727,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-sha1-smol"></a>
 
-### Notice Entry 535
+### Notice Entry 531
 
 **Used by component(s):**
 - `sha1_smol@1.0.1` (cargo, file: `LICENSE`)
@@ -39249,7 +38795,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 536
+### Notice Entry 532
 
 **Used by component(s):**
 - `sha3@0.10.9` (cargo, file: `LICENSE-MIT`)
@@ -39285,10 +38831,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 537
+### Notice Entry 533
 
 **Used by component(s):**
-- `sha3@0.11.0` (cargo, file: `LICENSE-MIT`)
 - `sha3@0.12.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -39323,9 +38868,43 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+### Notice Entry 534
+
+**Used by component(s):**
+- `shake@0.1.0` (cargo, file: `LICENSE-MIT`)
+- `sponge-cursor@0.1.0` (cargo, file: `LICENSE-MIT`)
+
+```text
+Copyright (c) 2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 <a id="notice-sharded-slab"></a>
 
-### Notice Entry 538
+### Notice Entry 535
 
 **Used by component(s):**
 - `sharded-slab@0.1.7` (cargo, file: `LICENSE`)
@@ -39352,7 +38931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 539
+### Notice Entry 536
 
 **Used by component(s):**
 - `shared_library@0.1.9` (cargo, file: `LICENSE-MIT`)
@@ -39387,7 +38966,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-shell-words"></a>
 
-### Notice Entry 540
+### Notice Entry 537
 
 **Used by component(s):**
 - `shell-words@1.1.1` (cargo, file: `LICENSE-APACHE`)
@@ -39597,7 +39176,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 541
+### Notice Entry 538
 
 **Used by component(s):**
 - `shell-words@1.1.1` (cargo, file: `LICENSE-MIT`)
@@ -39630,7 +39209,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 542
+### Notice Entry 539
 
 **Used by component(s):**
 - `shlex@1.3.0` (cargo, file: `LICENSE-APACHE`)
@@ -39654,7 +39233,7 @@ limitations under the License.
 
 <a id="notice-shlex"></a>
 
-### Notice Entry 543
+### Notice Entry 540
 
 **Used by component(s):**
 - `shlex@1.3.0` (cargo, file: `LICENSE-MIT`)
@@ -39684,13 +39263,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 544
+### Notice Entry 541
 
 **Used by component(s):**
 - `signal-hook@0.3.18` (cargo, file: `LICENSE-MIT`)
-- `signal-hook@0.4.4` (cargo, file: `LICENSE-MIT`)
+- `signal-hook@0.4.6` (cargo, file: `LICENSE-MIT`)
 - `signal-hook-mio@0.2.5` (cargo, file: `LICENSE-MIT`)
-- `signal-hook-registry@1.4.8` (cargo, file: `LICENSE-MIT`)
+- `signal-hook-registry@1.4.9` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2017 tokio-jsonrpc developers
@@ -39720,10 +39299,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 545
+### Notice Entry 542
 
 **Used by component(s):**
-- `sigstore@0.14.0` (cargo, file: `COPYRIGHT.txt`)
+- `sigstore@0.16.0` (cargo, file: `COPYRIGHT.txt`)
 
 ```text
 Copyright 2021 The Sigstore Authors.
@@ -39743,7 +39322,7 @@ limitations under the License.
 
 <a id="notice-simd-adler32"></a>
 
-### Notice Entry 546
+### Notice Entry 543
 
 **Used by component(s):**
 - `simd-adler32@0.3.10` (cargo, file: `LICENSE.md`)
@@ -39774,10 +39353,11 @@ SOFTWARE.
 
 <a id="notice-simple-dns"></a>
 
-### Notice Entry 547
+### Notice Entry 544
 
 **Used by component(s):**
 - `simple-dns@0.12.0` (cargo, file: `LICENSE`)
+- `simple-dns@0.13.1` (cargo, file: `LICENSE`)
 
 ```text
 MIT License
@@ -39805,7 +39385,7 @@ SOFTWARE.
 
 <a id="notice-simple-asn1"></a>
 
-### Notice Entry 548
+### Notice Entry 545
 
 **Used by component(s):**
 - `simple_asn1@0.6.4` (cargo, file: `LICENSE`)
@@ -39826,12 +39406,10 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### Notice Entry 549
+### Notice Entry 546
 
 **Used by component(s):**
-- `siphasher@1.0.3` (cargo, file: `COPYING`)
-  - Copyright 2012-2015 The Rust Project Developers. (src/sip.rs)
-  - Copyright 2014 The Rust Project Developers. (src/tests.rs)
+- `siphasher@1.0.4` (cargo, file: `COPYING`)
 
 ```text
 Copyright 2012-2016 The Rust Project Developers.
@@ -39843,10 +39421,39 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 ```
 
-### Notice Entry 550
+<a id="notice-slotmap"></a>
+
+### Notice Entry 547
 
 **Used by component(s):**
-- `smallvec@1.16.0` (cargo, file: `LICENSE-MIT`)
+- `slotmap@1.1.1` (cargo, file: `LICENSE`)
+
+```text
+Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+ 1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+ 2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+ 3. This notice may not be removed or altered from any source distribution.
+```
+
+### Notice Entry 548
+
+**Used by component(s):**
+- `smallvec@1.16.6` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2018 The Servo Project Developers
@@ -39876,7 +39483,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 551
+### Notice Entry 549
 
 **Used by component(s):**
 - `snafu@0.6.10` (cargo, file: `LICENSE-MIT`)
@@ -39914,9 +39521,36 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+### Notice Entry 550
+
+**Used by component(s):**
+- `sntrup-kem@0.1.0-rc.0` (cargo, file: `LICENSE-MIT`)
+
+```text
+Copyright (c) 2024 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 <a id="notice-softbuffer"></a>
 
-### Notice Entry 552
+### Notice Entry 551
 
 **Used by component(s):**
 - `softbuffer@0.4.8` (cargo, file: `LICENSE-APACHE`)
@@ -40125,7 +39759,7 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 553
+### Notice Entry 552
 
 **Used by component(s):**
 - `softbuffer@0.4.8` (cargo, file: `LICENSE-MIT`)
@@ -40154,7 +39788,7 @@ SOFTWARE.
 
 <a id="notice-spez"></a>
 
-### Notice Entry 554
+### Notice Entry 553
 
 **Used by component(s):**
 - `spez@0.1.2` (cargo, file: `LICENSE`)
@@ -40189,7 +39823,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 <a id="notice-spin"></a>
 <a id="notice-zip"></a>
 
-### Notice Entry 555
+### Notice Entry 554
 
 **Used by component(s):**
 - `spin@0.10.1` (cargo, file: `LICENSE`)
@@ -40197,7 +39831,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - `spin@0.9.9` (cargo, file: `LICENSE`)
   - Copyright 2014 The Rust Project Developers. (src/barrier.rs)
 - `tracing-core@0.1.36` (cargo, file: `src/spin/LICENSE`)
-- `zip@9.8.2` (cargo, file: `LICENSE`)
+- `zip@9.10.1` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -40223,13 +39857,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 556
+### Notice Entry 555
 
 **Used by component(s):**
-- `sponge-cursor@0.1.0` (cargo, file: `LICENSE-MIT`)
+- `ssh-derive@0.4.2` (cargo, file: `LICENSE-MIT`)
 
 ```text
-Copyright (c) 2026 The RustCrypto Project Developers
+Copyright (c) 2024-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -40256,7 +39890,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 557
+### Notice Entry 556
 
 **Used by component(s):**
 - `stable_deref_trait@1.2.1` (cargo, file: `LICENSE-MIT`)
@@ -40291,7 +39925,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-state-local"></a>
 
-### Notice Entry 558
+### Notice Entry 557
 
 **Used by component(s):**
 - `state-local@1.0.7` (npm, file: `LICENSE`)
@@ -40320,7 +39954,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 559
+### Notice Entry 558
 
 **Used by component(s):**
 - `static_assertions@1.1.0` (cargo, file: `LICENSE-MIT`)
@@ -40351,7 +39985,7 @@ SOFTWARE.
 
 <a id="notice-strsim"></a>
 
-### Notice Entry 560
+### Notice Entry 559
 
 **Used by component(s):**
 - `strsim@0.11.1` (cargo, file: `LICENSE`)
@@ -40385,7 +40019,7 @@ SOFTWARE.
 <a id="notice-strum"></a>
 <a id="notice-strum-macros"></a>
 
-### Notice Entry 561
+### Notice Entry 560
 
 **Used by component(s):**
 - `strum@0.28.0` (cargo, file: `LICENSE`)
@@ -40417,7 +40051,7 @@ SOFTWARE.
 
 <a id="notice-style-to-js"></a>
 
-### Notice Entry 562
+### Notice Entry 561
 
 **Used by component(s):**
 - `style-to-js@1.1.21` (npm, file: `LICENSE`)
@@ -40449,7 +40083,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-style-to-object"></a>
 
-### Notice Entry 563
+### Notice Entry 562
 
 **Used by component(s):**
 - `style-to-object@1.0.14` (npm, file: `LICENSE`)
@@ -40481,7 +40115,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-subtle"></a>
 
-### Notice Entry 564
+### Notice Entry 563
 
 **Used by component(s):**
 - `subtle@2.6.1` (cargo, file: `LICENSE`)
@@ -40521,10 +40155,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="notice-swift-rs"></a>
 
-### Notice Entry 565
+### Notice Entry 564
 
 **Used by component(s):**
-- `swift-rs@1.0.8` (cargo, file: `LICENSE-APACHE`)
+- `swift-rs@1.0.9` (cargo, file: `LICENSE-APACHE`)
 
 ```text
 Apache License
@@ -40730,10 +40364,10 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 566
+### Notice Entry 565
 
 **Used by component(s):**
-- `swift-rs@1.0.8` (cargo, file: `LICENSE-MIT`)
+- `swift-rs@1.0.9` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2023 The swift-rs Developers
@@ -40759,10 +40393,11 @@ SOFTWARE.
 
 <a id="notice-synstructure"></a>
 
-### Notice Entry 567
+### Notice Entry 566
 
 **Used by component(s):**
 - `synstructure@0.13.2` (cargo, file: `LICENSE`)
+- `synstructure@0.14.0` (cargo, file: `LICENSE`)
 
 ```text
 Copyright 2016 Nika Layzell
@@ -40774,10 +40409,9 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 568
+### Notice Entry 567
 
 **Used by component(s):**
-- `system-configuration@0.7.0` (cargo, file: `LICENSE-MIT`)
 - `system-configuration@0.8.0` (cargo, file: `LICENSE-MIT`)
 - `system-configuration-sys@0.6.0` (cargo, file: `LICENSE-MIT`)
 
@@ -40809,59 +40443,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 569
-
-**Used by component(s):**
-- `tagptr@0.2.0` (cargo, file: `LICENSE-APACHE`)
-
-```text
-Copyright 2021 Oliver Giersch
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-```
-
-<a id="notice-tagptr"></a>
-
-### Notice Entry 570
-
-**Used by component(s):**
-- `tagptr@0.2.0` (cargo, file: `LICENSE-MIT`)
-
-```text
-MIT License
-
-Copyright (c) 2021 Oliver Giersch
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### Notice Entry 571
+### Notice Entry 568
 
 **Used by component(s):**
 - `tao@0.35.3` (cargo, file: `LICENSE.spdx`)
@@ -40887,7 +40469,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Notice Entry 572
+### Notice Entry 569
 
 **Used by component(s):**
 - `tao-macros@0.1.4` (cargo, file: `LICENSE-MIT`)
@@ -40916,7 +40498,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 573
+### Notice Entry 570
 
 **Used by component(s):**
 - `tao-macros@0.1.4` (cargo, file: `LICENSE.spdx`)
@@ -40945,7 +40527,7 @@ Creator: Person: Daniel Thompson-Yvetot
 
 <a id="notice-tap"></a>
 
-### Notice Entry 574
+### Notice Entry 571
 
 **Used by component(s):**
 - `tap@1.0.1` (cargo, file: `LICENSE.txt`)
@@ -40974,10 +40556,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 575
+### Notice Entry 572
 
 **Used by component(s):**
-- `tar@0.4.46` (cargo, file: `LICENSE-MIT`)
+- `tar@0.4.47` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) The tar-rs Project Contributors
@@ -41007,7 +40589,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 576
+### Notice Entry 573
 
 **Used by component(s):**
 - `tauri-plugin-single-instance@2.4.5` (cargo, file: `LICENSE_MIT`)
@@ -41038,10 +40620,10 @@ SOFTWARE.
 
 <a id="notice-tauri-winres"></a>
 
-### Notice Entry 577
+### Notice Entry 574
 
 **Used by component(s):**
-- `tauri-winres@0.3.6` (cargo, file: `LICENSE`)
+- `tauri-winres@0.3.7` (cargo, file: `LICENSE`)
 
 ```text
 The MIT License (MIT)
@@ -41074,7 +40656,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 578
+### Notice Entry 575
 
 **Used by component(s):**
 - `tauri-winrt-notification@0.7.3` (cargo, file: `LICENSE.spdx`)
@@ -41101,11 +40683,11 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Notice Entry 579
+### Notice Entry 576
 
 **Used by component(s):**
 - `tempfile@3.27.0` (cargo, file: `LICENSE-MIT`)
-- `xattr@1.6.1` (cargo, file: `LICENSE-MIT`)
+- `xattr@1.7.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2015 Steven Allen
@@ -41135,7 +40717,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 580
+### Notice Entry 577
 
 **Used by component(s):**
 - `tendril@0.5.1` (cargo, file: `LICENSE-MIT`)
@@ -41170,7 +40752,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-tiff"></a>
 
-### Notice Entry 581
+### Notice Entry 578
 
 **Used by component(s):**
 - `tiff@0.11.3` (cargo, file: `LICENSE`)
@@ -41199,7 +40781,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 582
+### Notice Entry 579
 
 **Used by component(s):**
 - `time@0.3.55` (cargo, file: `LICENSE-MIT`)
@@ -41228,276 +40810,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="notice-tinyvec-macros"></a>
-
-### Notice Entry 583
-
-**Used by component(s):**
-- `tinyvec_macros@0.1.1` (cargo, file: `LICENSE-APACHE.md`)
-
-```text
-Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright 2020 Tomasz "Soveu" Marx
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-```
-
-### Notice Entry 584
-
-**Used by component(s):**
-- `tinyvec_macros@0.1.1` (cargo, file: `LICENSE-MIT.md`)
-
-```text
-MIT License
-
-Copyright (c) 2020 Soveu
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### Notice Entry 585
-
-**Used by component(s):**
-- `tinyvec_macros@0.1.1` (cargo, file: `LICENSE-ZLIB.md`)
-
-```text
-zlib License
-
-(C) 2020 Tomasz "Soveu" Marx
-
-This software is provided 'as-is', without any express or implied
-warranty.  In no event will the authors be held liable for any damages
-arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not
-   claim that you wrote the original software. If you use this software
-   in a product, an acknowledgment in the product documentation would be
-   appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
-   misrepresented as being the original software.
-3. This notice may not be removed or altered from any source distribution.
-```
-
 <a id="notice-tlsh2"></a>
 
-### Notice Entry 586
+### Notice Entry 580
 
 **Used by component(s):**
 - `tlsh2@1.1.0` (cargo, file: `LICENSE`)
@@ -41787,7 +41102,7 @@ freely, subject to the following restrictions:
    (stdin)= 11e8757af16132dd60979eacd73a525a40ff31f0
 ```
 
-### Notice Entry 587
+### Notice Entry 581
 
 **Used by component(s):**
 - `tlsh2@1.1.0` (cargo, file: `NOTICE.txt`)
@@ -41836,10 +41151,10 @@ freely, subject to the following restrictions:
 <a id="notice-tokio-stream"></a>
 <a id="notice-tokio-util"></a>
 
-### Notice Entry 588
+### Notice Entry 582
 
 **Used by component(s):**
-- `tokio@1.54.1` (cargo, file: `LICENSE`)
+- `tokio@1.54.2` (cargo, file: `LICENSE`)
 - `tokio-stream@0.1.19` (cargo, file: `LICENSE`)
 - `tokio-util@0.7.20` (cargo, file: `LICENSE`)
 
@@ -41869,7 +41184,7 @@ SOFTWARE.
 
 <a id="notice-tokio-macros"></a>
 
-### Notice Entry 589
+### Notice Entry 583
 
 **Used by component(s):**
 - `tokio-macros@2.7.2` (cargo, file: `LICENSE`)
@@ -41906,15 +41221,15 @@ SOFTWARE.
 <a id="notice-tracing-log"></a>
 <a id="notice-tracing-subscriber"></a>
 
-### Notice Entry 590
+### Notice Entry 584
 
 **Used by component(s):**
 - `tokio-native-tls@0.3.1` (cargo, file: `LICENSE`)
-- `tracing@0.1.44` (cargo, file: `LICENSE`)
-- `tracing-attributes@0.1.31` (cargo, file: `LICENSE`)
+- `tracing@0.1.45` (cargo, file: `LICENSE`)
+- `tracing-attributes@0.1.32` (cargo, file: `LICENSE`)
 - `tracing-core@0.1.36` (cargo, file: `LICENSE`)
 - `tracing-log@0.2.0` (cargo, file: `LICENSE`)
-- `tracing-subscriber@0.3.23` (cargo, file: `LICENSE`)
+- `tracing-subscriber@0.3.24` (cargo, file: `LICENSE`)
   - Copyright © 1993,2004 Sun Microsystems or (src/fmt/time/datetime.rs)
   - Copyright © 1994 David Burren. It is licensed under a BSD license. (src/fmt/time/datetime.rs)
   - Copyright © 1999-2019, Arm Limited. (src/fmt/time/datetime.rs)
@@ -41956,7 +41271,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-tokio-rustls"></a>
 
-### Notice Entry 591
+### Notice Entry 585
 
 **Used by component(s):**
 - `tokio-rustls@0.26.6` (cargo, file: `LICENSE-APACHE`)
@@ -42165,7 +41480,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 592
+### Notice Entry 586
 
 **Used by component(s):**
 - `tokio-rustls@0.26.6` (cargo, file: `LICENSE-MIT`)
@@ -42200,7 +41515,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-tokio-websockets"></a>
 
-### Notice Entry 593
+### Notice Entry 587
 
 **Used by component(s):**
 - `tokio-websockets@0.13.3` (cargo, file: `LICENSE`)
@@ -42229,7 +41544,7 @@ THE SOFTWARE.
 
 <a id="notice-totp-rs"></a>
 
-### Notice Entry 594
+### Notice Entry 588
 
 **Used by component(s):**
 - `totp-rs@5.7.2` (cargo, file: `LICENSE`)
@@ -42262,7 +41577,7 @@ SOFTWARE.
 <a id="notice-tower-layer"></a>
 <a id="notice-tower-service"></a>
 
-### Notice Entry 595
+### Notice Entry 589
 
 **Used by component(s):**
 - `tower@0.5.3` (cargo, file: `LICENSE`)
@@ -42300,7 +41615,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-tower-http"></a>
 
-### Notice Entry 596
+### Notice Entry 590
 
 **Used by component(s):**
 - `tower-http@0.6.11` (cargo, file: `LICENSE`)
@@ -42335,7 +41650,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-transpose"></a>
 
-### Notice Entry 597
+### Notice Entry 591
 
 **Used by component(s):**
 - `transpose@0.2.3` (cargo, file: `LICENSE-APACHE`)
@@ -42544,7 +41859,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 598
+### Notice Entry 592
 
 **Used by component(s):**
 - `transpose@0.2.3` (cargo, file: `LICENSE-MIT`)
@@ -42579,7 +41894,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-trash"></a>
 
-### Notice Entry 599
+### Notice Entry 593
 
 **Used by component(s):**
 - `trash@5.4.0` (cargo, file: `LICENSE.txt`)
@@ -42603,7 +41918,7 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 600
+### Notice Entry 594
 
 **Used by component(s):**
 - `tray-icon@0.23.1` (cargo, file: `LICENSE.spdx`)
@@ -42632,7 +41947,7 @@ Creator: Person: Daniel Thompson-Yvetot
 
 <a id="notice-trough"></a>
 
-### Notice Entry 601
+### Notice Entry 595
 
 **Used by component(s):**
 - `trough@2.2.0` (npm, file: `license`)
@@ -42663,7 +41978,7 @@ THE SOFTWARE.
 
 <a id="notice-try-lock"></a>
 
-### Notice Entry 602
+### Notice Entry 596
 
 **Used by component(s):**
 - `try-lock@0.2.5` (cargo, file: `LICENSE`)
@@ -42691,7 +42006,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 603
+### Notice Entry 597
 
 **Used by component(s):**
 - `twofish@0.7.1` (cargo, file: `LICENSE-MIT`)
@@ -42724,7 +42039,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 604
+### Notice Entry 598
 
 **Used by component(s):**
 - `typenum@1.20.1` (cargo, file: `LICENSE`)
@@ -42735,7 +42050,7 @@ MIT OR Apache-2.0
 
 <a id="notice-typenum"></a>
 
-### Notice Entry 605
+### Notice Entry 599
 
 **Used by component(s):**
 - `typenum@1.20.1` (cargo, file: `LICENSE-APACHE`)
@@ -42944,7 +42259,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Notice Entry 606
+### Notice Entry 600
 
 **Used by component(s):**
 - `typenum@1.20.1` (cargo, file: `LICENSE-MIT`)
@@ -42975,7 +42290,7 @@ SOFTWARE.
 
 <a id="notice-uds-windows"></a>
 
-### Notice Entry 607
+### Notice Entry 601
 
 **Used by component(s):**
 - `uds_windows@1.2.1` (cargo, file: `LICENSE`)
@@ -43004,7 +42319,7 @@ MIT License
     SOFTWARE
 ```
 
-### Notice Entry 608
+### Notice Entry 602
 
 **Used by component(s):**
 - `uds_windows@1.2.1` (cargo, file: `THIRDPARTYNOTICES`)
@@ -43085,10 +42400,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 609
+### Notice Entry 603
 
 **Used by component(s):**
-- `unicode-ident@1.0.24` (cargo, file: `LICENSE-UNICODE`)
+- `unicode-ident@1.0.27` (cargo, file: `LICENSE-UNICODE`)
 - `unicode-normalization@0.1.26` (cargo, file: `LICENSE-UNICODE`)
 
 ```text
@@ -43133,13 +42448,13 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Notice Entry 610
+### Notice Entry 604
 
 **Used by component(s):**
 - `unicode-normalization@0.1.26` (cargo, file: `COPYRIGHT`)
 - `unicode-segmentation@1.13.3` (cargo, file: `COPYRIGHT`)
 - `unicode-truncate@2.0.1` (cargo, file: `COPYRIGHT`)
-- `unicode-width@0.2.2` (cargo, file: `COPYRIGHT`)
+- `unicode-width@0.2.3` (cargo, file: `COPYRIGHT`)
 - `unicode-xid@0.2.6` (cargo, file: `COPYRIGHT`)
 
 ```text
@@ -43152,7 +42467,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 ```
 
-### Notice Entry 611
+### Notice Entry 605
 
 **Used by component(s):**
 - `unicode-truncate@2.0.1` (cargo, file: `LICENSE-MIT`)
@@ -43188,7 +42503,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-unified"></a>
 <a id="notice-vfile"></a>
 
-### Notice Entry 612
+### Notice Entry 606
 
 **Used by component(s):**
 - `unified@11.0.5` (npm, file: `license`)
@@ -43222,7 +42537,7 @@ THE SOFTWARE.
 
 <a id="notice-unist-util-is"></a>
 
-### Notice Entry 613
+### Notice Entry 607
 
 **Used by component(s):**
 - `unist-util-is@6.0.1` (npm, file: `license`)
@@ -43254,7 +42569,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-unit-prefix"></a>
 
-### Notice Entry 614
+### Notice Entry 608
 
 **Used by component(s):**
 - `unit-prefix@0.5.2` (cargo, file: `LICENSE`)
@@ -43283,7 +42598,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 615
+### Notice Entry 609
 
 **Used by component(s):**
 - `universal-hash@0.5.1` (cargo, file: `LICENSE-MIT`)
@@ -43316,7 +42631,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 616
+### Notice Entry 610
 
 **Used by component(s):**
 - `universal-hash@0.6.1` (cargo, file: `LICENSE-MIT`)
@@ -43351,7 +42666,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="exception-unrar-sys"></a>
 
-### Notice Entry 617
+### Notice Entry 611
 
 **Used by component(s):**
 - `unrar_sys@0.5.8` (cargo, file: `vendor/unrar/license.txt`)
@@ -43405,7 +42720,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-untrusted"></a>
 
-### Notice Entry 618
+### Notice Entry 612
 
 **Used by component(s):**
 - `untrusted@0.7.1` (cargo, file: `LICENSE.txt`)
@@ -43433,7 +42748,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-urlencoding"></a>
 
-### Notice Entry 619
+### Notice Entry 613
 
 **Used by component(s):**
 - `urlencoding@2.1.3` (cargo, file: `LICENSE`)
@@ -43463,7 +42778,7 @@ THE SOFTWARE.
 
 <a id="notice-urlpattern"></a>
 
-### Notice Entry 620
+### Notice Entry 614
 
 **Used by component(s):**
 - `urlpattern@0.3.0` (cargo, file: `LICENSE`)
@@ -43493,10 +42808,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 621
+### Notice Entry 615
 
 **Used by component(s):**
-- `utf8_iter@1.0.4` (cargo, file: `COPYRIGHT`)
+- `utf8_iter@1.1.0` (cargo, file: `COPYRIGHT`)
 
 ```text
 Copyright Mozilla Foundation
@@ -43543,7 +42858,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
-### Notice Entry 622
+### Notice Entry 616
 
 **Used by component(s):**
 - `utf8parse@0.2.2` (cargo, file: `LICENSE-MIT`)
@@ -43576,10 +42891,38 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 623
+### Notice Entry 617
 
 **Used by component(s):**
-- `uuid@1.29.3` (cargo, file: `LICENSE-MIT`)
+- `utf_types@1.0.0` (cargo, file: `COPYRIGHT`)
+
+```text
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
+```
+
+### Notice Entry 618
+
+**Used by component(s):**
+- `uuid@1.30.0` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright (c) 2014 The Rust Project Developers
@@ -43610,7 +42953,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 624
+### Notice Entry 619
 
 **Used by component(s):**
 - `vcpkg@0.2.15` (cargo, file: `LICENSE-MIT`)
@@ -43645,7 +42988,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-version-compare"></a>
 
-### Notice Entry 625
+### Notice Entry 620
 
 **Used by component(s):**
 - `version-compare@0.2.1` (cargo, file: `LICENSE`)
@@ -43672,7 +43015,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 626
+### Notice Entry 621
 
 **Used by component(s):**
 - `version_check@0.9.5` (cargo, file: `LICENSE-MIT`)
@@ -43702,7 +43045,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 <a id="notice-vswhom"></a>
 <a id="notice-vswhom-sys"></a>
 
-### Notice Entry 627
+### Notice Entry 622
 
 **Used by component(s):**
 - `vswhom@0.1.0` (cargo, file: `LICENSE`)
@@ -43734,7 +43077,7 @@ SOFTWARE.
 
 <a id="notice-want"></a>
 
-### Notice Entry 628
+### Notice Entry 623
 
 **Used by component(s):**
 - `want@0.3.2` (cargo, file: `LICENSE`)
@@ -43763,7 +43106,7 @@ THE SOFTWARE.
 
 <a id="notice-web-time"></a>
 
-### Notice Entry 629
+### Notice Entry 624
 
 **Used by component(s):**
 - `web-time@1.1.0` (cargo, file: `LICENSE-APACHE`)
@@ -43972,7 +43315,7 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 630
+### Notice Entry 625
 
 **Used by component(s):**
 - `web-time@1.1.0` (cargo, file: `LICENSE-MIT`)
@@ -44001,244 +43344,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="notice-webbrowser"></a>
-
-### Notice Entry 631
-
-**Used by component(s):**
-- `webbrowser@1.2.4` (cargo, file: `LICENSE-APACHE`)
-
-```text
-Apache License
-                        Version 2.0, January 2004
-                     http://www.apache.org/licenses/
-
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-1. Definitions.
-
-   "License" shall mean the terms and conditions for use, reproduction,
-   and distribution as defined by Sections 1 through 9 of this document.
-
-   "Licensor" shall mean the copyright owner or entity authorized by
-   the copyright owner that is granting the License.
-
-   "Legal Entity" shall mean the union of the acting entity and all
-   other entities that control, are controlled by, or are under common
-   control with that entity. For the purposes of this definition,
-   "control" means (i) the power, direct or indirect, to cause the
-   direction or management of such entity, whether by contract or
-   otherwise, or (ii) ownership of fifty percent (50%) or more of the
-   outstanding shares, or (iii) beneficial ownership of such entity.
-
-   "You" (or "Your") shall mean an individual or Legal Entity
-   exercising permissions granted by this License.
-
-   "Source" form shall mean the preferred form for making modifications,
-   including but not limited to software source code, documentation
-   source, and configuration files.
-
-   "Object" form shall mean any form resulting from mechanical
-   transformation or translation of a Source form, including but
-   not limited to compiled object code, generated documentation,
-   and conversions to other media types.
-
-   "Work" shall mean the work of authorship, whether in Source or
-   Object form, made available under the License, as indicated by a
-   copyright notice that is included in or attached to the work
-   (an example is provided in the Appendix below).
-
-   "Derivative Works" shall mean any work, whether in Source or Object
-   form, that is based on (or derived from) the Work and for which the
-   editorial revisions, annotations, elaborations, or other modifications
-   represent, as a whole, an original work of authorship. For the purposes
-   of this License, Derivative Works shall not include works that remain
-   separable from, or merely link (or bind by name) to the interfaces of,
-   the Work and Derivative Works thereof.
-
-   "Contribution" shall mean any work of authorship, including
-   the original version of the Work and any modifications or additions
-   to that Work or Derivative Works thereof, that is intentionally
-   submitted to Licensor for inclusion in the Work by the copyright owner
-   or by an individual or Legal Entity authorized to submit on behalf of
-   the copyright owner. For the purposes of this definition, "submitted"
-   means any form of electronic, verbal, or written communication sent
-   to the Licensor or its representatives, including but not limited to
-   communication on electronic mailing lists, source code control systems,
-   and issue tracking systems that are managed by, or on behalf of, the
-   Licensor for the purpose of discussing and improving the Work, but
-   excluding communication that is conspicuously marked or otherwise
-   designated in writing by the copyright owner as "Not a Contribution."
-
-   "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by Licensor and
-   subsequently incorporated within the Work.
-
-2. Grant of Copyright License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   copyright license to reproduce, prepare Derivative Works of,
-   publicly display, publicly perform, sublicense, and distribute the
-   Work and such Derivative Works in Source or Object form.
-
-3. Grant of Patent License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   (except as stated in this section) patent license to make, have made,
-   use, offer to sell, sell, import, and otherwise transfer the Work,
-   where such license applies only to those patent claims licensable
-   by such Contributor that are necessarily infringed by their
-   Contribution(s) alone or by combination of their Contribution(s)
-   with the Work to which such Contribution(s) was submitted. If You
-   institute patent litigation against any entity (including a
-   cross-claim or counterclaim in a lawsuit) alleging that the Work
-   or a Contribution incorporated within the Work constitutes direct
-   or contributory patent infringement, then any patent licenses
-   granted to You under this License for that Work shall terminate
-   as of the date such litigation is filed.
-
-4. Redistribution. You may reproduce and distribute copies of the
-   Work or Derivative Works thereof in any medium, with or without
-   modifications, and in Source or Object form, provided that You
-   meet the following conditions:
-
-   (a) You must give any other recipients of the Work or
-       Derivative Works a copy of this License; and
-
-   (b) You must cause any modified files to carry prominent notices
-       stating that You changed the files; and
-
-   (c) You must retain, in the Source form of any Derivative Works
-       that You distribute, all copyright, patent, trademark, and
-       attribution notices from the Source form of the Work,
-       excluding those notices that do not pertain to any part of
-       the Derivative Works; and
-
-   (d) If the Work includes a "NOTICE" text file as part of its
-       distribution, then any Derivative Works that You distribute must
-       include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding those notices that do not
-       pertain to any part of the Derivative Works, in at least one
-       of the following places: within a NOTICE text file distributed
-       as part of the Derivative Works; within the Source form or
-       documentation, if provided along with the Derivative Works; or,
-       within a display generated by the Derivative Works, if and
-       wherever such third-party notices normally appear. The contents
-       of the NOTICE file are for informational purposes only and
-       do not modify the License. You may add Your own attribution
-       notices within Derivative Works that You distribute, alongside
-       or as an addendum to the NOTICE text from the Work, provided
-       that such additional attribution notices cannot be construed
-       as modifying the License.
-
-   You may add Your own copyright statement to Your modifications and
-   may provide additional or different license terms and conditions
-   for use, reproduction, or distribution of Your modifications, or
-   for any such Derivative Works as a whole, provided Your use,
-   reproduction, and distribution of the Work otherwise complies with
-   the conditions stated in this License.
-
-5. Submission of Contributions. Unless You explicitly state otherwise,
-   any Contribution intentionally submitted for inclusion in the Work
-   by You to the Licensor shall be under the terms and conditions of
-   this License, without any additional terms or conditions.
-   Notwithstanding the above, nothing herein shall supersede or modify
-   the terms of any separate license agreement you may have executed
-   with Licensor regarding such Contributions.
-
-6. Trademarks. This License does not grant permission to use the trade
-   names, trademarks, service marks, or product names of the Licensor,
-   except as required for reasonable and customary use in describing the
-   origin of the Work and reproducing the content of the NOTICE file.
-
-7. Disclaimer of Warranty. Unless required by applicable law or
-   agreed to in writing, Licensor provides the Work (and each
-   Contributor provides its Contributions) on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-   implied, including, without limitation, any warranties or conditions
-   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-   PARTICULAR PURPOSE. You are solely responsible for determining the
-   appropriateness of using or redistributing the Work and assume any
-   risks associated with Your exercise of permissions under this License.
-
-8. Limitation of Liability. In no event and under no legal theory,
-   whether in tort (including negligence), contract, or otherwise,
-   unless required by applicable law (such as deliberate and grossly
-   negligent acts) or agreed to in writing, shall any Contributor be
-   liable to You for damages, including any direct, indirect, special,
-   incidental, or consequential damages of any character arising as a
-   result of this License or out of the use or inability to use the
-   Work (including but not limited to damages for loss of goodwill,
-   work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses), even if such Contributor
-   has been advised of the possibility of such damages.
-
-9. Accepting Warranty or Additional Liability. While redistributing
-   the Work or Derivative Works thereof, You may choose to offer,
-   and charge a fee for, acceptance of support, warranty, indemnity,
-   or other liability obligations and/or rights consistent with this
-   License. However, in accepting such obligations, You may act only
-   on Your own behalf and on Your sole responsibility, not on behalf
-   of any other Contributor, and only if You agree to indemnify,
-   defend, and hold each Contributor harmless for any liability
-   incurred by, or claims asserted against, such Contributor by reason
-   of your accepting any such warranty or additional liability.
-
-END OF TERMS AND CONDITIONS
-
-Copyright (c) 2015-2022 Amod Malviya
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-	http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-```
-
-### Notice Entry 632
-
-**Used by component(s):**
-- `webbrowser@1.2.4` (cargo, file: `LICENSE-MIT`)
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015-2022 Amod Malviya
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 <a id="notice-webkit2gtk"></a>
 
-### Notice Entry 633
+### Notice Entry 626
 
 **Used by component(s):**
 - `webkit2gtk@2.0.2` (cargo, file: `LICENSE`)
@@ -44268,7 +43376,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-webkit2gtk-sys"></a>
 
-### Notice Entry 634
+### Notice Entry 627
 
 **Used by component(s):**
 - `webkit2gtk-sys@2.0.2` (cargo, file: `LICENSE`)
@@ -44297,10 +43405,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 <a id="notice-webpki-root-certs"></a>
 <a id="notice-webpki-roots"></a>
 
-### Notice Entry 635
+### Notice Entry 628
 
 **Used by component(s):**
-- `webpki-root-certs@1.0.11` (cargo, file: `LICENSE`)
+- `webpki-root-certs@1.0.12` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
 - `webpki-roots@1.0.12` (cargo, file: `LICENSE`)
   - No copyright notice is shipped in the package
@@ -44369,7 +43477,7 @@ of Data, including for example machine learning models and models'
 insights.
 ```
 
-### Notice Entry 636
+### Notice Entry 629
 
 **Used by component(s):**
 - `weezl@0.1.12` (cargo, file: `LICENSE-MIT`)
@@ -44400,10 +43508,10 @@ SOFTWARE.
 
 <a id="notice-which"></a>
 
-### Notice Entry 637
+### Notice Entry 630
 
 **Used by component(s):**
-- `which@8.0.6` (cargo, file: `LICENSE.txt`)
+- `which@8.0.7` (cargo, file: `LICENSE.txt`)
 
 ```text
 Copyright (c) 2015 fangyuanziti
@@ -44429,7 +43537,7 @@ THE SOFTWARE.
 
 <a id="notice-whisper-rs"></a>
 
-### Notice Entry 638
+### Notice Entry 631
 
 **Used by component(s):**
 - `whisper-rs@0.16.0` (cargo, file: `LICENSE`)
@@ -44462,7 +43570,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <https://unlicense.org>
 ```
 
-### Notice Entry 639
+### Notice Entry 632
 
 **Used by component(s):**
 - `whisper-rs-sys@0.15.0` (cargo, file: `whisper.cpp/LICENSE`)
@@ -44501,7 +43609,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 640
+### Notice Entry 633
 
 **Used by component(s):**
 - `winapi@0.3.9` (cargo, file: `LICENSE-MIT`)
@@ -44528,7 +43636,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 641
+### Notice Entry 634
 
 **Used by component(s):**
 - `window-vibrancy@0.6.0` (cargo, file: `LICENSE-MIT`)
@@ -44557,7 +43665,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 642
+### Notice Entry 635
 
 **Used by component(s):**
 - `window-vibrancy@0.6.0` (cargo, file: `LICENSE.spdx`)
@@ -44584,7 +43692,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Notice Entry 643
+### Notice Entry 636
 
 **Used by component(s):**
 - `windows@0.58.0` (cargo, file: `license-apache-2.0`)
@@ -44602,6 +43710,7 @@ Creator: Person: Daniel Thompson-Yvetot
 - `windows-interface@0.58.0` (cargo, file: `license-apache-2.0`)
 - `windows-interface@0.59.3` (cargo, file: `license-apache-2.0`)
 - `windows-link@0.1.3` (cargo, file: `license-apache-2.0`)
+- `windows-link@0.101.0` (cargo, file: `license-apache-2.0`)
 - `windows-link@0.2.1` (cargo, file: `license-apache-2.0`)
 - `windows-numerics@0.2.0` (cargo, file: `license-apache-2.0`)
 - `windows-numerics@0.3.1` (cargo, file: `license-apache-2.0`)
@@ -44612,6 +43721,7 @@ Creator: Person: Daniel Thompson-Yvetot
 - `windows-strings@0.1.0` (cargo, file: `license-apache-2.0`)
 - `windows-strings@0.4.2` (cargo, file: `license-apache-2.0`)
 - `windows-strings@0.5.1` (cargo, file: `license-apache-2.0`)
+- `windows-sys@0.101.0` (cargo, file: `license-apache-2.0`)
 - `windows-sys@0.45.0` (cargo, file: `license-apache-2.0`)
 - `windows-sys@0.48.0` (cargo, file: `license-apache-2.0`)
 - `windows-sys@0.52.0` (cargo, file: `license-apache-2.0`)
@@ -44862,14 +43972,14 @@ Apache License
 
 <a id="notice-winnow"></a>
 
-### Notice Entry 644
+### Notice Entry 637
 
 **Used by component(s):**
 - `winnow@0.5.40` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 - `winnow@0.7.15` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
-- `winnow@1.0.4` (cargo, file: `LICENSE-MIT`)
+- `winnow@1.0.5` (cargo, file: `LICENSE-MIT`)
   - No copyright notice is shipped in the package
 
 ```text
@@ -44895,7 +44005,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="notice-winreg"></a>
 
-### Notice Entry 645
+### Notice Entry 638
 
 **Used by component(s):**
 - `winreg@0.10.1` (cargo, file: `LICENSE`)
@@ -44903,9 +44013,6 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright 2017, Igor Shaula (examples/installed_apps.rs)
   - Copyright 2020, Igor Shaula (examples/map_key_serialization.rs)
   - Copyright 2021, Igor Shaula (examples/load_app_key.rs)
-- `winreg@0.55.0` (cargo, file: `LICENSE`)
-  - Copyright 2017, Igor Shaula (src/encoder/serialization_serde.rs)
-  - Copyright 2023, Igor Shaula (examples/basic_usage.rs)
 - `winreg@0.56.0` (cargo, file: `LICENSE`)
   - Copyright 2017, Igor Shaula (src/encoder/serialization_serde.rs)
   - Copyright 2023, Igor Shaula (examples/basic_usage.rs)
@@ -44933,7 +44040,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Notice Entry 646
+### Notice Entry 639
 
 **Used by component(s):**
 - `wnaf@0.14.1` (cargo, file: `LICENSE-MIT`)
@@ -44967,7 +44074,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 647
+### Notice Entry 640
 
 **Used by component(s):**
 - `wry@0.55.1` (cargo, file: `LICENSE-MIT`)
@@ -44996,7 +44103,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 648
+### Notice Entry 641
 
 **Used by component(s):**
 - `wry@0.55.1` (cargo, file: `LICENSE.spdx`)
@@ -45024,7 +44131,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Notice Entry 649
+### Notice Entry 642
 
 **Used by component(s):**
 - `x11rb@0.13.2` (cargo, file: `LICENSE-MIT`)
@@ -45060,7 +44167,7 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-x25519-dalek"></a>
 
-### Notice Entry 650
+### Notice Entry 643
 
 **Used by component(s):**
 - `x25519-dalek@2.0.1` (cargo, file: `LICENSE`)
@@ -45104,7 +44211,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="notice-xml-rs"></a>
 
-### Notice Entry 651
+### Notice Entry 644
 
 **Used by component(s):**
 - `xml-rs@0.8.29` (cargo, file: `LICENSE`)
@@ -45135,7 +44242,7 @@ SOFTWARE.
 
 <a id="notice-xmltree"></a>
 
-### Notice Entry 652
+### Notice Entry 645
 
 **Used by component(s):**
 - `xmltree@0.10.3` (cargo, file: `LICENSE`)
@@ -45151,7 +44258,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Notice Entry 653
+### Notice Entry 646
 
 **Used by component(s):**
 - `yasna@0.6.0` (cargo, file: `LICENSE-MIT`)
@@ -45172,14 +44279,14 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 <a id="notice-zvariant"></a>
 <a id="notice-zvariant-derive"></a>
 
-### Notice Entry 654
+### Notice Entry 647
 
 **Used by component(s):**
 - `zbus@5.19.0` (cargo, file: `LICENSE`)
 - `zbus_macros@5.19.0` (cargo, file: `LICENSE`)
 - `zbus_names@4.3.4` (cargo, file: `LICENSE`)
-- `zvariant@5.15.0` (cargo, file: `LICENSE`)
-- `zvariant_derive@5.15.0` (cargo, file: `LICENSE`)
+- `zvariant@5.15.1` (cargo, file: `LICENSE`)
+- `zvariant_derive@5.15.1` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -45211,10 +44318,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-zcheapstr"></a>
 
-### Notice Entry 655
+### Notice Entry 648
 
 **Used by component(s):**
-- `zcheapstr@1.1.0` (cargo, file: `LICENSE`)
+- `zcheapstr@1.4.0` (cargo, file: `LICENSE`)
 
 ```text
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -45247,16 +44354,16 @@ DEALINGS IN THE SOFTWARE.
 <a id="notice-zerocopy"></a>
 <a id="notice-zerocopy-derive"></a>
 
-### Notice Entry 656
+### Notice Entry 649
 
 **Used by component(s):**
-- `zerocopy@0.8.63` (cargo, file: `LICENSE-APACHE`)
+- `zerocopy@0.8.66` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2024 The Fuchsia Authors (in a source header under BSD-2-Clause)
   - Copyright 2025 The Fuchsia Authors (in a source header under BSD-2-Clause)
   - Copyright 2018 The Fuchsia Authors (in a source header under BSD-2-Clause)
   - Copyright 2022 The Fuchsia Authors (in a source header under BSD-2-Clause)
   - Copyright 2026 The Fuchsia Authors (benches/ref_type_bytes_dynamic_padding.rs)
-- `zerocopy-derive@0.8.63` (cargo, file: `LICENSE-APACHE`)
+- `zerocopy-derive@0.8.66` (cargo, file: `LICENSE-APACHE`)
   - Copyright 2026 The Fuchsia Authors (in a source header under BSD-2-Clause)
   - Copyright 2024 The Fuchsia Authors (src/output_tests/mod.rs)
   - Copyright 2025 The Fuchsia Authors (tests/issue_2835.rs)
@@ -45465,11 +44572,11 @@ Apache License
    limitations under the License.
 ```
 
-### Notice Entry 657
+### Notice Entry 650
 
 **Used by component(s):**
-- `zerocopy@0.8.63` (cargo, file: `LICENSE-BSD`)
-- `zerocopy-derive@0.8.63` (cargo, file: `LICENSE-BSD`)
+- `zerocopy@0.8.66` (cargo, file: `LICENSE-BSD`)
+- `zerocopy-derive@0.8.66` (cargo, file: `LICENSE-BSD`)
 
 ```text
 Copyright 2019 The Fuchsia Authors.
@@ -45498,11 +44605,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 658
+### Notice Entry 651
 
 **Used by component(s):**
-- `zerocopy@0.8.63` (cargo, file: `LICENSE-MIT`)
-- `zerocopy-derive@0.8.63` (cargo, file: `LICENSE-MIT`)
+- `zerocopy@0.8.66` (cargo, file: `LICENSE-MIT`)
+- `zerocopy-derive@0.8.66` (cargo, file: `LICENSE-MIT`)
 
 ```text
 Copyright 2023 The Fuchsia Authors
@@ -45534,10 +44641,10 @@ DEALINGS IN THE SOFTWARE.
 
 <a id="notice-zlib-rs"></a>
 
-### Notice Entry 659
+### Notice Entry 652
 
 **Used by component(s):**
-- `zlib-rs@0.6.7` (cargo, file: `LICENSE`)
+- `zlib-rs@0.6.9` (cargo, file: `LICENSE`)
 
 ```text
 (C) 2024 Trifecta Tech Foundation 
@@ -45563,10 +44670,10 @@ freely, subject to the following restrictions:
 
 <a id="notice-zopfli"></a>
 
-### Notice Entry 660
+### Notice Entry 653
 
 **Used by component(s):**
-- `zopfli@0.8.3` (cargo, file: `COPYING`)
+- `zopfli@0.8.4` (cargo, file: `COPYING`)
 
 ```text
 Apache License
@@ -45776,12 +44883,12 @@ Apache License
 <a id="notice-zstd-safe"></a>
 <a id="notice-zstd-sys"></a>
 
-### Notice Entry 661
+### Notice Entry 654
 
 **Used by component(s):**
-- `zstd@0.14.4` (cargo, file: `LICENSE`)
-- `zstd-safe@8.3.0` (cargo, file: `LICENSE`)
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, file: `LICENSE`)
+- `zstd@0.14.6` (cargo, file: `LICENSE`)
+- `zstd-safe@8.5.0` (cargo, file: `LICENSE`)
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, file: `LICENSE`)
 
 ```text
 BSD 3-Clause License
@@ -45814,10 +44921,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 662
+### Notice Entry 655
 
 **Used by component(s):**
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, file: `LICENSE.BSD-2-Clause`)
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, file: `LICENSE.BSD-2-Clause`)
 
 ```text
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
@@ -45851,10 +44958,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 663
+### Notice Entry 656
 
 **Used by component(s):**
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, file: `LICENSE.BSD-3-Clause`)
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, file: `LICENSE.BSD-3-Clause`)
 
 ```text
 The auto-generated bindings are under the 3-clause BSD license:
@@ -45891,10 +44998,10 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 664
+### Notice Entry 657
 
 **Used by component(s):**
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, file: `zstd/LICENSE`)
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, file: `zstd/LICENSE`)
   - The notices of `zstd/` are listed with `zstd/COPYING`
 
 ```text
@@ -45930,10 +45037,10 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Notice Entry 665
+### Notice Entry 658
 
 **Used by component(s):**
-- `zune-core@0.5.3` (cargo, file: `LICENSE-MIT`)
+- `zune-core@0.5.4` (cargo, file: `LICENSE-MIT`)
 - `zune-jpeg@0.5.15` (cargo, file: `LICENSE-MIT`)
 
 ```text
@@ -45960,10 +45067,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Notice Entry 666
+### Notice Entry 659
 
 **Used by component(s):**
-- `zune-core@0.5.3` (cargo, file: `LICENSE-ZLIB`)
+- `zune-core@0.5.4` (cargo, file: `LICENSE-ZLIB`)
 - `zune-jpeg@0.5.15` (cargo, file: `LICENSE-ZLIB`)
 
 ```text
@@ -46000,14 +45107,12 @@ they are the license terms, not a copy of any component's license file, and the 
 <a id="notice-@tauri-apps/plugin-autostart"></a>
 <a id="notice-@tauri-apps/plugin-dialog"></a>
 <a id="notice-@tauri-apps/plugin-fs"></a>
-<a id="notice-@tauri-apps/plugin-log"></a>
 <a id="notice-@tauri-apps/plugin-notification"></a>
 <a id="notice-@tauri-apps/plugin-shell"></a>
 <a id="notice-acto"></a>
 <a id="notice-asn1-rs-impl"></a>
 <a id="notice-binary-merge"></a>
 <a id="notice-cesu8"></a>
-<a id="notice-crc24"></a>
 <a id="notice-delegate"></a>
 <a id="notice-dispatch2"></a>
 <a id="notice-enum-assoc"></a>
@@ -46041,11 +45146,9 @@ they are the license terms, not a copy of any component's license file, and the 
 <a id="notice-objc2-core-location"></a>
 <a id="notice-objc2-core-services"></a>
 <a id="notice-objc2-core-text"></a>
-<a id="notice-objc2-core-wlan"></a>
 <a id="notice-objc2-exception-helper"></a>
 <a id="notice-objc2-quartz-core"></a>
 <a id="notice-objc2-security"></a>
-<a id="notice-objc2-security-foundation"></a>
 <a id="notice-objc2-system-configuration"></a>
 <a id="notice-objc2-ui-kit"></a>
 <a id="notice-objc2-user-notifications"></a>
@@ -46058,7 +45161,6 @@ they are the license terms, not a copy of any component's license file, and the 
 <a id="notice-russh-util"></a>
 <a id="notice-rustls-platform-verifier-android"></a>
 <a id="notice-sigstore-protobuf-specs"></a>
-<a id="notice-siphasher"></a>
 <a id="notice-suppaftp"></a>
 <a id="notice-tauri-plugin"></a>
 <a id="notice-unftp-core"></a>
@@ -46087,10 +45189,6 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
   - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
   - Copyright 2019-2023 Tauri Programme within The Commons Conservancy (dist-js/index.cjs)
-- `@tauri-apps/plugin-log@2.9.2` - SPDX: `MIT OR Apache-2.0` (authors: The Tauri Programme in the Commons Conservancy)
-  - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
-  - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
-  - Copyright 2019-2023 Tauri Programme within The Commons Conservancy (dist-js/index.cjs)
 - `@tauri-apps/plugin-notification@2.4.0` - SPDX: `MIT OR Apache-2.0` (authors: The Tauri Programme in the Commons Conservancy)
   - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
   - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
@@ -46108,29 +45206,25 @@ Authors for the following components as listed in package manifests or reviewed 
 - `cesu8@1.1.0` - SPDX: `Apache-2.0/MIT` (authors: Eric Kidd <git@randomhacks.net>)
   - Copyright 2012-2014 The Rust Project Developers and Eric Kidd. (src/lib.rs)
   - Copyright 2012-2014 The Rust Project Developers. (src/unicode.rs)
-- `crc24@0.1.6` - SPDX: `MIT/Apache-2.0` (authors: Sebastian Gesemann <s.gesemann@gmail.com>)
-  - No copyright notice is shipped in the package
 - `delegate@0.13.5` - SPDX: `MIT OR Apache-2.0` (authors: Godfrey Chan <godfreykfc@gmail.com>, Jakub Beránek <berykubik@gmail.com>)
   - No copyright notice is shipped in the package
 - `dispatch2@0.3.1` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone>)
   - No copyright notice is shipped in the package
-- `enum-assoc@1.4.1` - SPDX: `MIT OR Apache-2.0` (authors: Griffin O'Neill <gsoneill1003@gmail.com>)
+- `enum-assoc@1.4.2` - SPDX: `MIT OR Apache-2.0` (authors: Griffin O'Neill <gsoneill1003@gmail.com>)
   - No copyright notice is shipped in the package
 - `genawaiter-macro@0.99.1` - SPDX: `MIT/Apache-2.0` (authors: Devin R <devin.ragotzy@gmail.com>)
   - No copyright notice is shipped in the package
 - `genawaiter-proc-macro@0.99.1` - SPDX: `MIT/Apache-2.0` (authors: Devin R <devin.ragotzy@gmail.com>)
   - No copyright notice is shipped in the package
-- `gloo-timers@0.3.0` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
-  - No copyright notice is shipped in the package
-- `gloo-timers@0.4.0` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
+- `gloo-timers@0.4.1` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
   - No copyright notice is shipped in the package
 - `inplace-vec-builder@0.1.1` - SPDX: `MIT OR Apache-2.0` (authors: Rüdiger Klaehn <rklaehn@protonmail.com>)
   - No copyright notice is shipped in the package
-- `iroh@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: dignifiedquire <me@dignifiedquire.com>, n0 team)
+- `iroh@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: dignifiedquire <me@dignifiedquire.com>, n0 team)
   - The copyright notices it ships are reproduced above, with its license files (`LICENSE-BSD3`)
-- `iroh-base@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-base@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
-- `iroh-dns@1.3.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-dns@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
 - `iroh-mainline-address-lookup@0.4.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - Copyright 2025 N0, INC. (README.md)
@@ -46138,7 +45232,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright 2025 N0, INC. (README.md)
 - `iroh-metrics-derive@1.0.1` - SPDX: `MIT OR Apache-2.0` (authors: Frando <franz@n0.computer>, n0 team)
   - No copyright notice is shipped in the package
-- `iroh-relay@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-relay@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - The copyright notices it ships are reproduced above, with its license files (`LICENSE-BSD3`)
 - `irpc-derive@0.17.0` - SPDX: `Apache-2.0/MIT` (authors: Rüdiger Klaehn <rklaehn@protonmail.com>)
   - No copyright notice is shipped in the package
@@ -46160,7 +45254,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `ndk-sys@0.6.0+11769913` - SPDX: `MIT OR Apache-2.0` (authors: The Rust Windowing contributors)
   - No copyright notice is shipped in the package
-- `netwatch@0.19.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `netwatch@0.20.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
 - `objc2-app-kit@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
@@ -46180,15 +45274,11 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `objc2-core-text@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
-- `objc2-core-wlan@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
 - `objc2-exception-helper@0.1.1` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-quartz-core@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-security@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
-- `objc2-security-foundation@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-system-configuration@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
@@ -46200,35 +45290,33 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `pageant@0.2.5` - SPDX: `Apache-2.0` (authors: Eugene <inbox@null.page>)
   - No copyright notice is shipped in the package
-- `portmapper@0.19.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `portmapper@0.20.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
 - `r-efi@5.3.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
-- `r-efi@6.0.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
+- `r-efi@7.2.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
-- `russh@0.65.4` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>)
+- `russh@0.67.1` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>)
   - Copyright 2016 Pierre-Étienne Meunier (src/auth.rs)
-- `russh-cryptovec@0.62.0` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>, Eugeny <e@ajenti.org)
+- `russh-cryptovec@0.66.2` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>, Eugeny <e@ajenti.org)
   - Copyright 2016 Pierre-Étienne Meunier (src/lib.rs)
-- `russh-util@0.52.0` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>, Eugeny Pankov <e@ajenti.org>)
+- `russh-util@0.66.0` - SPDX: `Apache-2.0` (authors: Pierre-Étienne Meunier <pe@pijul.org>)
   - No copyright notice is shipped in the package
-- `rustls-platform-verifier-android@0.1.1` - SPDX: `MIT OR Apache-2.0` (authors: The Rustls Project Developers)
+- `rustls-platform-verifier-android@0.2.0` - SPDX: `MIT OR Apache-2.0` (authors: The Rustls Project Developers)
   - No copyright notice is shipped in the package
 - `sigstore_protobuf_specs@0.5.2` - SPDX: `Apache-2.0` (authors: Sigstore Authors <sigstore-dev@googlegroups.com>)
   - No copyright notice is shipped in the package
-- `siphasher@1.0.3` - SPDX: `MIT/Apache-2.0` (authors: Frank Denis <github@pureftpd.org>)
-  - The copyright notices it ships are reproduced above, with its license files (`COPYING`)
-- `suppaftp@12.2.1` - SPDX: `MIT OR Apache-2.0` (authors: Christian Visintin <christian.visintin@veeso.dev>)
+- `suppaftp@13.1.0` - SPDX: `MIT OR Apache-2.0` (authors: Christian Visintin <christian.visintin@veeso.dev>)
   - No copyright notice is shipped in the package
 - `tauri-plugin@2.6.3` - SPDX: `Apache-2.0 OR MIT` (authors: Tauri Programme within The Commons Conservancy)
   - Copyright 2019-2024 Tauri Programme within The Commons Conservancy (src/build/mobile.rs)
 - `typed-path@0.9.3` - SPDX: `MIT OR Apache-2.0` (authors: Chip Senkbeil <chip@senkbeil.org>)
   - No copyright notice is shipped in the package
-- `unftp-core@0.1.1` - SPDX: `Apache-2.0` (authors: Hannes de Jager <hannes@cloudinvoke.com>, Rob klein Gunnewiek <rob@cloudinvoke.com>)
+- `unftp-core@0.1.2` - SPDX: `Apache-2.0` (authors: Hannes de Jager <hannes@cloudinvoke.com>, Rob klein Gunnewiek <rob@cloudinvoke.com>)
   - No copyright notice is shipped in the package
 - `unic-char-property@0.9.0` - SPDX: `MIT/Apache-2.0` (authors: The UNIC Project Developers)
   - Copyright 2017 The UNIC Project Developers. (src/lib.rs)
@@ -46495,7 +45583,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 ### Standard License: BSL-1.0
 
 Authors for the following components as listed in package manifests or reviewed attributions:
-- `clipboard-win@5.4.3` - SPDX: `BSL-1.0` (authors: Douman <douman@gmx.se>)
+- `clipboard-win@5.5.0` - SPDX: `BSL-1.0` (authors: Douman <douman@gmx.se>)
   - No copyright notice is shipped in the package
 
 ```text
@@ -46529,7 +45617,7 @@ DEALINGS IN THE SOFTWARE.
 ### Standard License: CC0-1.0
 
 Authors for the following components as listed in package manifests or reviewed attributions:
-- `notify@8.2.2` - SPDX: `CC0-1.0` (authors: Félix Saparelli <me@passcod.name>, Daniel Faust <hessijames@gmail.com>, Aron Heinecke <Ox0p54r36@t-online.de>)
+- `notify@9.0.1` - SPDX: `CC0-1.0` (authors: Félix Saparelli <me@passcod.name>, Daniel Faust <hessijames@gmail.com>, Aron Heinecke <Ox0p54r36@t-online.de>)
   - No copyright notice is shipped in the package
 
 ```text
@@ -46663,7 +45751,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
-- `r-efi@6.0.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
+- `r-efi@7.2.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
@@ -47173,8 +46261,6 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 ```
 
-<a id="notice-bitfields"></a>
-<a id="notice-bitfields-impl"></a>
 <a id="notice-block2"></a>
 <a id="notice-dlopen2"></a>
 <a id="notice-dlopen2-derive"></a>
@@ -47208,10 +46294,6 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
   - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
   - Copyright 2019-2023 Tauri Programme within The Commons Conservancy (dist-js/index.cjs)
-- `@tauri-apps/plugin-log@2.9.2` - SPDX: `MIT OR Apache-2.0` (authors: The Tauri Programme in the Commons Conservancy)
-  - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
-  - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
-  - Copyright 2019-2023 Tauri Programme within The Commons Conservancy (dist-js/index.cjs)
 - `@tauri-apps/plugin-notification@2.4.0` - SPDX: `MIT OR Apache-2.0` (authors: The Tauri Programme in the Commons Conservancy)
   - Copyright 2019-2022, The Tauri Programme in the Commons Conservancy (LICENSE.spdx)
   - (c) 2015 - Present - The Tauri Programme within The Commons Conservancy. (README.md)
@@ -47226,17 +46308,11 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `binary-merge@0.1.2` - SPDX: `MIT OR Apache-2.0` (authors: Rüdiger Klaehn <rklaehn@protonmail.com>)
   - No copyright notice is shipped in the package
-- `bitfields@1.0.3` - SPDX: `MIT` (authors: Gregory Gaines <gainesagregory@gmail.com>)
-  - No copyright notice is shipped in the package
-- `bitfields-impl@1.0.3` - SPDX: `MIT` (authors: Gregory Gaines <gainesagregory@gmail.com>)
-  - No copyright notice is shipped in the package
 - `block2@0.6.2` - SPDX: `MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `cesu8@1.1.0` - SPDX: `Apache-2.0/MIT` (authors: Eric Kidd <git@randomhacks.net>)
   - Copyright 2012-2014 The Rust Project Developers and Eric Kidd. (src/lib.rs)
   - Copyright 2012-2014 The Rust Project Developers. (src/unicode.rs)
-- `crc24@0.1.6` - SPDX: `MIT/Apache-2.0` (authors: Sebastian Gesemann <s.gesemann@gmail.com>)
-  - No copyright notice is shipped in the package
 - `delegate@0.13.5` - SPDX: `MIT OR Apache-2.0` (authors: Godfrey Chan <godfreykfc@gmail.com>, Jakub Beránek <berykubik@gmail.com>)
   - No copyright notice is shipped in the package
 - `dispatch2@0.3.1` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone>)
@@ -47245,7 +46321,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `dlopen2_derive@0.4.3` - SPDX: `MIT` (authors: Szymon Wieloch <szymon.wieloch@gmail.com>, OpenByte <development.openbyte@gmail.com>)
   - No copyright notice is shipped in the package
-- `enum-assoc@1.4.1` - SPDX: `MIT OR Apache-2.0` (authors: Griffin O'Neill <gsoneill1003@gmail.com>)
+- `enum-assoc@1.4.2` - SPDX: `MIT OR Apache-2.0` (authors: Griffin O'Neill <gsoneill1003@gmail.com>)
   - No copyright notice is shipped in the package
 - `genawaiter@0.99.1` - SPDX: `MIT` (authors: John Simon <john@whatisaph.one>)
   - No copyright notice is shipped in the package
@@ -47253,17 +46329,15 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `genawaiter-proc-macro@0.99.1` - SPDX: `MIT/Apache-2.0` (authors: Devin R <devin.ragotzy@gmail.com>)
   - No copyright notice is shipped in the package
-- `gloo-timers@0.3.0` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
-  - No copyright notice is shipped in the package
-- `gloo-timers@0.4.0` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
+- `gloo-timers@0.4.1` - SPDX: `MIT OR Apache-2.0` (authors: Rust and WebAssembly Working Group)
   - No copyright notice is shipped in the package
 - `inplace-vec-builder@0.1.1` - SPDX: `MIT OR Apache-2.0` (authors: Rüdiger Klaehn <rklaehn@protonmail.com>)
   - No copyright notice is shipped in the package
-- `iroh@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: dignifiedquire <me@dignifiedquire.com>, n0 team)
+- `iroh@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: dignifiedquire <me@dignifiedquire.com>, n0 team)
   - The copyright notices it ships are reproduced above, with its license files (`LICENSE-BSD3`)
-- `iroh-base@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-base@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
-- `iroh-dns@1.3.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-dns@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
 - `iroh-mainline-address-lookup@0.4.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - Copyright 2025 N0, INC. (README.md)
@@ -47271,7 +46345,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright 2025 N0, INC. (README.md)
 - `iroh-metrics-derive@1.0.1` - SPDX: `MIT OR Apache-2.0` (authors: Frando <franz@n0.computer>, n0 team)
   - No copyright notice is shipped in the package
-- `iroh-relay@1.2.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `iroh-relay@1.7.0` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - The copyright notices it ships are reproduced above, with its license files (`LICENSE-BSD3`)
 - `irpc-derive@0.17.0` - SPDX: `Apache-2.0/MIT` (authors: Rüdiger Klaehn <rklaehn@protonmail.com>)
   - No copyright notice is shipped in the package
@@ -47281,7 +46355,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `jni-sys-macros@0.4.1` - SPDX: `MIT OR Apache-2.0` (authors: Robert Bragg <robert@sixbynine.org>)
   - No copyright notice is shipped in the package
-- `lazy-regex-proc_macros@3.6.1` - SPDX: `MIT` (authors: Canop <cano.petrole@gmail.com>)
+- `lazy-regex-proc_macros@3.6.2` - SPDX: `MIT` (authors: Canop <cano.petrole@gmail.com>)
   - No copyright notice is shipped in the package
 - `libappindicator-sys@0.9.0` - SPDX: `Apache-2.0 OR MIT` (authors: Mikkel Hougesen)
   - No copyright notice is shipped in the package
@@ -47295,19 +46369,15 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `ndk-sys@0.6.0+11769913` - SPDX: `MIT OR Apache-2.0` (authors: The Rust Windowing contributors)
   - No copyright notice is shipped in the package
-- `netlink-packet-core@0.8.2` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
-  - No copyright notice is shipped in the package
 - `netlink-packet-core@0.9.0` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
   - No copyright notice is shipped in the package
-- `netlink-proto@0.12.2` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
-  - No copyright notice is shipped in the package
-- `netlink-sys@0.8.8` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
+- `netlink-proto@0.13.0` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
   - No copyright notice is shipped in the package
 - `netlink-sys@0.9.0` - SPDX: `MIT` (authors: Corentin Henry <corentinhenry@gmail.com>)
   - No copyright notice is shipped in the package
-- `netwatch@0.19.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `netwatch@0.20.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
-- `objc2@0.6.4` - SPDX: `MIT` (authors: Mads Marquart <mads@marquart.dk>)
+- `objc2@0.6.5` - SPDX: `MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-app-kit@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
@@ -47327,8 +46397,6 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `objc2-core-text@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
-- `objc2-core-wlan@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
 - `objc2-encode@4.1.0` - SPDX: `MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-exception-helper@0.1.1` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
@@ -47339,8 +46407,6 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `objc2-security@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
-- `objc2-security-foundation@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
 - `objc2-system-configuration@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-ui-kit@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
@@ -47349,7 +46415,7 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `objc2-web-kit@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
-- `portmapper@0.19.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
+- `portmapper@0.20.3` - SPDX: `MIT OR Apache-2.0` (authors: n0 team)
   - No copyright notice is shipped in the package
 - `qrcodegen@1.8.0` - SPDX: `MIT` (authors: Project Nayuki)
   - Copyright (c) Project Nayuki. (src/lib.rs)
@@ -47359,17 +46425,15 @@ Authors for the following components as listed in package manifests or reviewed 
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
-- `r-efi@6.0.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
+- `r-efi@7.2.0` - SPDX: `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (authors: David Rheinsberg, Red Hat, Inc., Microsoft Corporation)
   - Copyright (C) 2017-2023 Red Hat, Inc. (AUTHORS)
   - Copyright (C) 2019-2023 Microsoft Corporation (AUTHORS)
   - Copyright (C) 2022-2023 David Rheinsberg (AUTHORS)
-- `rustls-platform-verifier-android@0.1.1` - SPDX: `MIT OR Apache-2.0` (authors: The Rustls Project Developers)
+- `rustls-platform-verifier-android@0.2.0` - SPDX: `MIT OR Apache-2.0` (authors: The Rustls Project Developers)
   - No copyright notice is shipped in the package
 - `sigchld@0.2.5` - SPDX: `MIT` (authors: Jack O'Connor)
   - No copyright notice is shipped in the package
-- `siphasher@1.0.3` - SPDX: `MIT/Apache-2.0` (authors: Frank Denis <github@pureftpd.org>)
-  - The copyright notices it ships are reproduced above, with its license files (`COPYING`)
-- `suppaftp@12.2.1` - SPDX: `MIT OR Apache-2.0` (authors: Christian Visintin <christian.visintin@veeso.dev>)
+- `suppaftp@13.1.0` - SPDX: `MIT OR Apache-2.0` (authors: Christian Visintin <christian.visintin@veeso.dev>)
   - No copyright notice is shipped in the package
 - `tauri-plugin@2.6.3` - SPDX: `Apache-2.0 OR MIT` (authors: Tauri Programme within The Commons Conservancy)
   - Copyright 2019-2024 Tauri Programme within The Commons Conservancy (src/build/mobile.rs)
@@ -47875,15 +46939,11 @@ Authors for the following components as listed in package manifests or reviewed 
   - No copyright notice is shipped in the package
 - `objc2-core-text@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
-- `objc2-core-wlan@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
 - `objc2-exception-helper@0.1.1` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-quartz-core@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-security@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
-  - No copyright notice is shipped in the package
-- `objc2-security-foundation@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
 - `objc2-system-configuration@0.3.2` - SPDX: `Zlib OR Apache-2.0 OR MIT` (authors: Mads Marquart <mads@marquart.dk>)
   - No copyright notice is shipped in the package
@@ -47897,25 +46957,23 @@ Authors for the following components as listed in package manifests or reviewed 
 ```text
 zlib License
 
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/crates/dispatch2/Cargo.toml (Cargo.toml authors; no copyright notice in repo): Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone> (dispatch2)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-app-kit)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-cloud-kit)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-data)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-foundation)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-graphics)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-image)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-location)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-services)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-text)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-core-wlan)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-exception-helper)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-quartz-core)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-security)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-security-foundation)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-system-configuration)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-ui-kit)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-user-notifications)
-No copyright notice is shipped upstream; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in repo): Mads Marquart <mads@marquart.dk> (objc2-web-kit)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/crates/dispatch2/Cargo.toml (Cargo.toml authors; no copyright notice in the published dispatch2 package): Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone> (dispatch2)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-app-kit package): Mads Marquart <mads@marquart.dk> (objc2-app-kit)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-cloud-kit package): Mads Marquart <mads@marquart.dk> (objc2-cloud-kit)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-data package): Mads Marquart <mads@marquart.dk> (objc2-core-data)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-foundation package): Mads Marquart <mads@marquart.dk> (objc2-core-foundation)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-graphics package): Mads Marquart <mads@marquart.dk> (objc2-core-graphics)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-image package): Mads Marquart <mads@marquart.dk> (objc2-core-image)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-location package): Mads Marquart <mads@marquart.dk> (objc2-core-location)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-services package): Mads Marquart <mads@marquart.dk> (objc2-core-services)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-core-text package): Mads Marquart <mads@marquart.dk> (objc2-core-text)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-exception-helper package): Mads Marquart <mads@marquart.dk> (objc2-exception-helper)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-quartz-core package): Mads Marquart <mads@marquart.dk> (objc2-quartz-core)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-security package): Mads Marquart <mads@marquart.dk> (objc2-security)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-system-configuration package): Mads Marquart <mads@marquart.dk> (objc2-system-configuration)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-ui-kit package): Mads Marquart <mads@marquart.dk> (objc2-ui-kit)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-user-notifications package): Mads Marquart <mads@marquart.dk> (objc2-user-notifications)
+No copyright notice is shipped in the package; authors per https://github.com/madsmtm/objc2/blob/master/Cargo.toml (workspace maintainer and author in parent objc2 Cargo.toml; no copyright notice in the published objc2-web-kit package): Mads Marquart <mads@marquart.dk> (objc2-web-kit)
 
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any damages
@@ -48388,7 +47446,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
   - Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
   - Copyright (C) 2025 Intel Corporation
   - Copyright (C) 2025 Codeplay Software Ltd.
-- `zstd-sys@2.1.3+zstd.1.5.7` (cargo, SPDX: `BSD-3-Clause AND BSD-2-Clause`) bundles code under MIT in `zstd/build/cmake/CMakeModules/JoinPaths.cmake`
+- `zstd-sys@2.2.1+zstd.1.6.0` (cargo, SPDX: `BSD-3-Clause AND BSD-2-Clause`) bundles code under MIT in `zstd/build/cmake/CMakeModules/JoinPaths.cmake`
   - Copyright 2020 Jan Tojnar
 - `qrcode.react@4.2.0` (npm, SPDX: `ISC`) bundles code under MIT in `lib/esm/index.js`, `lib/index.js`
   - Copyright (c) Project Nayuki.

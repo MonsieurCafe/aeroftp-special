@@ -27,6 +27,12 @@ const dialog = rawOf(import.meta.glob('../components/ProvidersDialog.tsx', {
     eager: true,
 }) as Record<string, string>);
 
+const properties = rawOf(import.meta.glob('../components/Dialogs/index.tsx', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+}) as Record<string, string>);
+
 const sourceOf = (file: string): string | undefined =>
     Object.entries(backends).find(([path]) => path.endsWith(`/providers/${file}`))?.[1];
 
@@ -51,6 +57,7 @@ const BACKENDS_BY_PROTOCOL: Record<string, string[]> = {
     uploadcare: ['uploadcare.rs'],
     cloudinary: ['cloudinary.rs'],
     imagekit: ['imagekit.rs'],
+    dosya: ['dosya.rs'],
 };
 
 /** How each flag is kept. `sync` runs on the generic transfer operations every backend has. */
@@ -82,10 +89,13 @@ const BACKEND_BY_ROW: Record<string, string> = {
     drime: 'drime_cloud.rs',
     filelu: 'filelu.rs',
     jottacloud: 'jottacloud.rs',
+    // One logo for four surfaces: the API row by name.
+    'Dosya (API)': 'dosya.rs',
     'amazon-s3': 's3.rs',
     backblaze: 'b2.rs',
     nextcloud: 'webdav.rs',
     felicloud: 'webdav.rs',
+    murena: 'webdav.rs',
     tabdigital: 'webdav.rs',
 };
 
@@ -120,10 +130,30 @@ describe('feature claims follow the backend gate', () => {
     });
 
     // A Nextcloud with the versions app off answers 404 on /remote.php/dav/versions/:
-    // measured on Felicloud 2026-11-16, so neither its preset nor its row claims versions.
-    it('Felicloud claims no versions', () => {
-        expect(getAllProviders().find(p => p.id === 'felicloud')?.features?.versioning).toBe(false);
-        expect(dialogRows().find(row => row.logoId === 'felicloud')?.versioning).toBe(false);
+    // measured on Felicloud and Murena 2026-11-16, so neither preset nor row claims versions.
+    it.each(['felicloud', 'murena'])('%s claims no versions', (id) => {
+        expect(getAllProviders().find(p => p.id === id)?.features?.versioning).toBe(false);
+        expect(dialogRows().find(row => row.logoId === id)?.versioning).toBe(false);
+    });
+
+    // A declared `versioning: false` is kept only if the backend gate shuts for
+    // the id: on a Nextcloud file root the WebDAV gate opens unless the id is in
+    // VERSIONS_OFF_PRESETS, and the GUI file menu, the CLI and MCP read that gate.
+    it('every Nextcloud preset without versions is one the WebDAV gate shuts for', () => {
+        const webdav = sourceOf('webdav.rs') ?? '';
+        const list = /const VERSIONS_OFF_PRESETS: &\[&str\] = &\[([^\]]*)\];/.exec(webdav)?.[1];
+        expect(list, 'webdav.rs: VERSIONS_OFF_PRESETS').toBeDefined();
+        const shut = new Set([...(list ?? '').matchAll(/"([^"]+)"/g)].map(([, id]) => id));
+        const offPresets = getAllProviders()
+            .filter(p => p.protocol === 'webdav' && p.endpoints?.webdavPath?.includes('/remote.php/dav/files/'))
+            .filter(p => p.features?.versioning === false)
+            .map(p => p.id);
+        expect(offPresets.length).toBeGreaterThan(1);
+        for (const id of offPresets) expect(shut.has(id), `${id}: declares no versions, add it to VERSIONS_OFF_PRESETS`).toBe(true);
+        for (const id of shut) {
+            const preset = getAllProviders().find(p => p.id === id);
+            if (preset) expect(preset.features?.versioning, `${id}: shut in webdav.rs, declare versioning: false`).toBe(false);
+        }
     });
 
     it('a Help > Providers row lists versioning only on a backend whose gate opens', () => {
@@ -132,5 +162,20 @@ describe('feature claims follow the backend gate', () => {
             expect(file, `${row.name}: map the row to its backend`).toBeDefined();
             expect(opensGate(file, 'supports_versions'), `${row.name} lists versioning, ${file} has none`).toBe(true);
         }
+    });
+
+    // Dosya keeps a digest only for a file uploaded in one request, and the
+    // tick of that column cannot say so.
+    it('the Dosya row does not tick checksum', () => {
+        const row = /\{ name: 'Dosya \(API\)'[\s\S]*?advanced: \[([^\]]*)\]/.exec(dialog);
+        expect(row, 'the Dosya row').not.toBeNull();
+        expect(row?.[1]).not.toContain('checksum');
+    });
+
+    // `t` gives an unknown key back: a caveat with no wording must not be shown as it.
+    it('Properties shows no checksum caveat without a wording for it', () => {
+        expect(properties.match(/properties\.checksumCaveats\.\$/g)).toHaveLength(1);
+        expect(properties).toContain("t(caveatKey) !== caveatKey ? t(caveatKey) : ''");
+        expect(properties).toContain('{caveatText && <> {caveatText}</>}');
     });
 });

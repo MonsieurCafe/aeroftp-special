@@ -2,6 +2,17 @@
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
 import { canonicalPresetId } from './providers/connectionManifest';
+import { maskCredential } from './utils/maskCredential';
+
+/**
+ * What the server said about its quota the last time it was asked, cached on
+ * the profile. `unsupported` is an answer: this server has no quota to give.
+ * A failed request is not an answer and never writes this.
+ */
+export interface QuotaAnswer {
+  state: "reported" | "unsupported";
+  checked_at: string;
+}
 
 // Remote file from FTP server
 export interface RemoteFile {
@@ -60,6 +71,7 @@ export type ProviderType =
   | "uploadcare"
   | "backblaze"
   | "cloudinary"
+  | "dosya"
   | "peer"
   /**
    * Portable device over MTP/WPD. Session from PLACES discovery, or a saved
@@ -99,11 +111,11 @@ export const isAeroCloudProvider = (type: ProviderType): boolean => {
 export const isSshProtocol = (protocol?: string | null): boolean =>
   protocol === "sftp" || protocol === "scp";
 
-// Protocol class label shown on My Servers tiles (OAuth / API / WebDAV / E2E / FTP / SFTP / SCP / S3 / Azure / MTP)
+// Protocol class label shown on My Servers tiles (OAuth / API / WebDAV / E2E / FTP / SFTP / SCP / S3 / Swift / Azure / MTP)
 // "Crypt" is a profile-level class (not a transport): a saved profile with an
 // enabled crypt overlay reads as "Crypt" regardless of its backend. See
 // getProfileProtocolClass.
-export type ProtocolClass = "OAuth" | "API" | "WebDAV" | "E2E" | "FTP" | "FTPS" | "SFTP" | "SCP" | "S3" | "Azure" | "AeroCloud" | "Crypt" | "MTP";
+export type ProtocolClass = "OAuth" | "API" | "WebDAV" | "E2E" | "FTP" | "FTPS" | "SFTP" | "SCP" | "S3" | "Swift" | "Azure" | "AeroCloud" | "Crypt" | "MTP";
 
 export const getProtocolClass = (type: ProviderType): ProtocolClass => {
   if (isOAuthProvider(type) || isFourSharedProvider(type)) return "OAuth";
@@ -118,10 +130,14 @@ export const getProtocolClass = (type: ProviderType): ProtocolClass => {
   if (type === "sftp") return "SFTP";
   if (type === "scp") return "SCP";
   if (type === "s3") return "S3";
+  // OpenStack Swift is its own object-storage class, not a generic native
+  // API: Quick Connect badges already label it "Swift", so the My Servers
+  // badge and the sidebar filters agree with it.
+  if (type === "swift") return "Swift";
   if (type === "azure") return "Azure";
   // Portable USB MTP/WPD (not an HTTP "API" cloud).
   if (type === "mtp") return "MTP";
-  // Native API providers (Koofr, Jottacloud, OpenDrive, kDrive, Drime, FileLu, Yandex, GitHub, GitLab, Swift, Immich)
+  // Native API providers (Koofr, Jottacloud, OpenDrive, kDrive, Drime, FileLu, Yandex, GitHub, GitLab, Immich)
   return "API";
 };
 
@@ -140,7 +156,7 @@ export const getE2EBits = (type: ProviderType): 128 | 256 | null => {
 export const NATIVE_PROVIDER_PROTOCOLS: ReadonlySet<string> = new Set([
   "mega", "proton", "box", "pcloud", "azure", "filen", "internxt", "kdrive", "drime",
   "filelu", "koofr", "opendrive", "yandexdisk", "googledrive", "dropbox", "onedrive",
-  "fourshared", "zohoworkdrive", "github", "gitlab", "immich", "twake",
+  "fourshared", "zohoworkdrive", "github", "gitlab", "immich", "twake", "dosya",
 ]);
 
 // Check if a provider uses non-FTP backend (provider_* Tauri commands)
@@ -178,6 +194,7 @@ export const isNonFtpProvider = (type: ProviderType): boolean => {
     "uploadcare",
     "backblaze",
     "cloudinary",
+    "dosya",
     // AeroShare peer drives browse a local replica through the provider_*
     // command surface (protocol "peer"), so they dispatch like any non-FTP
     // provider. The replica is read-only in Phase 1.
@@ -250,18 +267,34 @@ const NATIVE_API_PROTOCOLS: ReadonlySet<string> = new Set([
   "mega", "proton", "box", "pcloud", "azure", "filen", "internxt", "kdrive", "drime",
   "filelu", "koofr", "opendrive", "yandexdisk", "googledrive", "dropbox",
   "onedrive", "fourshared", "zohoworkdrive", "github", "gitlab", "immich",
-  "jottacloud", "swift", "twake",
+  "jottacloud", "swift", "twake", "dosya",
 ]);
 
 export const isNativeApiProtocol = (protocol?: string | null): boolean => {
   return !!protocol && NATIVE_API_PROTOCOLS.has(protocol);
 };
 
+const NATIVE_API_WITHOUT_QUOTA: ReadonlySet<string> = new Set(["azure", "immich", "github", "gitlab"]);
+
+/** The host an address reaches. A path or a query can name any other one. */
+const hostOf = (address?: string | null): string => {
+  const written = (address ?? "").trim();
+  try {
+    return new URL(written.includes("://") ? written : `https://${written}`).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
 // True when the backend reports its own real storage quota, so the
 // manual total-storage override and the recursive used-storage scan are
 // pointless noise and must be hidden in the connection form.
 //
-//  - Native-API providers always report quota from their account API.
+//  - Native-API providers report quota from their account API, except the
+//    ones in NATIVE_API_WITHOUT_QUOTA: nothing to read there, so the manual
+//    cap is the only total they can have.
+//  - Swift is a protocol, not a service: only Blomp is known to send its
+//    quota. Any other server may leave it out, so it keeps the cap.
 //  - Koofr and OpenDrive are special even over WebDAV: their DAV servers
 //    return 0 for the RFC 4331 quota properties, so the backend fetches
 //    the real quota from the provider REST API instead (webdav.rs
@@ -289,18 +322,21 @@ export const providerServesQuota = (
   // MTP portable devices report real storage free/total from the device; the
   // manual cap and used-scan checkbox are noise on that form (live-test LT7).
   if (protocol === "mtp") return true;
-  if (isNativeApiProtocol(protocol)) return true;
+  if (protocol === "swift") {
+    return server ? hostOf(server) === "authenticate.blomp.com" : providerId === "blomp";
+  }
+  if (isNativeApiProtocol(protocol)) return !NATIVE_API_WITHOUT_QUOTA.has(protocol as string);
   if (protocol === "webdav") {
-    const host = (server || "").toLowerCase();
+    const host = hostOf(server);
     if (providerId === "megacmd" || providerId === "megacmd-webdav") return true;
-    if (providerId === "koofr" || host.includes("koofr")) return true;
+    if (providerId === "koofr" || host === "app.koofr.net") return true;
     if (
       providerId === "opendrive-webdav" ||
-      host.includes("webdav.opendrive.com")
+      host === "webdav.opendrive.com"
     ) {
       return true;
     }
-    if (providerId === "yandexdisk-webdav" || host.includes("webdav.yandex")) {
+    if (providerId === "yandexdisk-webdav" || host.startsWith("webdav.yandex.")) {
       return true;
     }
   }
@@ -329,12 +365,11 @@ export const supportsStorageQuota = (type: ProviderType): boolean => {
     "koofr",
     "opendrive",
     "yandexdisk",
-    "github",
-    "gitlab",
     "swift",
     "cloudinary",
     "backblaze",
     "twake",
+    "dosya",
   ].includes(type);
 };
 
@@ -375,9 +410,100 @@ export const s3PresetOffersObjectTags = (providerId?: string | null): boolean =>
   return !preset || !S3_PRESETS_WITHOUT_OBJECT_TAGS.has(preset);
 };
 
-/** Fastly has no object versions, so it has no version-based trash view. */
-export const s3PresetOffersTrash = (providerId?: string | null): boolean =>
-  canonicalPresetId(providerId) !== "fastly";
+/**
+ * Telnyx's access key id is the account API key, and a SigV4 presigned URL
+ * carries it in `X-Amz-Credential`, so the backend refuses its share links.
+ * The menu hides the entry for the preset and for any profile whose endpoint
+ * is a Telnyx host (a Custom S3 profile carries no preset id): the same
+ * domain-boundary match as `s3_vendor_limits.rs`.
+ */
+const isOnDomain = (server: string | null | undefined, domain: string): boolean => {
+  const raw = (server ?? '').trim().toLowerCase();
+  if (!raw) return false;
+  const host = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/:?#]/)[0].replace(/\.$/, '');
+  return host === domain || host.endsWith(`.${domain}`);
+};
+const isTelnyxEndpoint = (server?: string | null): boolean => isOnDomain(server, 'telnyxcloudstorage.com');
+
+/** Whether a saved S3 profile signs with a Telnyx API key: by preset or by address (`bridge_shared::is_telnyx_s3_profile`). */
+export const isTelnyxS3Profile = (
+  profile: Pick<ServerProfile, 'protocol' | 'providerId' | 'host' | 'options'>,
+): boolean => profile.protocol === 's3'
+  && (canonicalPresetId(profile.providerId) === 'telnyx'
+    || isTelnyxEndpoint(profile.host) || isTelnyxEndpoint(profile.options?.endpoint));
+
+/**
+ * The user name a list may show for a saved profile. A Telnyx profile can hold
+ * its API key there (one made as Custom S3, or saved before the form kept only
+ * the key's label): it is shown masked, whatever the eye toggle says. The
+ * profile keeps the key, which is what it signs with.
+ */
+export const shownUsername = (
+  profile: Pick<ServerProfile, 'username' | 'protocol' | 'providerId' | 'host' | 'options'>,
+): string => {
+  const name = profile.username ?? '';
+  return isTelnyxS3Profile(profile) && name.trim().startsWith('KEY') ? maskCredential(name) : name;
+};
+
+/** `shownUsername` of an open connection: what the AI chat tells the model and the debug panel shows. */
+export const shownConnectionUsername = (
+  params: Pick<ConnectionParams, 'username' | 'protocol' | 'providerId' | 'server' | 'options'>,
+): string => shownUsername({ ...params, host: params.server });
+
+/**
+ * Whether the S3 file menu offers "Share Link". Not on Telnyx (see above), nor
+ * on Dosya, whose gateway serves no presigned URL: the backend refuses both.
+ * A Custom S3 profile names the address as its server or in `options.endpoint`.
+ */
+export const s3OffersShareLinks = (
+  providerId?: string | null, server?: string | null, endpoint?: string | null,
+): boolean =>
+  !['telnyx', 'dosya-s3'].includes(canonicalPresetId(providerId) ?? '')
+  && ![server, endpoint].some(address => isTelnyxEndpoint(address) || isOnDomain(address, 'dosya.dev'));
+
+/**
+ * What the Telnyx form writes when the key or the preset changes, or null for
+ * nothing: the key as the secret and its label as `username`. A key saved in
+ * `username` (a Custom S3 profile, `profile-add`) is moved, never replaced by
+ * a label of the secret next to it: it is the one the profile signs with
+ * (`bridge_shared::telnyx_api_key`). With no key nothing is written.
+ */
+export const telnyxFormCredentials = async (
+  username: string,
+  password: string,
+): Promise<{ username: string; password: string } | null> => {
+  const name = username.trim();
+  const secret = password.trim();
+  const named = name !== '' && !/^telnyx-[0-9a-f]{12}$/.test(name);
+  if (named && name.startsWith('KEY')) {
+    return { username: await telnyxProfileLabel(name), password: name };
+  }
+  if (!secret || (named && !secret.startsWith('KEY'))) return null;
+  return { username: await telnyxProfileLabel(secret), password };
+};
+
+/**
+ * The non-secret `username` of a Telnyx profile: `telnyx-` and the first 12
+ * hex characters of SHA-256 of the trimmed API key, the label the Rust
+ * `bridge_shared::telnyx_profile_label` gives an imported profile. The form
+ * asks only the key (the secret); lists, search and dedup read this label, so
+ * two profiles of one key are one account and the key is never shown.
+ * An empty key gives an empty label.
+ */
+export const telnyxProfileLabel = async (apiKey: string): Promise<string> => {
+  const key = apiKey.trim();
+  if (!key) return '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `telnyx-${hex.slice(0, 12)}`;
+};
+
+// Whether a native share link can be made for a folder row. An object store
+// signs a link for one object: its folders are key prefixes, so a link made
+// for a folder row would sign the object of the same name, a file the user
+// did not choose, whenever one exists beside the folder.
+export const sharesFoldersByLink = (type: ProviderType): boolean =>
+  !["s3", "backblaze", "azure"].includes(type);
 
 // Check if a provider supports native share links
 export const supportsNativeShareLink = (type: ProviderType): boolean => {
@@ -404,6 +530,7 @@ export const supportsNativeShareLink = (type: ProviderType): boolean => {
     "uploadcare",
     "cloudinary",
     "backblaze",
+    "dosya",
   ].includes(type);
 };
 
@@ -420,6 +547,8 @@ export interface ProviderOptions {
   bucket?: string;
   region?: string;
   endpoint?: string; // For S3-compatible (MinIO, etc.)
+  workspace_id?: string; // Dosya native: the workspace, read before `workspace` and `bucket` (utils/storageDedup.ts dosyaWorkspace)
+  workspace?: string; // Dosya native: another spelling of `workspace_id` (CLI options, launch URLs)
   accountId?: string; // Cloudflare R2 account ID (used to compute endpoint)
   jurisdiction?: string; // Cloudflare R2 jurisdiction ("", "eu", "us"): part of the endpoint host, fixed at bucket creation
   allowCleartextEndpoint?: boolean; // S3: consent to an http:// endpoint that is not on this machine
@@ -562,6 +691,13 @@ export interface ConnectionParams {
   displayName?: string; // Custom name for tab display
   providerId?: string; // Registry provider ID for logo display
   savedServerId?: string; // ServerProfile.id when connecting from a saved server (used by Cross-Profile Transfer)
+  /** The saved profile's start folder (`initialPath` as written) in the read that decided the
+   *  connect, kept by the session so a reconnect onto another folder still names it (review on #1712, D5).
+   *  An empty string records the root. A missing snapshot lets older callers fall back to the opened path. */
+  profileStart?: string | null;
+  hasStoredSessionToken?: boolean; // the saved profile keeps an S3 session token in the vault, which Rust adds to the connect
+  sendsSessionToken?: boolean; // whether this S3 connection sends a session token, where the fields above and the options do not say it: a launch link's AWS credentials, or a live login AeroCloud reuses. Never the token
+  useSavedCredential?: boolean; // the password is the saved profile's (savedServerId) and stays in Rust: provider_connect reads it from the vault, so `password` is empty here and nothing keeps it in the page
 }
 
 export interface DownloadParams {
@@ -594,7 +730,8 @@ export interface OpenRequest {
   path: string;
   /** The folder AeroFile shows: the parent of a file, a folder itself. */
   folder: string;
-  /** The entry to select in `folder`; empty for a folder. */
+  /** The entry to select in `folder`; empty for a folder. A remote link
+   *  enters it instead when the listing shows a folder (#1534). */
   name: string;
   isDir: boolean;
   protocol?: ProviderType;
@@ -608,8 +745,16 @@ export interface OpenRequest {
   providerId?: string;
   /** Connection options a launch URL sets (bucket, region, ...). */
   options?: ProviderOptions;
+  /** The AWS credentials behind `options.launchSecret` include a session token. */
+  hasSessionToken?: boolean;
   /** A sign-in provider: `server` names the saved profile or account. */
   signIn?: boolean;
+  /** Where the request came from: an OS-registered protocol handler
+   *  (`--url-handler URL`), the CLI (`aeroftp <url>`), or the in-app
+   *  Connect to URL dialog. Only `urlHandler` is untrusted: the app confirms
+   *  it before any network, focus, navigation or secret lookup. Absent for
+   *  requests from older backends: treated as trusted like the CLI. */
+  origin?: 'urlHandler' | 'commandLine' | 'connectDialog';
 }
 
 // Transfer progress event from backend
@@ -621,7 +766,7 @@ export interface TransferProgress {
   percentage: number;
   speed_bps: number;
   eta_seconds: number;
-  direction: "download" | "upload";
+  direction: "download" | "upload" | "server-copy";
   total_files?: number; // When set, transferred/total are file counts (folder transfer)
   path?: string; // Full path for context
 }
@@ -633,6 +778,7 @@ export interface TransferProgress {
 // aggregate lives in `DeltaSavingsSummary`.
 export interface DeltaTransferStats {
   bytes_sent: number;
+  bytes_received?: number; // carries the data on a download
   total_size: number;
   speedup: number;
 }
@@ -643,7 +789,7 @@ export interface DeltaTransferStats {
 // Absent (summary never built) when no file used the delta path.
 export interface DeltaSavingsSummary {
   files_using_delta: number;
-  total_bytes_sent: number;
+  total_bytes_sent: number; // bytes on the wire, both ways
   total_size: number;
   bytes_saved: number; // total_size - total_bytes_sent (can be negative on overhead)
   average_speedup: number | null;
@@ -673,7 +819,7 @@ export interface TransferEvent {
     | "delete_dir_complete";
   transfer_id: string;
   filename: string;
-  direction: "download" | "upload" | "local" | "remote" | "cross-profile" | "delete";
+  direction: "download" | "upload" | "local" | "remote" | "cross-profile" | "delete" | "server-copy";
   message?: string;
   progress?: TransferProgress;
   path?: string; // Full path for context (file or folder)
@@ -743,6 +889,7 @@ export interface ServerProfile {
   options?: ProviderOptions; // Provider-specific options (S3 bucket, etc.)
   persistModeCredentials?: boolean; // #215: remember each protocol mode's credentials across restarts (server_modes_<id>)
   aeroCryptOverlay?: AeroCryptOverlayBinding; // P3: encrypted-overlay binding (transparent dual-panel). Spec: master plan §3.3
+  jianguoyunDavFolder?: 'present' | 'absent'; // Derived answer of the Jianguoyun `/dav` probe: the account has a real top-level `dav` folder ("present") or not ("absent"); absent key = unknown
   hasStoredAeroCryptPassword?: boolean; // true if the overlay password is stored in the vault under aerocrypt_overlay_pw_<id>
   hasStoredAeroCryptSalt?: boolean; // rclone-crypt only (P3.3b): true if the overlay salt/password2 is stored in the vault under aerocrypt_overlay_salt_<id>
   hasStoredAeroCryptKeyfilePath?: boolean; // AeroCrypt Tier 1: true if a keyfile path is stored in the vault under aerocrypt_overlay_keyfile_path_<id> (the path is a pointer, not a secret)
@@ -784,6 +931,9 @@ export interface ServerProfile {
     // (#270 c.17207733). Undefined when unknown/unsupported.
     versioningBytes?: number;
   };
+  // What the server said about its quota the last time it was asked: without
+  // it, "never asked" and "has none" look alike once `lastQuota` is empty.
+  lastQuotaStatus?: QuotaAnswer;
   // What the bucket said about its own default server-side encryption, cached
   // after a successful connection so the card can draw without a live
   // connection, exactly as `lastQuota` is. Native B2 only: it is the one road
@@ -940,6 +1090,10 @@ export interface FtpSession {
   id: string;
   serverId: string; // Display key (host/displayName): kept for backwards compat with favicon lookups
   savedServerId?: string; // ServerProfile.id when connecting from a saved server
+  /** The account selection this tab was opened under, as the backend names it.
+   *  Set once, when the tab opens: another account that selects the tab, or
+   *  reconnects it, does not make it its own. Without one no agent sees it. */
+  owner?: string;
   serverName: string; // Display name for tab
   status: SessionStatus;
   remotePath: string;
@@ -980,6 +1134,12 @@ export interface FtpSession {
   // and a locked tab would render the in-scope toggle in every folder instead
   // of the 'Overlays Path' button. Cleared only on disconnect / switch-away.
   cryptOverlayScope?: string | null;
+  // The start folder this tab's saved-profile connect opened and the endpoint
+  // it opened it on, captured when the tab was made: the used-storage scan of
+  // this profile reads it while the tab is active. Two tabs of one profile
+  // can open different folders, so the capture belongs to the tab, not to the
+  // profile; a later change of the saved `dav` answer does not move it.
+  scanCapture?: import('./utils/legacyStartFolder').ScanCapture | null;
 }
 
 // State for managing multiple tabs
@@ -1026,6 +1186,10 @@ export interface FileInfo {
 export interface FileComparison {
   /** Exact baseline key selected by the classifier, never all NFC twins. */
   baseline_key?: string | null;
+  /** Exact active recovery fence keys matched to this pair by the classifier. */
+  recovery_fence_keys?: string[];
+  /** Observed active intent tokens for `recovery_fence_keys` at compare time. */
+  recovery_fence_tokens?: string[];
   local_relative_path?: string | null;
   remote_relative_path?: string | null;
   name_match_blocked?: boolean;
@@ -1063,6 +1227,8 @@ export interface CompareReport {
   differences: FileComparison[];
   summary: CompareSummary;
   modify_window: ModifyWindow;
+  /** Links and unreadable paths no row covers; absent when there are none. */
+  left_out?: string[];
 }
 
 export type ConflictStrategy =
@@ -1362,6 +1528,9 @@ export interface CloudPathPair {
   remote_path: string;
   enabled: boolean;
   server_profile: string;
+  server_profile_id?: string | null;
+  // The account the pair belongs to, set by the backend alone.
+  account?: string | null;
   protocol_type: string;
   connection_params: Record<string, unknown>;
   sync_direction: CloudSyncDirection;
@@ -1505,6 +1674,7 @@ export type SyncEcStatus =
 
 export interface SyncJournalEntry {
   intent_token?: string | null;
+  recovery_fence_tokens?: string[];
   baseline_key?: string | null;
   source_path?: string | null;
   relative_path: string;
@@ -1526,6 +1696,8 @@ export interface SyncJournalEntry {
   local_modified?: string | null;
   /** When an upload ended, for the same reason: the index dates it with this. */
   uploaded_at?: string | null;
+  /** What the compare saw where this entry writes on this computer (no size: no file). Absent in older journals. `foundAs`: it was found there spelled this way. */
+  seen_destination?: { size: number | null; modifiedMs: number | null; serverNewer?: boolean; foundAs?: string } | null;
 }
 
 export interface SyncJournal {
@@ -1548,6 +1720,8 @@ export interface SyncJournal {
   ec_max_file_size?: number | null;
   remote_dirs?: string[];
   local_dirs?: string[];
+  /** What the comparison left out (`CompareResult.leftOut`), for the result of a resumed run. Absent in older journals. */
+  left_out?: string[];
   direction: SyncDirection;
   retry_policy: RetryPolicy;
   verify_policy: VerifyPolicy;

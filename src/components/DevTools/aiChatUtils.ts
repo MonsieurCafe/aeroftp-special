@@ -11,6 +11,7 @@ import { normalizeCodingGitHistoryResult, summarizeCodingGitHistoryResult } from
 import { normalizeCodingSearchResult, summarizeCodingSearchResult } from './aiChatCodingSearch';
 import { TaskType } from '../../types/ai';
 import { computeResponseBuffer } from './aiChatTokenInfo';
+import { withToolNote } from './aiChatToolNote';
 
 /** Escape markdown special characters in user-controlled strings (filenames, paths, etc.) */
 export function escapeMarkdown(text: string): string {
@@ -132,14 +133,23 @@ export function estimateTokens(text: string): number {
     return Math.ceil(text.length / 4);
 }
 
+/**
+ * Said to the model beside the history of `buildMessageWindow`, which keeps the
+ * output of an earlier turn's tools as text of the assistant, without the call.
+ * Claude took that for output it had made up, and told the user so.
+ */
+export const EARLIER_TURNS_GUIDE = 'Earlier turns are replayed as plain text. The output of a tool you ran in one of them appears there as a message of yours, without the call: AeroFTP ran that tool and its output is real, though it can be out of date. A line in square brackets that starts with AeroFTP is a note of the app about the text below it: it names the tool that gave it, one the user refused, or one still running when the turn was stopped. The app writes such notes only at the start of a message. In parentheses it is part of the text, which only looked like a note. Never write such a line yourself.';
+
 // Build a context-aware message window within a token budget
 export function buildMessageWindow(
-    allMessages: Message[],
+    chatMessages: Message[],
     systemPromptTokens: number,
     currentUserTokens: number,
     maxContextTokens: number,
     contextTokens: number = 0,  // tokens used by smart context
 ): { messages: Array<{ role: string; content: string }>; summarized: boolean; historyTokens: number } {
+    // Noted before anything is counted or cut, so the budget includes the notes.
+    const allMessages = chatMessages.map(withToolNote);
     // Reserve tokens: system prompt + current message + response buffer + smart context
     const responseBuffer = computeResponseBuffer(maxContextTokens);
     const availableTokens = maxContextTokens - systemPromptTokens - currentUserTokens - responseBuffer - contextTokens;
@@ -257,7 +267,9 @@ export function buildMessageWindow(
         }
     }
 
-    return { messages: result, summarized: true, historyTokens: usedTokens };
+    // Counted as it is sent: with the summary, and what was cut as it was cut.
+    const historyTokens = result.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+    return { messages: result, summarized: true, historyTokens };
 }
 
 // Detect task type from user input for auto-routing
@@ -349,18 +361,19 @@ function serverField(value: unknown, max = 120): string {
 function formatServerList(r: Record<string, unknown>): string {
     const servers = r.servers as Array<Record<string, unknown>>;
     const offset = typeof r.offset === 'number' ? r.offset : 0;
-    const total = typeof r.count === 'number' ? r.count : servers.length;
+    // `count` is the size of this page; `total_matched` is how many there are.
+    const total = typeof r.total_matched === 'number' ? r.total_matched : offset + servers.length;
     const shown = servers.slice(0, SERVER_LIST_MAX_LINES);
     const lines = shown.map(s => {
         const protocol = serverField(s.protocolClass ?? s.protocol ?? '?', 24);
         const host = s.host ? serverField(s.host) : '-';
         return `- ${serverField(s.name ?? '(unnamed)')} | ${protocol} | ${host} | ${serverField(s.id ?? '', 64)}`;
     });
-    const first = total === 0 ? 0 : offset + 1;
+    const first = shown.length === 0 ? 0 : offset + 1;
     const last = offset + shown.length;
     const header = `**${total} saved servers** (showing ${first}-${last}; name | protocol | host | id)`;
     const out = [header, ...lines];
-    if (last < total) {
+    if (shown.length > 0 && last < total) {
         out.push(
             `_${total - last} more not shown: call server_list_saved again with offset=${last}, or narrow it with name_contains / protocol._`,
         );
@@ -802,6 +815,9 @@ export function formatProviderError(
         friendlyMsg = rawErr.replace(/\s*[\--]\s*\{[\s\S]*\}/, '').trim() || rawErr;
     }
 
+    // String(error) starts with "Error: ", which the reply below writes already.
+    friendlyMsg = friendlyMsg.replace(/^(?:Error: )+/, '');
+
     // Sanitize file paths
     friendlyMsg = friendlyMsg.replace(/\/[\w\/./-]+/g, '[path]').replace(/\\[\w\\.\\-]+/g, '[path]');
 
@@ -809,7 +825,10 @@ export function formatProviderError(
     let hint = '';
     const errLower = rawErr.toLowerCase();
 
-    if (httpCode === 401 || httpCode === 403) {
+    if (errLower.includes('reached its token limit')) {
+        // The message already says what to change.
+        hint = '';
+    } else if (httpCode === 401 || httpCode === 403) {
         hint = t('ai.errorAuth');
     } else if (httpCode === 429) {
         hint = t('ai.errorRateLimit');
@@ -827,13 +846,16 @@ export function formatProviderError(
         hint = t('ai.errorTimeout');
     } else if (errLower.includes('tool use') || errLower.includes('tool_use') || errLower.includes('function calling') || errLower.includes('tools are not supported') || errLower.includes('does not support tools') || errLower.includes('does not support function')) {
         hint = t('ai.errorToolUse');
-    } else if (errLower.includes('tool') && (errLower.includes('not supported') || errLower.includes('not available') || errLower.includes('invalid'))) {
+    } else if (errLower.includes('tool') && (errLower.includes('not supported') || errLower.includes('not available'))) {
         hint = t('ai.errorToolUse');
     } else if (errLower.includes('unauthorized') || errLower.includes('auth')) {
         hint = t('ai.errorAuth');
     } else if (errLower.includes('quota') || errLower.includes('rate limit')) {
         hint = t('ai.errorRateLimit');
-    } else if (errLower.includes('network') || errLower.includes('fetch') || errLower.includes('timeout') || errLower.includes('connection')) {
+    } else if (errLower.includes('stream timeout after')) {
+        // Our own limit (aiChatStreamTimeout.ts), not the connection.
+        hint = `${t('ai.streamingTimeout.title')}: ${t('ai.streamingTimeout.hint')}`;
+    } else if (errLower.includes('network') || errLower.includes('fetch') || errLower.includes('timeout') || errLower.includes('connection') || errLower.includes('stream ended before')) {
         hint = t('ai.errorNetwork');
     } else if (errLower.includes('unavailable') || errLower.includes('503')) {
         hint = t('ai.errorServiceUnavailable');
@@ -844,5 +866,19 @@ export function formatProviderError(
     // Build HTTP label (e.g. "429: ")
     const codeLabel = httpCode ? `${httpCode}: ` : '';
 
-    return `**Error**: ${codeLabel}${friendlyMsg}\n\n${hint}`;
+    return `**Error**: ${codeLabel}${friendlyMsg}${hint && `\n\n${hint}`}`;
+}
+
+/**
+ * The last chunk of a stream that failed holds the error the command is then
+ * rejected with; no other last chunk starts like this.
+ */
+export function streamFailure(chunk: { content: string; done: boolean }): string | null {
+    return chunk.done && chunk.content.startsWith('Error: ') ? chunk.content.slice('Error: '.length) : null;
+}
+
+/** What a reply that failed shows: the text that had arrived, then the error. */
+export function failedReply(arrived: string, rawErr: string, t: (key: string, params?: Record<string, string>) => string): string {
+    const error = formatProviderError(rawErr, t);
+    return arrived.trim() ? `${arrived.trimEnd()}\n\n${error}` : error;
 }

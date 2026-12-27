@@ -17,6 +17,7 @@ use crate::providers::bulk::{
     error_goes_back_to_single_file, remote_parent, uncertain_items, BulkTransferItem,
     BulkTransferOutcome,
 };
+use crate::providers::AbandonedUpload;
 use crate::transfer_bulk::{
     bulk_item, group_key, plan_groups_by_key, settle_bulk_outcome, BulkSettlement,
 };
@@ -2213,6 +2214,11 @@ async fn remote_trash(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolErro
 const MAX_QUOTA_SCAN_DEPTH: usize = 100;
 const MAX_QUOTA_SCAN_ENTRIES: usize = 500_000;
 
+/// `total_bytes` is null when the limit was not determined, and with it
+/// `free_bytes` in the default answer or `used_percent` in a scan (each answer
+/// has only its own). A backend spells "unlimited", "unknown" and "not sent"
+/// alike as a total of 0, and an agent read that 0 as a full disk; a scan goes
+/// on after a quota read that failed. So null does not prove unlimited space.
 async fn storage_quota(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
     let server = normalize_server(args)?;
     let scan = args.get("scan").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2220,12 +2226,13 @@ async fn storage_quota(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolErr
 
     if !scan {
         let info = backend.storage_info().await.map_err(ToolError::Exec)?;
+        let total = Some(info.total).filter(|t| *t > 0);
         return Ok(json!({
             "server": server,
             "scanned": false,
             "used_bytes": info.used,
-            "total_bytes": info.total,
-            "free_bytes": info.available,
+            "total_bytes": total,
+            "free_bytes": total.map(|_| info.available),
         }));
     }
 
@@ -2250,8 +2257,7 @@ async fn storage_quota(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolErr
         .await
         .ok()
         .map(|i| i.total)
-        .filter(|t| *t > 0)
-        .unwrap_or(0);
+        .filter(|t| *t > 0);
 
     let mut used_bytes: u64 = 0;
     let mut file_count: u64 = 0;
@@ -2328,16 +2334,8 @@ async fn storage_quota(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolErr
     }
     truncated |= refused > 0;
 
-    let used_percent = if api_total > 0 {
-        (used_bytes as f64 / api_total as f64) * 100.0
-    } else {
-        0.0
-    };
-    let total_source = if api_total > 0 {
-        Value::String("api".to_string())
-    } else {
-        Value::Null
-    };
+    let used_percent = api_total.map(|total| (used_bytes as f64 / total as f64) * 100.0);
+    let total_source = api_total.map(|_| "api");
 
     Ok(json!({
         "server": server,
@@ -3437,7 +3435,11 @@ fn scan_local_files(
             if e.depth() == 0 {
                 return true;
             }
-            if exclude.is_excluded(&relative_of(e.path())) {
+            // A download's private stage folder is not content yet.
+            if e.file_type().is_dir()
+                && crate::providers::atomic_write::is_download_staging_name(e.file_name())
+                || exclude.is_excluded(&relative_of(e.path()))
+            {
                 return false;
             }
             if policy.refuses(e.path()) {
@@ -3483,6 +3485,30 @@ fn scan_local_files(
         files.insert(rel, (metadata.len(), mtime_secs));
     }
     (files, completeness, protected_skipped.get())
+}
+
+/// Drops the remote files at or below a local download stage folder. The
+/// local scan leaves a stage out with what it holds, so these have no
+/// counterpart there and would read as missing locally, in `reconcile` and
+/// in the counts of `sync_doctor`, which sync does not do. A remote file or
+/// folder of a stage-like name with no local stage folder is compared.
+fn drop_remote_under_local_stages(local_root: &std::path::Path, remote: &mut ScannedRemoteFiles) {
+    let mut is_stage: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    remote.retain(|rel, _| {
+        let mut prefix_ends = rel
+            .match_indices('/')
+            .map(|(end, _)| end)
+            .chain(std::iter::once(rel.len()));
+        !prefix_ends.any(|end| {
+            let prefix = &rel[..end];
+            let name = prefix.rsplit('/').next().unwrap_or(prefix);
+            crate::providers::atomic_write::is_download_staging_dir_name(name)
+                && *is_stage.entry(prefix.to_string()).or_insert_with(|| {
+                    std::fs::symlink_metadata(local_root.join(prefix))
+                        .is_ok_and(|meta| meta.is_dir())
+                })
+        })
+    });
 }
 
 /// The files under `remote_dir` a sync would read, each path once, and
@@ -3573,6 +3599,9 @@ async fn cleanup(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
     let root = normalize_path_arg(args, "path", "/");
     validate_remote_path(&root, "path")?;
     let dry_run = get_bool_opt(args, "dry_run").unwrap_or(true);
+    // Refused before any remote call: a bad threshold must never reach the
+    // cancel loop.
+    let abandoned_min_age_secs = abandoned_min_age_secs(args)?;
     let backend = ctx.remote_backend(&server).await.map_err(backend_error)?;
 
     // BFS scan for `.aerotmp` entries. Mirrors `cmd_cleanup` in CLI.
@@ -3636,12 +3665,46 @@ async fn cleanup(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
     crate::sync_core::retain_first_per_path(&mut orphans, |(path, _)| path.as_str());
     let total_bytes: u64 = orphans.iter().map(|(_, s)| *s).sum();
 
-    if dry_run || orphans.is_empty() {
+    // Abandoned large-file uploads (Backblaze B2 unfinished sessions). A
+    // listing failure counts as one scan error; the .aerotmp result still
+    // reports. `None` means the provider has no such concept and adds no
+    // keys at all.
+    let now_millis = chrono::Utc::now().timestamp_millis();
+    let mut abandoned_error: Option<String> = None;
+    let abandoned: Option<Vec<(AbandonedUpload, bool)>> =
+        match backend.list_abandoned_uploads(&root).await {
+            Ok(None) => None,
+            Ok(Some(list)) => Some(
+                list.into_iter()
+                    .map(|u| {
+                        let eligible = crate::providers::abandoned_upload_is_stale(
+                            u.started_at_millis,
+                            now_millis,
+                            abandoned_min_age_secs,
+                        );
+                        (u, eligible)
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                scan_errors += 1;
+                tracing::debug!("cleanup: failed to list abandoned uploads: {}", e);
+                // Shown in the report: a refused listing (a key limited to
+                // another prefix) is otherwise one scan error with no reason.
+                abandoned_error = Some(e.to_string());
+                None
+            }
+        };
+    let abandoned_json = abandoned
+        .as_ref()
+        .map(|entries| abandoned_uploads_json(entries, abandoned_min_age_secs, None));
+
+    if dry_run || (orphans.is_empty() && abandoned.is_none()) {
         let files: Vec<Value> = orphans
             .iter()
             .map(|(p, s)| json!({"path": p, "size": s}))
             .collect();
-        return Ok(json!({
+        let mut out = json!({
             "server": server,
             "path": root,
             "dry_run": dry_run,
@@ -3652,7 +3715,16 @@ async fn cleanup(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
             "cleaned": 0,
             "bytes_freed": 0,
             "files": files,
-        }));
+        });
+        if let Some(extra) = abandoned_json {
+            out.as_object_mut()
+                .expect("cleanup report is an object")
+                .extend(extra.as_object().expect("fragment is an object").clone());
+        }
+        if let Some(e) = &abandoned_error {
+            out["abandoned_error"] = json!(e);
+        }
+        return Ok(out);
     }
 
     let mut cleaned: u32 = 0;
@@ -3672,7 +3744,24 @@ async fn cleanup(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
         }
     }
 
-    Ok(json!({
+    // Cancel only the uploads proven stale: an unknown or recent start time
+    // may be a transfer still running elsewhere.
+    let mut abandoned_cancelled: u32 = 0;
+    let mut abandoned_cancel_errors: u32 = 0;
+    if let Some(entries) = &abandoned {
+        for (u, _) in entries.iter().filter(|(_, eligible)| *eligible) {
+            crate::ai_core::tools::check_cancelled(ctx)?;
+            match backend.cancel_abandoned_upload(&u.id).await {
+                Ok(()) => abandoned_cancelled += 1,
+                Err(e) => {
+                    abandoned_cancel_errors += 1;
+                    errors.push(json!({"abandoned_upload": u.path, "error": e}));
+                }
+            }
+        }
+    }
+
+    let mut out = json!({
         "server": server,
         "path": root,
         "dry_run": false,
@@ -3683,7 +3772,79 @@ async fn cleanup(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
         "cleaned": cleaned,
         "bytes_freed": bytes_freed,
         "errors": errors,
-    }))
+    });
+    if let Some(entries) = &abandoned {
+        let extra = abandoned_uploads_json(
+            entries,
+            abandoned_min_age_secs,
+            Some((abandoned_cancelled, abandoned_cancel_errors)),
+        );
+        out.as_object_mut()
+            .expect("cleanup report is an object")
+            .extend(extra.as_object().expect("fragment is an object").clone());
+    }
+    if let Some(e) = &abandoned_error {
+        out["abandoned_error"] = json!(e);
+    }
+    Ok(out)
+}
+
+/// The abandoned-upload staleness threshold in seconds, from the tool's
+/// `min_age_hours` argument (default 24, the provider-side default). A value
+/// that is not a number, negative, or too large is refused: clamping it to
+/// zero would make an upload started a second ago eligible for cancel.
+fn abandoned_min_age_secs(args: &Value) -> Result<i64, ToolError> {
+    let Some(value) = args.get("min_age_hours").filter(|v| !v.is_null()) else {
+        return Ok(crate::providers::ABANDONED_UPLOAD_DEFAULT_MIN_AGE_SECS);
+    };
+    let invalid = || ToolError::InvalidArgs {
+        tool: "aeroftp_cleanup".to_string(),
+        reason: format!("min_age_hours must be a non-negative number of hours, got {value}"),
+    };
+    let hours = value.as_f64().ok_or_else(invalid)?;
+    let secs = hours * 3600.0;
+    // The age gate compares milliseconds, so the seconds must fit i64 / 1000.
+    if !secs.is_finite() || hours < 0.0 || secs > (i64::MAX / 1000) as f64 {
+        return Err(invalid());
+    }
+    // Round up: a fractional threshold never shrinks to a smaller one, so
+    // 0.0001 h is 1 s, not 0 s (which would make every upload stale).
+    Ok(secs.ceil() as i64)
+}
+
+/// The `abandoned_*` JSON fragment of a cleanup report: counts of every
+/// upload found and of the eligible ones, the threshold applied, one entry
+/// per upload, and on a real run the cancel tallies.
+fn abandoned_uploads_json(
+    entries: &[(AbandonedUpload, bool)],
+    min_age_secs: i64,
+    cancelled: Option<(u32, u32)>,
+) -> Value {
+    let files: Vec<Value> = entries
+        .iter()
+        .map(|(u, eligible)| {
+            json!({
+                "path": u.path,
+                "started_at_millis": u.started_at_millis,
+                "eligible": eligible,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "abandoned_uploads": entries.len(),
+        "abandoned_stale": entries.iter().filter(|(_, eligible)| *eligible).count(),
+        "abandoned_min_age_secs": min_age_secs,
+        "abandoned_files": files,
+    });
+    if let Some((cancelled, cancel_errors)) = cancelled {
+        out.as_object_mut()
+            .expect("abandoned fragment is an object")
+            .insert("abandoned_cancelled".to_string(), json!(cancelled));
+        out.as_object_mut()
+            .expect("abandoned fragment is an object")
+            .insert("abandoned_cancel_errors".to_string(), json!(cancel_errors));
+    }
+    out
 }
 
 async fn speed(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
@@ -3896,7 +4057,7 @@ async fn sync_doctor(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError
 
     let backend = ctx.remote_backend(&server).await.map_err(backend_error)?;
     let remote_root_ok = backend.list(&remote_dir).await.is_ok();
-    let (remote_map, remote_scan) = if remote_root_ok {
+    let (mut remote_map, remote_scan) = if remote_root_ok {
         scan_remote_files(
             ctx,
             backend.as_ref(),
@@ -3911,6 +4072,7 @@ async fn sync_doctor(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError
             crate::sync_core::ScanCompleteness::default(),
         )
     };
+    drop_remote_under_local_stages(local_path, &mut remote_map);
     let remote_files = remote_map.len();
     let remote_bytes = remote_map
         .values()
@@ -4108,6 +4270,9 @@ async fn dedupe(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
     }
 
     let mut hash_errors: u32 = 0;
+    // Left out for their size, not for an error: too large, or empty where
+    // similarity needs content.
+    let mut skipped: u32 = 0;
     let mut duplicate_groups: Vec<Vec<(String, u64, Option<String>)>> = Vec::new();
     let mut total_duplicates: u32 = 0;
     let mut wasted_bytes: u64 = 0;
@@ -4136,7 +4301,7 @@ async fn dedupe(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
 
         for (orig_path, sz, mtime) in &files {
             if *sz == 0 || *sz > MAX_DEDUPE_FILE_BYTES {
-                hash_errors += 1;
+                skipped += 1;
                 continue;
             }
             let p = std::path::Path::new(orig_path);
@@ -4220,7 +4385,7 @@ async fn dedupe(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
         for (size, candidates) in candidate_groups {
             if size > MAX_DEDUPE_FILE_BYTES {
                 // Skip oversize files: would blow the agent memory budget.
-                hash_errors += candidates.len() as u32;
+                skipped += candidates.len() as u32;
                 continue;
             }
             let mut hash_map: std::collections::HashMap<
@@ -4320,6 +4485,7 @@ async fn dedupe(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> {
         "scanned": files.len(),
         "scan_errors": scan_errors,
         "hash_errors": hash_errors,
+        "skipped": skipped,
         "groups": groups_json,
         "duplicates_found": total_duplicates,
         "wasted_bytes": wasted_bytes,
@@ -4453,7 +4619,7 @@ async fn reconcile(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> 
     // never seen reads as missing on that side.
     let (local_map, local_scan, local_protected) = scan_local_files(local_path, &exclude_matchers);
     let backend = ctx.remote_backend(&server).await.map_err(backend_error)?;
-    let (remote_map, remote_scan) = scan_remote_files(
+    let (mut remote_map, remote_scan) = scan_remote_files(
         ctx,
         backend.as_ref(),
         &remote_dir,
@@ -4461,6 +4627,7 @@ async fn reconcile(ctx: &dyn ToolCtx, args: &Value) -> Result<Value, ToolError> 
         "reconcile",
     )
     .await?;
+    drop_remote_under_local_stages(local_path, &mut remote_map);
 
     // Compare.
     let mut matches_g: Vec<Value> = Vec::new();
@@ -4664,6 +4831,49 @@ mod tests {
         }
     }
 
+    /// CodeRabbit on #1666 (review 6431368305): the remote files of a local
+    /// download stage's place, the file of the stage's own name and the
+    /// files below it, leave the comparison as their local counterparts do,
+    /// so `reconcile` and `sync_doctor` do not report them missing locally.
+    /// A stage-like name with no local stage folder, and an ordinary file
+    /// with the reserved prefix, stay.
+    #[test]
+    fn remote_files_at_a_local_stage_folder_leave_the_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("d/.aeroftp-fallback-dl-a")).unwrap();
+        std::fs::write(dir.path().join(".aeroftp-fallback-dl-notes.txt"), b"n").unwrap();
+        let mut remote: ScannedRemoteFiles = [
+            "d/.aeroftp-fallback-dl-a",
+            "d/.aeroftp-fallback-dl-a/partial",
+            "d/.aeroftp-fallback-dl-a/deep/x",
+            ".aeroftp-fallback-dl-notes.txt",
+            "e/.aeroftp-fallback-dl-b/y",
+            "d/kept.txt",
+        ]
+        .into_iter()
+        .map(|rel| {
+            (
+                rel.to_string(),
+                ScannedRemoteFile {
+                    size: 1,
+                    path: format!("/r/{rel}"),
+                },
+            )
+        })
+        .collect();
+        drop_remote_under_local_stages(dir.path(), &mut remote);
+        let mut left: Vec<&str> = remote.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            [
+                ".aeroftp-fallback-dl-notes.txt",
+                "d/kept.txt",
+                "e/.aeroftp-fallback-dl-b/y"
+            ]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn literal_unix_paths_agent_scan_keeps_distinct_entries() {
@@ -4687,6 +4897,26 @@ mod tests {
         for (rel, bytes) in entries {
             assert_eq!(files[rel].0, bytes.len() as u64);
         }
+    }
+
+    /// Codex L2 3536: the agent's local scan leaves a download's private
+    /// stage folder out at any depth, with no exclude, and stays complete.
+    #[test]
+    fn the_local_scan_skips_a_download_stage_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("sub").join(".aeroftp-fallback-dl-Ab12");
+        std::fs::create_dir_all(stage.join("nested")).unwrap();
+        std::fs::write(stage.join("file.bin"), b"staged").unwrap();
+        std::fs::write(stage.join("nested").join("deep.bin"), b"staged").unwrap();
+        std::fs::write(dir.path().join("sub").join("file.bin"), b"published").unwrap();
+        let (files, complete, protected) =
+            scan_local_files(dir.path(), &crate::sync_exclude::ExcludeMatcher::default());
+        assert!(complete.is_complete());
+        assert_eq!(protected, 0);
+        assert_eq!(
+            files.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["sub/file.bin"]
+        );
     }
 
     // A reconcile or sync doctor of the home lists, sizes and checksums what
@@ -4908,6 +5138,8 @@ mod tests {
         chmod_supported: bool,
         /// `search` answers with this many hits, and unused when none.
         search_hits: usize,
+        /// What the server answers about its quota; `None` refuses the read.
+        quota: Option<StorageQuota>,
         /// When set, `chmod` fails with this message.
         chmod_fails_with: Option<String>,
         /// Runs at every `upload`, before it fails as unused: a test flips a
@@ -4934,6 +5166,16 @@ mod tests {
         /// When set, the backend refuses the whole bulk with this text, as
         /// one refused before any item reached the wire.
         bulk_refusal: Option<String>,
+        /// Abandoned-upload capability: `None` answers unsupported (the
+        /// trait default), `Some(Err)` a listing failure, `Some(Ok)` the
+        /// list `list_abandoned_uploads` reports.
+        abandoned: Option<Result<Vec<AbandonedUpload>, String>>,
+        /// Per-id cancel failures; an id absent here cancels cleanly.
+        abandoned_cancel_errors: std::collections::HashMap<String, String>,
+        /// Every id `cancel_abandoned_upload` accepted, in call order.
+        abandoned_cancelled: Mutex<Vec<String>>,
+        /// Every folder `list_abandoned_uploads` was asked for, in call order.
+        abandoned_asked: Mutex<Vec<String>>,
     }
 
     impl FakeBackend {
@@ -4987,6 +5229,7 @@ mod tests {
                 chmod_supported: false,
                 chmod_fails_with: None,
                 search_hits: 0,
+                quota: None,
                 on_upload: None,
                 list_calls: Mutex::new(Vec::new()),
                 stat_calls: Mutex::new(Vec::new()),
@@ -4996,6 +5239,10 @@ mod tests {
                 bulk_calls: Mutex::new(Vec::new()),
                 bulk_hangs: false,
                 bulk_refusal: None,
+                abandoned: None,
+                abandoned_cancel_errors: std::collections::HashMap::new(),
+                abandoned_cancelled: Mutex::new(Vec::new()),
+                abandoned_asked: Mutex::new(Vec::new()),
             }
         }
 
@@ -5237,7 +5484,7 @@ mod tests {
                 .collect())
         }
         async fn storage_info(&self) -> Result<StorageQuota, String> {
-            Err("unused".into())
+            self.quota.clone().ok_or_else(|| "unused".into())
         }
         async fn empty_object_versions(
             &self,
@@ -5251,6 +5498,27 @@ mod tests {
                 dry_run,
             ));
             Ok((7, 1234))
+        }
+        async fn list_abandoned_uploads(
+            &self,
+            path: &str,
+        ) -> Result<Option<Vec<AbandonedUpload>>, String> {
+            self.abandoned_asked.lock().unwrap().push(path.to_string());
+            match &self.abandoned {
+                None => Ok(None),
+                Some(Err(e)) => Err(e.clone()),
+                Some(Ok(list)) => Ok(Some(list.clone())),
+            }
+        }
+        async fn cancel_abandoned_upload(&self, id: &str) -> Result<(), String> {
+            if let Some(msg) = self.abandoned_cancel_errors.get(id) {
+                return Err(msg.clone());
+            }
+            self.abandoned_cancelled
+                .lock()
+                .unwrap()
+                .push(id.to_string());
+            Ok(())
         }
     }
 
@@ -6170,6 +6438,26 @@ mod tests {
         );
         assert_eq!(plain["cryptOverlay"], json!(null));
         assert_eq!(plain["protocolClass"], json!("SFTP"));
+    }
+
+    /// The list a model or an MCP client reads never carries a Telnyx API
+    /// key: a profile saved with the key as its user name, its address only
+    /// in the endpoint option, is listed with the key's label.
+    #[tokio::test]
+    async fn list_servers_never_shows_a_telnyx_key() {
+        let profile = ServerProfile::from_profile_json(&json!({
+            "id": "t", "name": "telnyx", "protocol": "s3", "host": "",
+            "providerId": "custom-s3", "username": "KEY123",
+            "options": {"endpoint": "https://us-central-1.telnyxcloudstorage.com"}
+        }))
+        .expect("profile");
+        let ctx = test_ctx_with_profiles(Arc::new(FakeBackend::sample()), vec![profile]);
+        let out = list_servers(&ctx, &json!({})).await.expect("list_servers");
+        assert_eq!(
+            out["servers"][0]["username"],
+            json!(crate::bridge_shared::telnyx_profile_label("KEY123"))
+        );
+        assert!(!out.to_string().contains("KEY123"), "{out}");
     }
 
     /// A transient lookup failure must not let a later successful write
@@ -7659,6 +7947,65 @@ mod tests {
         );
     }
 
+    /// The agent tools reach the provider without asking for its capability
+    /// flags, so a service with no versions has to refuse the calls itself.
+    /// Without that, Neon answers a list with one `null` version, which reads
+    /// as a history.
+    #[tokio::test]
+    async fn versions_and_trash_tools_say_when_the_service_has_no_versions() {
+        use crate::providers::s3::S3Provider;
+        use crate::providers::S3Config;
+
+        for (service, endpoint) in [
+            ("MEGA S4", "https://s3.eu-central-1.megas4.com"),
+            ("Filebase", "https://s3.filebase.io"),
+            ("Fastly", "https://us-east.object.fastlystorage.app"),
+            ("Neon", "https://br-x.storage.c-1.us-east-1.aws.neon.tech"),
+        ] {
+            let provider = S3Provider::new(S3Config {
+                endpoint: Some(endpoint.to_string()),
+                region: "us-east-1".to_string(),
+                access_key_id: "key".to_string(),
+                secret_access_key: secrecy::SecretString::from("secret".to_string()),
+                session_token: None,
+                role_arn: None,
+                role_external_id: None,
+                role_session_name: None,
+                role_duration_seconds: None,
+                role_mfa_serial: None,
+                role_mfa_token_code: None,
+                bucket: "test-bucket".to_string(),
+                prefix: None,
+                path_style: true,
+                storage_class: None,
+                sse_mode: None,
+                sse_kms_key_id: None,
+                verify_cert: true,
+                allow_cleartext_endpoint: false,
+                skip_dir_markers: false,
+                filen_desktop_bridge: false,
+            })
+            .unwrap();
+            let ctx = TestCtx {
+                backend: Arc::new(crate::ai_core::tauri_impl::TauriRemoteBackend::Temp {
+                    provider: tokio::sync::Mutex::new(Box::new(provider)),
+                }),
+                sink: NoopSink,
+                creds: NoopCreds::default(),
+                cancel: None,
+            };
+            let versions = remote_versions(&ctx, &json!({"server": "s", "path": "/a.txt"})).await;
+            let trash = remote_trash(&ctx, &json!({"server": "s"})).await;
+            for result in [versions, trash] {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains(service) && error.contains("versioning"),
+                    "{endpoint}: {error}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn trash_empty_defaults_to_dry_run() {
         let backend = Arc::new(FakeBackend::sample());
@@ -8011,6 +8358,40 @@ mod tests {
         assert_eq!(backend.deleted.lock().unwrap().len(), 1, "{report}");
     }
 
+    /// A file left out for its size is not a failure: AeroAgent stops a plan
+    /// on `hash_errors`, and one empty file was enough to count as one.
+    #[tokio::test]
+    async fn dedupe_counts_a_file_left_out_for_its_size_apart_from_an_error() {
+        let big = MAX_DEDUPE_FILE_BYTES + 1;
+        for (similarity, size, errors) in [
+            ("exact", big, 0),
+            ("non-identical", big, 0),
+            ("non-identical", 0, 0),
+            // Files that should be read and cannot: the download is missing.
+            ("exact", 4, 2),
+            ("non-identical", 4, 2),
+        ] {
+            let tree = std::collections::HashMap::from([(
+                "/root".to_string(),
+                vec![
+                    entry("/root/a.txt", false, size),
+                    entry("/root/b.txt", false, size),
+                ],
+            )]);
+            let backend = Arc::new(FakeBackend {
+                tree,
+                downloads: std::collections::HashMap::new(),
+                ..FakeBackend::sample()
+            });
+            let ctx = test_ctx(Arc::clone(&backend));
+            let args = json!({"server": "srv", "path": "/root", "similarity": similarity});
+            let report = dedupe(&ctx, &args).await.expect("dedupe runs");
+            let case = format!("{similarity}, {size} bytes: {report}");
+            assert_eq!(report["hash_errors"], errors, "{case}");
+            assert_eq!(report["skipped"], 2 - errors, "{case}");
+        }
+    }
+
     /// The same two listings sent cleanup through the same orphan once per
     /// level: it deleted it, then failed or deleted it again for every repeat.
     /// It is deleted once, and the looping folder is a scan error. An orphan
@@ -8036,6 +8417,186 @@ mod tests {
             assert_eq!(report["orphans"], 1, "{root}: {report}");
             assert_eq!(report["scan_errors"], scan_errors, "{root}: {report}");
         }
+    }
+
+    /// An abandoned upload fixture: `age_hours` back from now, or `None`
+    /// for the unknown start time B2 sometimes reports.
+    fn abandoned(id: &str, path: &str, age_hours: Option<f64>) -> AbandonedUpload {
+        AbandonedUpload {
+            id: id.to_string(),
+            path: path.to_string(),
+            started_at_millis: age_hours
+                .map(|h| chrono::Utc::now().timestamp_millis() - (h * 3_600_000.0) as i64),
+        }
+    }
+
+    /// A provider without the concept reports byte-identical output: no
+    /// `abandoned_*` key at all.
+    #[tokio::test]
+    async fn cleanup_adds_no_abandoned_keys_when_unsupported() {
+        let backend = Arc::new(FakeBackend::sample());
+        let ctx = test_ctx(backend);
+        let args = json!({"server": "srv", "path": "/root"});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert!(report.get("abandoned_uploads").is_none(), "{report}");
+        assert!(report.get("abandoned_files").is_none(), "{report}");
+        assert!(report.get("abandoned_min_age_secs").is_none(), "{report}");
+    }
+
+    /// A dry run lists every unfinished upload with its eligibility and
+    /// cancels nothing, even the proven-stale ones.
+    #[tokio::test]
+    async fn cleanup_dry_run_reports_abandoned_uploads_and_cancels_nothing() {
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Ok(vec![
+            abandoned("up-old", "/big/old.bin", Some(25.0)),
+            abandoned("up-new", "/big/new.bin", Some(1.0)),
+            abandoned("up-unknown", "/big/unknown.bin", None),
+        ]));
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(Arc::clone(&backend));
+        let args = json!({"server": "srv", "path": "/root"});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(report["abandoned_uploads"], 3, "{report}");
+        assert_eq!(report["abandoned_stale"], 1, "{report}");
+        assert_eq!(report["abandoned_min_age_secs"], 24 * 3600, "{report}");
+        assert_eq!(report["abandoned_files"][0]["path"], "/big/old.bin");
+        assert_eq!(report["abandoned_files"][0]["eligible"], true);
+        assert_eq!(report["abandoned_files"][1]["eligible"], false);
+        assert_eq!(report["abandoned_files"][2]["eligible"], false);
+        assert!(report.get("abandoned_cancelled").is_none(), "{report}");
+        assert!(
+            backend.abandoned_cancelled.lock().unwrap().is_empty(),
+            "a dry run cancelled an upload"
+        );
+    }
+
+    /// `min_age_hours` moves the threshold: the same 1-hour-old upload is
+    /// kept at the 24 h default and eligible at 30 minutes.
+    #[tokio::test]
+    async fn cleanup_min_age_hours_moves_the_abandoned_threshold() {
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Ok(vec![abandoned("up", "/big.bin", Some(1.0))]));
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(Arc::clone(&backend));
+        let args = json!({"server": "srv", "path": "/root", "min_age_hours": 0.5});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(report["abandoned_stale"], 1, "{report}");
+        assert_eq!(report["abandoned_min_age_secs"], 1800, "{report}");
+    }
+
+    /// An invalid `min_age_hours` used to clamp to zero and make every
+    /// upload eligible; it is now refused before any remote call, so a real
+    /// run cancels nothing.
+    #[tokio::test]
+    async fn cleanup_refuses_an_invalid_min_age_hours_and_cancels_nothing() {
+        for bad in [json!(-1), json!(-0.5), json!("24"), json!(1e300)] {
+            let mut backend = FakeBackend::sample();
+            backend.abandoned = Some(Ok(vec![abandoned("up", "/big.bin", Some(1.0))]));
+            let backend = Arc::new(backend);
+            let ctx = test_ctx(Arc::clone(&backend));
+            let args =
+                json!({"server": "srv", "path": "/root", "dry_run": false, "min_age_hours": bad});
+            let err = cleanup(&ctx, &args)
+                .await
+                .expect_err("invalid age is refused");
+            assert!(
+                matches!(err, ToolError::InvalidArgs { .. }),
+                "{bad}: {err:?}"
+            );
+            assert!(
+                backend.abandoned_cancelled.lock().unwrap().is_empty(),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A fractional threshold rounds up, never down to zero: 0.0001 h is
+    /// 1 s, so an upload started a moment ago stays and one 2 s old goes.
+    #[tokio::test]
+    async fn cleanup_rounds_a_fractional_min_age_up() {
+        assert_eq!(
+            abandoned_min_age_secs(&json!({"min_age_hours": 0.0001})).unwrap(),
+            1
+        );
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Ok(vec![
+            abandoned("up-fresh", "/big/fresh.bin", Some(0.1 / 3600.0)),
+            abandoned("up-old", "/big/old.bin", Some(2.0 / 3600.0)),
+        ]));
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(Arc::clone(&backend));
+        let args =
+            json!({"server": "srv", "path": "/root", "dry_run": false, "min_age_hours": 0.0001});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(report["abandoned_min_age_secs"], 1, "{report}");
+        assert_eq!(*backend.abandoned_cancelled.lock().unwrap(), ["up-old"]);
+    }
+
+    /// A real run cancels only the uploads proven stale, one by one, even
+    /// when the tree holds no `.aerotmp` orphan at all.
+    #[tokio::test]
+    async fn cleanup_real_run_cancels_only_stale_abandoned_uploads() {
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Ok(vec![
+            abandoned("up-old", "/big/old.bin", Some(48.0)),
+            abandoned("up-new", "/big/new.bin", Some(2.0)),
+            abandoned("up-unknown", "/big/unknown.bin", None),
+            abandoned("up-older", "/big/older.bin", Some(30.0)),
+        ]));
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(Arc::clone(&backend));
+        let args = json!({"server": "srv", "path": "/root", "dry_run": false});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(
+            *backend.abandoned_cancelled.lock().unwrap(),
+            ["up-old", "up-older"]
+        );
+        // The folder the user asked for is the one listed, not the root.
+        assert_eq!(*backend.abandoned_asked.lock().unwrap(), ["/root"]);
+        assert_eq!(report["abandoned_uploads"], 4, "{report}");
+        assert_eq!(report["abandoned_stale"], 2, "{report}");
+        assert_eq!(report["abandoned_cancelled"], 2, "{report}");
+        assert_eq!(report["abandoned_cancel_errors"], 0, "{report}");
+    }
+
+    /// A refused cancel is counted and the remaining uploads still run.
+    #[tokio::test]
+    async fn cleanup_counts_an_abandoned_cancel_error_and_continues() {
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Ok(vec![
+            abandoned("up-bad", "/big/bad.bin", Some(48.0)),
+            abandoned("up-good", "/big/good.bin", Some(30.0)),
+        ]));
+        backend
+            .abandoned_cancel_errors
+            .insert("up-bad".to_string(), "cancel refused".to_string());
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(Arc::clone(&backend));
+        let args = json!({"server": "srv", "path": "/root", "dry_run": false});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(*backend.abandoned_cancelled.lock().unwrap(), ["up-good"]);
+        assert_eq!(report["abandoned_cancelled"], 1, "{report}");
+        assert_eq!(report["abandoned_cancel_errors"], 1, "{report}");
+        assert_eq!(report["errors"][0]["abandoned_upload"], "/big/bad.bin");
+    }
+
+    /// A listing failure counts as one scan error; the `.aerotmp` result
+    /// still reports and no `abandoned_*` key appears.
+    #[tokio::test]
+    async fn cleanup_counts_an_abandoned_listing_error_as_a_scan_error() {
+        let mut backend = FakeBackend::sample();
+        backend.abandoned = Some(Err("list unfinished failed".to_string()));
+        let backend = Arc::new(backend);
+        let ctx = test_ctx(backend);
+        let args = json!({"server": "srv", "path": "/root"});
+        let report = cleanup(&ctx, &args).await.expect("cleanup runs");
+        assert_eq!(report["scan_errors"], 1, "{report}");
+        assert!(report.get("abandoned_uploads").is_none(), "{report}");
+        assert_eq!(
+            report["abandoned_error"], "list unfinished failed",
+            "{report}"
+        );
     }
 
     /// A listing that names a folder twice: the walk lists it once, and
@@ -8317,6 +8878,75 @@ mod tests {
             assert_eq!(report["scan_dirs"], dirs, "{case}: {report}");
             assert_eq!(report["scan_truncated"], refused > 0, "{case}: {report}");
         }
+    }
+
+    /// A service that reports no limit answers a total of 0. The tool says
+    /// null, under both names, in the scan and in `server_exec df`: 0 free
+    /// bytes reads as a full disk.
+    #[tokio::test]
+    async fn a_quota_without_a_limit_is_null_and_not_zero() {
+        let ctx = |total, available| {
+            test_ctx(Arc::new(FakeBackend {
+                quota: Some(StorageQuota {
+                    used: 26,
+                    total,
+                    available,
+                }),
+                ..FakeBackend::sample()
+            }))
+        };
+        let plain = json!({"server": "srv"});
+        let scan = json!({"server": "srv", "scan": true, "path": "/root"});
+        for tool in ["aeroftp_storage_quota", "remote_storage_quota"] {
+            let quota = dispatch_remote_tool(&ctx(0, 0), tool, &plain)
+                .await
+                .unwrap();
+            assert_eq!(
+                quota,
+                json!({"server": "srv", "scanned": false, "used_bytes": 26,
+                       "total_bytes": null, "free_bytes": null}),
+                "{tool}"
+            );
+            let scanned = dispatch_remote_tool(&ctx(0, 0), tool, &scan).await.unwrap();
+            assert_eq!(scanned["used_bytes"], 600, "{tool}: {scanned}");
+            for field in ["total_bytes", "used_percent", "total_source"] {
+                assert_eq!(scanned.get(field), Some(&Value::Null), "{tool}: {field}");
+            }
+        }
+        let df = json!({"server": "srv", "operation": "df"});
+        let df = dispatch_remote_tool(&ctx(0, 0), "server_exec", &df)
+            .await
+            .unwrap();
+        assert_eq!(df.get("free_bytes"), Some(&Value::Null), "{df}");
+
+        // A quota read that fails is an error, and a scan goes on without the
+        // limit: null, as when there is none, and never 0.
+        let refused = test_ctx(Arc::new(FakeBackend::sample()));
+        dispatch_remote_tool(&refused, "aeroftp_storage_quota", &plain)
+            .await
+            .expect_err("a refused read is no answer");
+        let scanned = dispatch_remote_tool(&refused, "aeroftp_storage_quota", &scan)
+            .await
+            .unwrap();
+        assert_eq!(scanned["used_bytes"], 600, "{scanned}");
+        for field in ["total_bytes", "used_percent", "total_source"] {
+            assert_eq!(scanned.get(field), Some(&Value::Null), "{field}");
+        }
+        assert_eq!(scanned.get("free_bytes"), None, "{scanned}");
+
+        // A real limit keeps its figures, a full account included.
+        let full = dispatch_remote_tool(&ctx(26, 0), "aeroftp_storage_quota", &plain)
+            .await
+            .unwrap();
+        assert_eq!(
+            (&full["total_bytes"], &full["free_bytes"]),
+            (&json!(26), &json!(0))
+        );
+        let scanned = dispatch_remote_tool(&ctx(1200, 600), "aeroftp_storage_quota", &scan)
+            .await
+            .unwrap();
+        assert_eq!(scanned["used_percent"], 50.0, "{scanned}");
+        assert_eq!(scanned["total_source"], "api", "{scanned}");
     }
 
     #[tokio::test]

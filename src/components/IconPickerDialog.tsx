@@ -3,6 +3,8 @@ import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { pickFile } from '../utils/pickPath';
+import { useTakeFocus } from '../hooks/useTakeFocus';
+import { useEscapeClose } from '../hooks/useEscapeClose';
 import { readFile } from '@tauri-apps/plugin-fs';
 import { Image as ImageIcon, Upload, Trash2, X, Search, PencilLine } from 'lucide-react';
 import { PROVIDER_LOGOS } from './ProviderLogos';
@@ -24,17 +26,19 @@ import { useDraggableModal } from '../hooks/useDraggableModal';
  */
 const POPULARITY_PRIORITY: Record<string, number> = {
     // Protocols
-    'ftp-generic': 0, 'sftp-generic': 1, 'azure-generic': 2, 'hetzner-storage-box': 3,
+    'ftp-generic': 0, 'sftp-generic': 1, 'azure-generic': 2, 'hetzner-storage-box': 3, 'dosya-sftp': 4,
     // Object storage
     'custom-s3': 0, 'amazon-s3': 1, 'google-cloud-storage': 2, 'cloudflare-r2': 3,
     'minio': 4, 'storj': 5, 'backblaze': 6, 'wasabi': 7, 'idrive-e2': 8,
     'mega-s4': 9, 'digitalocean-spaces': 10, 'filebase': 11, 'tigris': 12, 'fastly': 13, 'coritan': 14,
+    'dosya-s3': 15, 'strg': 16, 'telnyx': 17, 'edge-storage': 18, 'altare-u3': 19,
     // WebDAV
-    'custom-webdav': 0, 'nextcloud': 1, 'koofr-webdav': 2, 'felicloud': 3, 'tabdigital': 4, 'seafile': 5,
+    'custom-webdav': 0, 'nextcloud': 1, 'koofr-webdav': 2, 'felicloud': 3, 'tabdigital': 4, 'seafile': 5, 'murena': 6,
+    'dosya-webdav': 7, 'gmx-webdav': 8, 'mailcom-webdav': 9,
     // Cloud
     'googledrive': 0, 'dropbox': 1, 'onedrive': 2, 'mega': 3, 'box': 4,
     'pcloud': 5, 'koofr-cloud': 6, 'kdrive': 7, 'filen': 8, 'internxt': 9,
-    'jottacloud': 10, 'zohoworkdrive': 11,
+    'jottacloud': 10, 'zohoworkdrive': 11, 'dosya': 12,
     // Developer
     'github': 0, 'gitlab': 1, 'sourceforge': 2,
     // Media
@@ -514,16 +518,19 @@ export function IconPickerDialog({ onSelect, onClose, currentIcon, detectedFavic
         }
     }, [uploading, ingestIconBytes]);
 
-    // Esc closes
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [onClose]);
+    // Opened over another dialog (the avatar editor), the picker takes focus.
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useTakeFocus(dialogRef);
+
+    // Esc closes the picker, not the dialog it opened over (see useEscapeClose).
+    const onDialogKeyDown = useEscapeClose(dialogRef, onClose);
 
     return (
         <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
+            ref={dialogRef}
+            tabIndex={-1}
+            onKeyDown={onDialogKeyDown}
+            className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 focus:outline-none"
             role="dialog"
             aria-modal="true"
             aria-label={t('iconPicker.title')}

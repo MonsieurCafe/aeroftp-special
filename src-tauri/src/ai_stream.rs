@@ -7,14 +7,12 @@
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::AppHandle;
 
-use crate::ai::{
-    sanitize_error_message, truncate_safe, AIProviderType, AIRequest, AIToolCall, AI_STREAM_CLIENT,
-};
+use crate::ai::{provider_error_text, AIProviderType, AIRequest, AIToolCall, AI_STREAM_CLIENT};
 use crate::ai_core::EventSink;
 
 /// Registry of active streams that can be cancelled by stream_id.
@@ -106,8 +104,506 @@ mod stream_registration_tests {
     }
 }
 
-/// Maximum SSE buffer size (50 MB) to prevent unbounded memory growth
-const MAX_BUFFER_SIZE: usize = 50 * 1024 * 1024;
+#[cfg(test)]
+mod reply_end_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Default)]
+    struct Chunks(Mutex<Vec<StreamChunk>>);
+    impl EventSink for Chunks {
+        fn emit_stream_chunk(&self, _: &str, chunk: &StreamChunk) {
+            self.0.lock().unwrap().push(chunk.clone());
+        }
+        fn emit_tool_progress(&self, _: &crate::ai_core::ToolProgress) {}
+        fn emit_app_control(&self, _: &str, _: &serde_json::Value) {}
+    }
+
+    /// A request to `model`, and the server that answers it with `body` and
+    /// closes the connection.
+    async fn asked(
+        provider: &str,
+        model: &str,
+        body: &str,
+    ) -> (AIRequest, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let server = tokio::spawn(async move {
+            let mut socket = loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                // The whole request first: closing on unread bytes resets the connection.
+                let mut request = Vec::new();
+                let mut part = [0; 4096];
+                let head = loop {
+                    let read = socket.read(&mut part).await.unwrap();
+                    request.extend_from_slice(&part[..read]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let Some((head, sent)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length: usize = head
+                        .split_once("content-length: ")
+                        .and_then(|(_, rest)| rest.lines().next()?.trim().parse().ok())
+                        .unwrap_or(0);
+                    if read == 0 || sent.len() >= length {
+                        break head.to_string();
+                    }
+                };
+                // Ollama is asked about its context window before the chat.
+                if !head.contains("/api/ps") && !head.contains("/api/show") {
+                    break socket;
+                }
+                let nothing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                socket.write_all(nothing.as_bytes()).await.unwrap();
+            };
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            // The reader may have left already, when it refuses the reply.
+            let _ = socket.shutdown().await;
+        });
+        let request: AIRequest = serde_json::from_value(serde_json::json!({
+            "provider_type": provider, "model": model, "api_key": "fixture-key",
+            "base_url": format!("http://{address}"),
+            "messages": [{"role": "user", "content": "hello"}],
+        }))
+        .unwrap();
+        (request, server)
+    }
+
+    /// The outcome and the chunks of a reply whose body is `body`, after which
+    /// the server closes the connection.
+    async fn reply(provider: &str, body: &str) -> (Result<(), String>, Vec<StreamChunk>) {
+        reply_of(provider, "fixture", body).await
+    }
+
+    async fn reply_of(
+        provider: &str,
+        model: &str,
+        body: &str,
+    ) -> (Result<(), String>, Vec<StreamChunk>) {
+        let (request, server) = asked(provider, model, body).await;
+        let sink = Chunks::default();
+        let id = format!("reply-end-test-{}", uuid::Uuid::new_v4());
+        let result = ai_chat_stream_with_sink(&sink, request, &id).await;
+        server.await.unwrap();
+        (result, sink.0.into_inner().unwrap())
+    }
+
+    const CUT: &str = "The connection closed before the reply was complete";
+
+    /// The text of a reply in each format, then what its provider ends it with.
+    const FORMATS: [(&str, &str, &str); 8] = [
+        (
+            "custom",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"half\"},\"finish_reason\":null}]}\n",
+            "data: [DONE]\n",
+        ),
+        // Without the last event some servers leave out, and without a last newline.
+        (
+            "custom",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+        ),
+        (
+            "custom",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n",
+            "data: [DONE]",
+        ),
+        (
+            "anthropic",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n",
+            "data: {\"type\":\"message_stop\"}\n",
+        ),
+        // The reason alone, and the same without a last newline.
+        (
+            "anthropic",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n",
+        ),
+        (
+            "anthropic",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+        ),
+        (
+            "google",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}]}}]}\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n",
+        ),
+        (
+            "ollama",
+            "{\"message\":{\"content\":\"half\"},\"done\":false}\n",
+            "{\"message\":{\"content\":\"\"},\"done\":true}\n",
+        ),
+    ];
+
+    /// The chat showed a reply whose connection had closed half way as if it
+    /// were whole, or an empty one, without a word.
+    #[tokio::test]
+    async fn a_reply_that_breaks_off_is_an_error_and_a_whole_one_is_not() {
+        for (provider, text, end) in FORMATS {
+            let (result, chunks) = reply(provider, text).await;
+            assert_eq!(result, Err(CUT.to_string()), "{provider}: {text}");
+            assert_eq!(chunks[0].content, "half", "{provider}");
+            let last = chunks.last().unwrap();
+            assert!(last.done, "{provider}");
+            assert_eq!(last.content, format!("Error: {CUT}"), "{provider}");
+
+            let (result, chunks) = reply(provider, &format!("{text}{end}")).await;
+            assert_eq!(result, Ok(()), "{provider}: {end}");
+            let said: String = chunks.iter().map(|chunk| chunk.content.as_str()).collect();
+            assert_eq!(said, "half", "{provider}: {end}");
+            // Without a last chunk the chat waits until its timeout.
+            assert_eq!(
+                chunks.iter().filter(|chunk| chunk.done).count(),
+                1,
+                "{provider}: {end}"
+            );
+        }
+    }
+
+    /// A call in the format of `provider`, its arguments as the server wrote
+    /// them, and the end of a reply that asks for a tool.
+    fn call(provider: &str, arguments: &str, end: &str) -> String {
+        let events = if provider == "anthropic" {
+            vec![
+                serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "c", "name": "local_list", "input": {}}}),
+                serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": arguments}}),
+            ]
+        } else {
+            vec![
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "local_list", "arguments": arguments}}]}}]}),
+            ]
+        };
+        let events: String = events
+            .iter()
+            .map(|event| format!("data: {event}\n"))
+            .collect();
+        format!("{events}{end}")
+    }
+
+    /// Its arguments did not parse, and the call ran with none: a list or a
+    /// delete of whatever the tool takes by itself.
+    #[tokio::test]
+    async fn a_tool_call_that_breaks_off_is_not_run() {
+        let broken = "{\"path\": \"/a";
+        let (result, chunks) = reply("custom", &call("custom", broken, "")).await;
+        assert_eq!(result, Err(CUT.to_string()));
+        assert!(chunks.iter().all(|chunk| chunk.tool_calls.is_none()));
+
+        // The two ways each reader ends a reply: its last event, and the close.
+        for (provider, end) in [
+            ("custom", "data: [DONE]\n"),
+            (
+                "custom",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n",
+            ),
+            ("anthropic", "data: {\"type\":\"message_stop\"}\n"),
+            (
+                "anthropic",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n",
+            ),
+        ] {
+            let (result, chunks) = reply(provider, &call(provider, broken, end)).await;
+            let error = result.expect_err(end);
+            assert!(
+                error.contains("local_list") && error.contains("not run"),
+                "{end}: {error}"
+            );
+            assert!(
+                chunks.iter().all(|chunk| chunk.tool_calls.is_none()),
+                "{end}"
+            );
+            assert_eq!(chunks.iter().filter(|chunk| chunk.done).count(), 1, "{end}");
+
+            // Whole ones run, and a tool that takes nothing can say so in its way.
+            for (arguments, want) in [
+                ("{\"path\": \"/a\"}", serde_json::json!({"path": "/a"})),
+                (
+                    "\"{\\\"path\\\": \\\"/a\\\"}\"",
+                    serde_json::json!({"path": "/a"}),
+                ),
+                ("", serde_json::json!({})),
+                ("null", serde_json::json!({})),
+            ] {
+                let (result, chunks) = reply(provider, &call(provider, arguments, end)).await;
+                // At the limit nothing tells it from a call cut after its name.
+                let limit = end.contains("length") || end.contains("max_tokens");
+                if limit && want == serde_json::json!({}) {
+                    let error = result.expect_err(end);
+                    assert!(error.contains("local_list"), "{end}: {error}");
+                    assert!(chunks.iter().all(|chunk| chunk.tool_calls.is_none()));
+                    continue;
+                }
+                assert_eq!(result, Ok(()), "{end}: {arguments}");
+                let ran = chunks.iter().find_map(|chunk| chunk.tool_calls.as_ref());
+                assert_eq!(ran.expect(end)[0].arguments, want, "{end}: {arguments}");
+            }
+        }
+    }
+
+    /// A reply cut at the limit just after the name of a tool ran it with its
+    /// defaults. One that ended by itself can call a tool that takes nothing.
+    #[tokio::test]
+    async fn a_call_without_arguments_does_not_run_when_the_limit_cut_the_reply() {
+        let call = |arguments: serde_json::Value| serde_json::json!([{"index": 0, "id": "c", "function": {"name": "local_list", "arguments": arguments}}]);
+        let ends = [
+            ("custom", "length", "stop"),
+            ("custom", "model_length", "tool_calls"),
+            ("anthropic", "max_tokens", "tool_use"),
+            ("anthropic", "model_context_window_exceeded", "end_turn"),
+            ("google", "MAX_TOKENS", "STOP"),
+            ("ollama", "length", "stop"),
+        ];
+        for (provider, limit, own) in ends {
+            for (reason, given, streamed) in [limit, own].into_iter().flat_map(|reason| {
+                [(false, true), (false, false), (true, true), (true, false)]
+                    .map(|(given, streamed)| (reason, given, streamed))
+            }) {
+                let arguments = if given {
+                    serde_json::json!({"path": "/a"})
+                } else {
+                    serde_json::json!({})
+                };
+                let body = match (provider, streamed) {
+                    ("custom", true) => {
+                        let text = if given { arguments.to_string() } else { String::new() };
+                        format!("data: {}\n", serde_json::json!({"choices": [{"delta": {"tool_calls": call(text.into())}, "finish_reason": reason}]}))
+                    }
+                    ("custom", false) => serde_json::json!({"choices": [{"message": {"tool_calls": call(arguments.clone())}, "finish_reason": reason}]}).to_string(),
+                    ("anthropic", true) => [
+                        serde_json::json!({"type": "content_block_start", "content_block": {"type": "tool_use", "id": "c", "name": "local_list", "input": arguments}}),
+                        serde_json::json!({"type": "content_block_stop"}),
+                        serde_json::json!({"type": "message_delta", "delta": {"stop_reason": reason}}),
+                        serde_json::json!({"type": "message_stop"}),
+                    ]
+                    .map(|event| format!("data: {event}\n"))
+                    .concat(),
+                    ("anthropic", false) => serde_json::json!({"content": [{"type": "tool_use", "id": "c", "name": "local_list", "input": arguments}], "stop_reason": reason}).to_string(),
+                    ("google", _) => {
+                        let reply = serde_json::json!({"candidates": [{"content": {"parts": [{"functionCall": {"name": "local_list", "args": arguments}}]}, "finishReason": reason}]});
+                        if streamed { format!("data: {reply}\n") } else { reply.to_string() }
+                    }
+                    _ => serde_json::json!({"message": {"content": "", "tool_calls": call(arguments.clone())}, "done": true, "done_reason": reason}).to_string() + "\n",
+                };
+                let case = format!("{provider}, streamed: {streamed}: {body}");
+                let ran = if streamed {
+                    let (result, chunks) = reply(provider, &body).await;
+                    let calls = chunks.into_iter().find_map(|chunk| chunk.tool_calls);
+                    assert_eq!(result.is_ok(), calls.is_some(), "{case}");
+                    result.map(|()| calls.unwrap())
+                } else {
+                    let (request, server) = asked(provider, "fixture", &body).await;
+                    let answer = crate::ai::call_ai(request).await;
+                    server.abort();
+                    answer
+                        .map(|answer| answer.tool_calls.expect("the call"))
+                        .map_err(|error| error.to_string())
+                };
+                if reason == limit && !given {
+                    let error = ran.expect_err(&case);
+                    assert!(
+                        error.contains("local_list") && error.contains("token limit"),
+                        "{case}: {error}"
+                    );
+                } else {
+                    assert_eq!(ran.expect(&case)[0].arguments, arguments, "{case}");
+                }
+            }
+        }
+    }
+
+    /// Stop reached only a reply already being written: before it, the user
+    /// waited for the whole refusal, and for the second request after it.
+    #[tokio::test]
+    async fn a_stop_before_the_first_answer_ends_the_wait_and_asks_nothing_more() {
+        // The two that can ask twice are stopped in the middle of the refusal.
+        for (provider, refusal, begun) in [
+            ("custom", "temperature is not supported", true),
+            ("ollama", "does not support tools", true),
+            ("anthropic", "no", false),
+            ("google", "no", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let request: AIRequest = serde_json::from_value(serde_json::json!({
+                "provider_type": provider, "model": "fixture", "api_key": "fixture-key",
+                "base_url": format!("http://{}", listener.local_addr().unwrap()),
+                "messages": [{"role": "user", "content": "hello"}], "temperature": 0.3,
+                "tools": [{"name": "t", "description": "d", "parameters": {"type": "object"}}],
+            }))
+            .unwrap();
+            let sink = Chunks::default();
+            let id = format!("stop-test-{}", uuid::Uuid::new_v4());
+            let slow = async {
+                // Ollama is asked about its context window before the chat.
+                let mut chat = loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut part = [0; 4096];
+                    let read = socket.read(&mut part).await.unwrap();
+                    let head = String::from_utf8_lossy(&part[..read]).to_string();
+                    if !head.contains("/api/ps") && !head.contains("/api/show") {
+                        break socket;
+                    }
+                };
+                let start = format!(
+                    "HTTP/1.1 400 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    refusal.len()
+                );
+                let (before, after) = if begun {
+                    (start, refusal.to_string())
+                } else {
+                    (String::new(), start + refusal)
+                };
+                chat.write_all(before.as_bytes()).await.unwrap();
+                ai_cancel_stream(id.clone()).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                let _ = chat.write_all(after.as_bytes()).await;
+                let again = std::time::Duration::from_millis(200);
+                tokio::time::timeout(again, listener.accept()).await.is_ok()
+            };
+            let (result, asked_again) =
+                tokio::join!(ai_chat_stream_with_sink(&sink, request, &id), slow);
+            assert_eq!(result, Ok(()), "{provider}");
+            assert!(!asked_again, "{provider}");
+            let chunks = sink.0.into_inner().unwrap();
+            assert_eq!(chunks.len(), 1, "{provider}: {chunks:?}");
+            assert!(chunks[0].done && chunks[0].content.is_empty(), "{provider}");
+        }
+    }
+
+    /// The same for a reply that comes in one piece.
+    #[tokio::test]
+    async fn a_whole_reply_with_a_broken_call_does_not_run_it() {
+        for (arguments, runs) in [("{\"path\": \"/a", false), ("{\"path\": \"/a\"}", true)] {
+            let body = serde_json::json!({"choices": [{"message": {"content": null, "tool_calls": [
+                {"id": "c", "type": "function", "function": {"name": "local_list", "arguments": arguments}}
+            ]}, "finish_reason": "tool_calls"}]});
+            let (request, server) = asked("custom", "fixture", &body.to_string()).await;
+            let result = crate::ai::call_ai(request).await;
+            server.await.unwrap();
+            match result {
+                Ok(reply) => {
+                    assert!(runs, "{arguments}");
+                    let calls = reply.tool_calls.expect("the call");
+                    assert_eq!(calls[0].arguments, serde_json::json!({"path": "/a"}));
+                }
+                Err(error) => {
+                    assert!(!runs, "{error}");
+                    assert!(error.to_string().contains("local_list"), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_the_user_stopped_runs_no_tool() {
+        let calls = [PartialToolCall {
+            name: "local_list".into(),
+            arguments: "{\"path\": \"/a".into(),
+            ..Default::default()
+        }];
+        let stopped = finished_calls(&calls, false, &AtomicBool::new(true));
+        assert!(stopped.expect("not an error").is_none());
+        assert!(finished_calls(&calls, false, &AtomicBool::new(false)).is_err());
+    }
+
+    /// Stops its reply at the first text, with the rest of it already arrived.
+    #[derive(Default)]
+    struct Stopping(Chunks);
+    impl EventSink for Stopping {
+        fn emit_stream_chunk(&self, id: &str, chunk: &StreamChunk) {
+            if let Some(cancel) = ACTIVE_STREAMS.lock().unwrap().get(id) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.0.emit_stream_chunk(id, chunk);
+        }
+        fn emit_tool_progress(&self, _: &crate::ai_core::ToolProgress) {}
+        fn emit_app_control(&self, _: &str, _: &serde_json::Value) {}
+    }
+
+    #[tokio::test]
+    async fn a_call_that_cannot_be_read_is_no_error_after_a_stop() {
+        let text = "data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n";
+        let odd = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"one\",\"function\":{\"name\":\"local_list\",\"arguments\":7}}]}}]}";
+        for body in [
+            format!("{text}{odd}\ndata: [DONE]\n"),
+            format!("{text}{odd}"),
+        ] {
+            let (request, server) = asked("custom", "fixture", &body).await;
+            let sink = Stopping::default();
+            let id = format!("stopped-test-{}", uuid::Uuid::new_v4());
+            let result = ai_chat_stream_with_sink(&sink, request, &id).await;
+            server.await.unwrap();
+            assert_eq!(result, Ok(()), "{body}");
+            let chunks = sink.0 .0.into_inner().unwrap();
+            let said: String = chunks.iter().map(|chunk| chunk.content.as_str()).collect();
+            assert_eq!(said, "half", "{body}");
+            assert!(chunks.iter().all(|chunk| chunk.tool_calls.is_none()));
+            // Without the stop it is an error.
+            assert!(reply("custom", &body).await.0.is_err(), "{body}");
+        }
+    }
+
+    /// The error was sent as the text of a reply that had ended well, with the
+    /// calls it had begun.
+    #[tokio::test]
+    async fn a_reply_too_long_to_read_is_an_error() {
+        for (provider, text, _) in FORMATS {
+            let body = format!("{text}{}", "x".repeat(MAX_BUFFER_SIZE + 1));
+            let (result, chunks) = reply(provider, &body).await;
+            let error = result.expect_err(provider);
+            assert!(error.contains("exceeded 50MB limit"), "{provider}: {error}");
+            let last = chunks.last().unwrap();
+            assert_eq!(last.content, format!("Error: {error}"), "{provider}");
+            assert_eq!(
+                chunks.iter().filter(|chunk| chunk.done).count(),
+                1,
+                "{provider}"
+            );
+        }
+    }
+
+    /// The limit fell in a call and the connection closed before `message_stop`:
+    /// the error said only that the reply was not complete.
+    #[tokio::test]
+    async fn a_call_cut_by_the_limit_says_so_without_the_last_event() {
+        let end = |reason: &str| {
+            format!(
+                "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{reason}\"}}}}\n"
+            )
+        };
+        let cut = call("anthropic", "{\"path\": \"/a", &end("max_tokens"));
+        let (result, chunks) = reply_of("anthropic", "claude-opus-5-5", &cut).await;
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("token limit") && error.contains("local_list"),
+            "{error}"
+        );
+        assert!(chunks.iter().all(|chunk| chunk.tool_calls.is_none()));
+        // Another reason is not blamed on the limit.
+        let other = call("anthropic", "{\"path\": \"/a", &end("tool_use"));
+        let (result, _) = reply_of("anthropic", "claude-opus-5-5", &other).await;
+        assert!(!result.unwrap_err().contains("token limit"));
+    }
+
+    #[test]
+    fn a_reply_the_user_stopped_or_gemini_blocked_did_not_break_off() {
+        assert!(reply_end(false, &AtomicBool::new(true)).is_ok());
+        assert!(reply_end(false, &AtomicBool::new(false)).is_err());
+        assert!(gemini_finished(
+            &serde_json::json!({"promptFeedback": {"blockReason": "SAFETY"}})
+        ));
+        assert!(!gemini_finished(
+            &serde_json::json!({"candidates": [{"finishReason": ""}]})
+        ));
+    }
+}
+
+/// Maximum SSE buffer size (50 MB) to prevent unbounded memory growth. The tests
+/// reach it with one megabyte.
+const MAX_BUFFER_SIZE: usize = if cfg!(test) { 1 } else { 50 } * 1024 * 1024;
 
 /// Polls the cancel flag every 200ms. Resolves when cancellation is requested.
 /// Used inside `tokio::select!` so that a stuck `stream.next().await` does not
@@ -118,8 +614,31 @@ pub(crate) async fn wait_for_cancel(cancel: &AtomicBool) {
     }
 }
 
+/// Waits for the first answer of a provider unless the user stops before it
+/// comes: a slow refusal, or a model being loaded, takes minutes. `None` once
+/// stopped, with the last chunk sent as for a reply stopped while it is written.
+async fn unless_stopped<T>(
+    cancel: &AtomicBool,
+    sink: &dyn EventSink,
+    stream_id: &str,
+    answer: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel) => {
+            let last = StreamChunk { done: true, ..StreamChunk::default() };
+            sink.emit_stream_chunk(stream_id, &last);
+            None
+        }
+        answer = answer => Some(answer),
+    }
+}
+
+/// App-control event: the model runs without the tools it was offered.
+pub const TOOLS_REFUSED: &str = "ai-tools-refused";
+
 /// Stream chunk emitted to frontend
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct StreamChunk {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_turn: Option<crate::ai_native::NativeTurn>,
@@ -128,7 +647,7 @@ pub struct StreamChunk {
     pub tool_calls: Option<Vec<AIToolCall>>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
-    /// Extended thinking delta text (Anthropic only)
+    /// Reasoning text, from the providers that send it apart
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
     /// True when a thinking block has finished
@@ -162,6 +681,35 @@ pub async fn ai_chat_stream(
     ai_chat_stream_with_sink(&sink, request, &stream_id).await
 }
 
+/// Holds back an answer whose calls could not go back with their results: once
+/// they have run, the next request would be refused and the results lost.
+struct TurnGate<'a> {
+    sink: &'a dyn EventSink,
+    request: &'a AIRequest,
+    refused: Mutex<Option<String>>,
+}
+
+impl EventSink for TurnGate<'_> {
+    fn emit_stream_chunk(&self, stream_id: &str, chunk: &StreamChunk) {
+        match crate::ai_native::fits_history(
+            self.request,
+            chunk.native_turn.as_ref(),
+            chunk.tool_calls.as_ref(),
+        ) {
+            Ok(()) => self.sink.emit_stream_chunk(stream_id, chunk),
+            Err(error) => *self.refused.lock().unwrap() = Some(error.to_string()),
+        }
+    }
+
+    fn emit_tool_progress(&self, progress: &crate::ai_core::ToolProgress) {
+        self.sink.emit_tool_progress(progress);
+    }
+
+    fn emit_app_control(&self, event_name: &str, payload: &serde_json::Value) {
+        self.sink.emit_app_control(event_name, payload);
+    }
+}
+
 /// Backend-agnostic streaming: works with any EventSink (GUI or CLI).
 pub async fn ai_chat_stream_with_sink(
     sink: &dyn EventSink,
@@ -170,6 +718,8 @@ pub async fn ai_chat_stream_with_sink(
 ) -> Result<(), String> {
     crate::ai::validate_provider_endpoint(&request.provider_type, &request.base_url)
         .map_err(|e| e.to_string())?;
+    let mut request = request;
+    request.base_url = crate::ai::provider_base_url(&request.provider_type, &request.base_url);
     crate::ai_native::validate_history(&request).map_err(|e| e.to_string())?;
     // Register a cancellation flag for this stream
     let cancel = Arc::new(AtomicBool::new(false));
@@ -183,12 +733,18 @@ pub async fn ai_chat_stream_with_sink(
     };
 
     // Clamp top_p to [0.0, 1.0], top_k to [1, 500], and thinking_budget to [0, 128000]
-    let mut request = request;
     request.top_p = request.top_p.map(|v| v.clamp(0.0, 1.0));
     request.top_k = request.top_k.map(|v| v.clamp(1, 500));
     request.thinking_budget = request.thinking_budget.map(|v| v.clamp(0, 128_000));
 
     let client = &*AI_STREAM_CLIENT;
+    let out = sink;
+    let gate = TurnGate {
+        sink,
+        request: &request,
+        refused: Mutex::new(None),
+    };
+    let sink = &gate;
 
     let result = if crate::ai_native::modern_anthropic(&request)
         || crate::ai_native::modern_chat(&request)
@@ -216,12 +772,13 @@ pub async fn ai_chat_stream_with_sink(
     // Deregister stream
     drop(registration);
 
-    match result {
+    let refused = gate.refused.lock().unwrap().take();
+    match result.and_then(|()| refused.map_or(Ok(()), |error| Err(error.into()))) {
         Ok(()) => Ok(()),
         Err(e) => {
-            // Sanitize error message to prevent API key leakage in streamed error events
-            let safe_msg = sanitize_error_message(&e.to_string());
-            sink.emit_stream_chunk(
+            // The provider's words can repeat the key.
+            let safe_msg = provider_error_text(&e.to_string(), request.api_key.as_deref(), 2000);
+            out.emit_stream_chunk(
                 stream_id,
                 &StreamChunk {
                     native_turn: None,
@@ -295,7 +852,7 @@ async fn stream_openai_responses(
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| truncate_safe(&body, 500).to_string());
+            .unwrap_or_else(|| provider_error_text(&body, Some(api_key), 500));
         return Err(format!("HTTP {}: {}", status, detail).into());
     }
 
@@ -373,6 +930,451 @@ async fn stream_openai_responses(
     crate::openai_responses::responses_stream_end(cancelled, state.completed()).map_err(Into::into)
 }
 
+/// A provider names why a reply ended in its last event; before that the field
+/// is missing, null or empty.
+fn says_finished(reason: &serde_json::Value) -> bool {
+    reason.as_str().is_some_and(|reason| !reason.is_empty())
+}
+
+/// A prompt Gemini blocks is answered without a candidate that could end.
+fn gemini_finished(event: &serde_json::Value) -> bool {
+    says_finished(&event["candidates"][0]["finishReason"])
+        || says_finished(&event["promptFeedback"]["blockReason"])
+}
+
+/// `ended`: the provider said that the reply was over. A body that stops before
+/// that is a connection closed early: it is an error, and no tool call it had
+/// begun is run.
+fn reply_end(
+    ended: bool,
+    cancel: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if ended || cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    Err("The connection closed before the reply was complete".into())
+}
+
+/// Whether an event says that the reply was cut at the limit.
+fn says_cut(reason: &serde_json::Value) -> bool {
+    crate::ai_native::cut_short(reason.as_str())
+}
+
+/// The calls of a finished reply, `cut` at the limit or not. One whose arguments
+/// are not whole stops them all, and a reply the user stopped runs none.
+fn finished_calls<'a>(
+    calls: impl IntoIterator<Item = &'a PartialToolCall>,
+    cut: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<AIToolCall>>, String> {
+    let mut calls = calls.into_iter().peekable();
+    if calls.peek().is_none() || cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    calls
+        .map(|call| {
+            Ok(AIToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: crate::ai_native::whole_arguments(&call.name, &call.arguments)?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|calls| crate::ai_native::uncut_calls(cut, Some(calls)))
+}
+
+/// The pieces of the tool calls of a Chat Completions stream, one list for each
+/// delta. They are put together once the reply is over: a piece without a place
+/// can be told only by what comes after it.
+type CallPieces = Vec<Vec<serde_json::Value>>;
+
+/// Sets the pieces of `parsed` aside. An empty list is no delta of calls: the
+/// next piece goes on with the call before it.
+fn keep_pieces(pieces: &mut CallPieces, parsed: &mut serde_json::Value) {
+    let calls = parsed.pointer_mut("/choices/0/delta/tool_calls");
+    if let Some(calls) = calls.and_then(serde_json::Value::as_array_mut) {
+        if !calls.is_empty() {
+            pieces.push(std::mem::take(calls));
+        }
+    }
+}
+
+/// A call as [`place_calls`] finds it out, piece by piece.
+#[derive(Default)]
+struct FoundCall {
+    name: String,
+    arguments: String,
+    /// Every id its pieces had.
+    ids: Vec<String>,
+    /// A delta had pieces of this call and of another.
+    together: bool,
+    /// Its arguments could have filled another call as well.
+    guessed_arguments: bool,
+}
+
+fn not_told_apart(tool: &str) -> String {
+    let tool = if tool.is_empty() { "a tool" } else { tool };
+    format!("The calls to {tool} cannot be told apart, so none was run.")
+}
+
+/// Writes in every piece the place of its call, when a server left out any.
+///
+/// An id is the id of one call, unless the server shows that it gives one to
+/// every piece: none comes back, and one is on a piece that is no call alone.
+/// Or it gives one to every call: two places it says, or two tools, are two.
+/// What can be read as one call and as two is an error, so nothing runs.
+fn place_calls(deltas: &mut CallPieces) -> Result<(), String> {
+    use crate::ai_native::{arguments_text, empty_call, repeats_arguments, whole_arguments};
+    let id_of = |piece: &serde_json::Value| piece["id"].as_str().unwrap_or_default().to_owned();
+    let name_of = |piece: &serde_json::Value| {
+        let name = piece["function"]["name"].as_str();
+        name.unwrap_or_default().to_owned()
+    };
+    // What cannot be read is an error later, in `add_calls`.
+    let text_of = |piece: &serde_json::Value| {
+        let sent = &piece["function"]["arguments"];
+        let text = arguments_text("", "", sent).unwrap_or_else(|_| sent.to_string());
+        Some(text).filter(|text| !text.trim().is_empty())
+    };
+    let whole = |text: &str| whole_arguments("a tool", text).is_ok();
+    let contained = |first: &str, second: &Option<String>| {
+        let fields = |text: &str| whole_arguments("a tool", text).ok();
+        let second = second.as_deref().and_then(fields).unwrap_or_default();
+        let first = fields(first).unwrap_or_default();
+        let mut first = first.as_object().into_iter().flatten();
+        first.all(|(name, value)| second.get(name) == Some(value))
+    };
+
+    let said = || deltas.iter().flatten().filter(|piece| !empty_call(piece));
+    let (placed, unplaced): (Vec<_>, Vec<_>) = said().partition(|piece| piece["index"].is_u64());
+    if unplaced.is_empty() {
+        return Ok(());
+    }
+    let ids = |pieces: &[&serde_json::Value]| {
+        let ids = pieces.iter().map(|piece| id_of(piece));
+        ids.filter(|id| !id.is_empty()).collect::<BTreeSet<_>>()
+    };
+    let (placed_ids, unplaced_ids) = (ids(&placed), ids(&unplaced));
+    // A server can leave out the place when it is zero.
+    let leaves_out_zero = !placed.is_empty()
+        && placed.iter().all(|piece| piece["index"] != 0)
+        && unplaced_ids.len() <= 1
+        && unplaced_ids.is_disjoint(&placed_ids);
+    if leaves_out_zero {
+        let pieces = deltas.iter_mut().flatten();
+        for piece in pieces.filter(|piece| !empty_call(piece) && !piece["index"].is_u64()) {
+            piece["index"] = 0.into();
+        }
+        return Ok(());
+    }
+    // Every id but the first piece's own is on its own piece when it changes
+    // with each, and then no piece is without one.
+    let returns = {
+        let mut seen = BTreeSet::new();
+        let mut every = said().map(id_of).filter(|id| !id.is_empty());
+        every.any(|id| !seen.insert(id))
+            || unplaced
+                .iter()
+                .skip(1)
+                .any(|piece| id_of(piece).is_empty() && text_of(piece).is_some())
+    };
+    let changes = !returns
+        && unplaced.iter().any(|piece| {
+            !id_of(piece).is_empty()
+                && (name_of(piece).is_empty() || text_of(piece).is_some_and(|text| !whole(&text)))
+        });
+
+    let mut calls: Vec<FoundCall> = Vec::new();
+    let mut by_index = BTreeMap::new();
+    // The calls of the last delta, by their position in it.
+    let mut last: Vec<Option<usize>> = Vec::new();
+    for delta in deltas.iter_mut() {
+        let (pieces, known) = (delta.len(), calls.len());
+        let mut here = Vec::with_capacity(pieces);
+        for (position, piece) in delta.iter_mut().enumerate() {
+            // The call this position goes on with, unless more than one could be.
+            let next = if last.len() == pieces {
+                last[position]
+            } else if known == pieces {
+                Some(position)
+            } else if last.len() < pieces {
+                last.get(position).copied().flatten()
+            } else {
+                None
+            };
+            if empty_call(piece) {
+                here.push(next);
+                continue;
+            }
+            let unclear = last.len() > pieces && known != pieces;
+            let (id, name, text) = (id_of(piece), name_of(piece), text_of(piece));
+            let undecided = || Err(not_told_apart(&name));
+            // Two whole calls in one delta are two, also when a server gives
+            // every call the same id. One whose fields are all in the second is
+            // the same said again, however it is written, or is not whole.
+            let stands = !name.is_empty() && text.as_deref().is_some_and(&whole);
+            let another = |place: usize| {
+                let differs = !contained(&calls[place].arguments, &text);
+                stands && here.contains(&Some(place)) && differs
+            };
+            // A place the server says is of one call, and a call has one place.
+            let index = piece["index"].as_u64();
+            let elsewhere = |place: usize| {
+                let mut said = by_index.iter().filter(|(_, used)| **used == place);
+                index.is_some_and(|index| said.any(|(at, _)| *at != index))
+            };
+            let own: Vec<usize> = (0..calls.len())
+                .filter(|place| {
+                    let call = &calls[*place];
+                    let same_tool = name.is_empty() || call.name.is_empty() || call.name == name;
+                    let same_id = !id.is_empty() && call.ids.contains(&id);
+                    same_id && same_tool && !another(*place) && !elsewhere(*place)
+                })
+                .collect();
+            let bound = index.and_then(|index| by_index.get(&index).copied());
+            // A call without an id yet does not take the one of another tool, nor one
+            // that another call has when no name says whose it is.
+            let foreign = |place: usize| {
+                let called = &calls[place].name;
+                let other = !called.is_empty() && *called != name;
+                let theirs = if name.is_empty() {
+                    !own.is_empty()
+                } else {
+                    other
+                };
+                !id.is_empty() && calls[place].ids.is_empty() && theirs
+            };
+            if bound.is_some_and(foreign) {
+                return undecided();
+            }
+            // One not said yet can be that of a call that came without any.
+            let guess = index
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|place| *place < calls.len())
+                .filter(|place| by_index.values().all(|used| used != place));
+            let same_id = match own[..] {
+                // An inferred call must not take over a place the server already
+                // gave to another. Conflicting identities cannot be reconciled.
+                [] => None,
+                _ if bound
+                    .is_some_and(|place| own.contains(&place) || calls[place].ids.is_empty()) =>
+                {
+                    bound
+                }
+                _ if bound.is_some() => return undecided(),
+                [one] => Some(one),
+                [first, ..] if text.is_none() => Some(first),
+                // The id says nothing here. With a name it can only be one said
+                // again, when all are over. Without one it is of the call it goes
+                // on with, unless it could be one said again too.
+                _ => {
+                    let said = &piece["function"]["arguments"];
+                    let again = |place: &usize| repeats_arguments(&calls[*place].arguments, said);
+                    let over = |place: &usize| {
+                        let before = &calls[*place].arguments;
+                        !before.is_empty() && whole(before)
+                    };
+                    let found = if name.is_empty() {
+                        let on = if index.is_some() { guess } else { next };
+                        on.filter(|place| own.contains(place))
+                    } else {
+                        own.iter().copied().find(|place| again(place))
+                    };
+                    let repeated = own.iter().any(again);
+                    if found.is_none() || (repeated && !own.iter().all(over)) {
+                        return undecided();
+                    }
+                    found
+                }
+            };
+            // The piece would put its name on the call of another tool.
+            let renames = |place: usize| {
+                let call = &calls[place];
+                let other = !name.is_empty() && !call.name.is_empty() && call.name != name;
+                other && !call.ids.is_empty()
+            };
+            let place = if let Some(index) = index {
+                let said = same_id.or(bound);
+                if said.is_none() && guess.is_some_and(renames) {
+                    return undecided();
+                }
+                let place = said.or(guess);
+                by_index.insert(index, place.unwrap_or(calls.len()));
+                place
+            } else if same_id.is_some() {
+                same_id
+            } else if id.is_empty() || name.is_empty() {
+                // Nothing says that it is another call.
+                if unclear && (text.is_some() || !name.is_empty()) {
+                    return undecided();
+                }
+                let place = next.or(if unclear { last[position] } else { None });
+                if place.is_some_and(renames) {
+                    let named = calls.iter().position(|call| call.name == name);
+                    if text.is_some() || named.is_none() {
+                        return undecided();
+                    }
+                    named
+                } else {
+                    place
+                }
+            } else {
+                let near = if unclear {
+                    last.iter().flatten().copied().collect()
+                } else {
+                    Vec::from_iter(next)
+                };
+                let same_tool = |place: &usize| {
+                    let call: &FoundCall = &calls[*place];
+                    call.name.is_empty() || call.name == name
+                };
+                let mut same: Vec<usize> = near.into_iter().filter(same_tool).collect();
+                let filled = |place: &usize| !calls[*place].arguments.is_empty();
+                if same.is_empty() && changes {
+                    // With an id on every piece only the name leads back to a
+                    // call left open beside one of another tool.
+                    let open = |place: &usize| {
+                        let call = &calls[*place];
+                        let open = !(filled(place) && whole(&call.arguments));
+                        call.together && call.name == name && open
+                    };
+                    let before = (0..calls.len()).filter(|place| !here.contains(&Some(*place)));
+                    same = before.filter(open).collect();
+                }
+                match same[..] {
+                    [] => None,
+                    [one] if calls[one].ids.is_empty() => Some(one),
+                    _ if returns => None,
+                    [one] if changes => {
+                        let over = text.is_some() && filled(&one) && whole(&calls[one].arguments);
+                        (!over).then_some(one)
+                    }
+                    _ if !changes && text.is_some() && same.iter().all(filled) => None,
+                    _ => return undecided(),
+                }
+            };
+            let place = place.unwrap_or(calls.len());
+            if place == calls.len() {
+                calls.push(FoundCall::default());
+            }
+            // With two calls open a lone set of arguments can fill either.
+            // If repeated, there is no telling one filled call from two.
+            let sent = &piece["function"]["arguments"];
+            let repeated = repeats_arguments(&calls[place].arguments, sent);
+            if repeated && calls[place].guessed_arguments {
+                return undecided();
+            }
+            if index.is_none()
+                && pieces == 1
+                && known > 1
+                && (id.is_empty() || own.len() > 1)
+                && text.as_deref().is_some_and(&whole)
+            {
+                let mut eligible = calls.iter().filter(|call| {
+                    (id.is_empty() || call.ids.contains(&id))
+                        && (name.is_empty() || call.name == name)
+                });
+                let empty = eligible
+                    .clone()
+                    .filter(|call| call.arguments.is_empty())
+                    .count();
+                if empty > 0 && eligible.any(|call| repeats_arguments(&call.arguments, sent)) {
+                    return undecided();
+                }
+                calls[place].guessed_arguments = empty > 1;
+            }
+            let call = &mut calls[place];
+            if !id.is_empty() {
+                call.ids.push(id);
+            }
+            if !name.is_empty() {
+                call.name = name;
+            }
+            if !repeated {
+                call.arguments += &text.unwrap_or_default();
+            }
+            piece["index"] = place.into();
+            here.push(Some(place));
+        }
+        let touched: BTreeSet<usize> = here.iter().flatten().copied().collect();
+        if touched.len() > 1 {
+            for place in touched {
+                calls[place].together = true;
+            }
+        }
+        last = here;
+    }
+    // With one id for both, two calls against the order of their places were
+    // told apart too late to know which came first.
+    let places = || by_index.values().map(|place| (*place, &calls[*place]));
+    let turned = places()
+        .zip(places().skip(1))
+        .find(|((first, call), (second, after))| {
+            first > second && call.ids.iter().any(|id| after.ids.contains(id))
+        });
+    match turned {
+        Some(((_, call), _)) => Err(not_told_apart(&call.name)),
+        None => Ok(()),
+    }
+}
+
+/// The calls of a reply that is over, and `turn` with their pieces. A reply the
+/// user stopped runs none, so what is wrong in its calls is no error.
+fn joined_calls(
+    pieces: &mut CallPieces,
+    turn: &mut crate::ai_native::ChatTurn,
+    cut: bool,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<AIToolCall>>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    place_calls(pieces)?;
+    let mut calls = BTreeMap::new();
+    for delta in pieces.iter() {
+        turn.add_calls(delta);
+        add_calls(&mut calls, delta)?;
+    }
+    finished_calls(calls.values(), cut, cancel)
+}
+
+/// Adds the pieces of a delta to the calls they belong to.
+fn add_calls(
+    calls: &mut BTreeMap<u64, PartialToolCall>,
+    delta: &[serde_json::Value],
+) -> Result<(), String> {
+    for (place, piece) in crate::ai_native::call_places(delta) {
+        let call = calls.entry(place).or_default();
+        // Another id is another call, also when its arguments are the same.
+        let id = piece["id"].as_str().unwrap_or_default();
+        let same_call = id.is_empty() || call.id.is_empty() || id == call.id;
+        let name = piece["function"]["name"].as_str().unwrap_or(&call.name);
+        let named = !name.is_empty() && !call.name.is_empty();
+        if named && name != call.name && !call.arguments.is_empty() {
+            // Two calls in one place: the second would run with the arguments of the first.
+            return Err(format!(
+                "The calls to {} and {name} came as one, so neither was run.",
+                call.name
+            ));
+        }
+        // Some servers repeat both, empty, in every later piece.
+        for (kept, said) in [
+            (&mut call.id, &piece["id"]),
+            (&mut call.name, &piece["function"]["name"]),
+        ] {
+            if let Some(said) = said.as_str().filter(|said| !said.is_empty()) {
+                *kept = said.to_string();
+            }
+        }
+        let sent = &piece["function"]["arguments"];
+        if same_call && crate::ai_native::repeats_arguments(&call.arguments, sent) {
+            continue;
+        }
+        call.arguments += &crate::ai_native::arguments_text(&call.name, &call.arguments, sent)?;
+    }
+    Ok(())
+}
+
 // OpenAI-compatible SSE streaming (OpenAI, xAI, OpenRouter, Custom)
 async fn stream_openai(
     client: &Client,
@@ -406,18 +1408,14 @@ async fn stream_openai(
         #[serde(skip_serializing_if = "Option::is_none")]
         max_tokens: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        temperature: Option<f32>,
+        temperature: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tools: Option<Vec<serde_json::Value>>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        top_p: Option<f32>,
+        top_p: Option<f64>,
     }
 
-    let messages: Vec<serde_json::Value> = request
-        .messages
-        .iter()
-        .map(|m| serde_json::json!({ "role": m.role, "content": m.to_openai_content() }))
-        .collect();
+    let messages = crate::ai_native::chat_messages(request)?;
 
     // Build tools with strict mode for providers that support structured outputs
     let supports_strict = matches!(
@@ -560,23 +1558,26 @@ async fn stream_openai(
         }
     }
 
-    let response = client
-        .post(&url)
-        .headers(headers)
-        .json(&body)
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, truncate_safe(&body, 500)).into());
-    }
+    let answer = crate::ai::post_openai_chat(client, &url, headers, body);
+    let Some(answer) = unless_stopped(cancel, sink, stream_id, answer).await else {
+        return Ok(());
+    };
+    let response = match answer? {
+        Ok(response) => response,
+        Err((status, error)) => {
+            let error = provider_error_text(&error, request.api_key.as_deref(), 500);
+            return Err(format!("HTTP {}: {}", status, error).into());
+        }
+    };
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut raw_buffer: Vec<u8> = Vec::new();
-    let mut accumulated_tool_calls: Vec<PartialToolCall> = Vec::new();
+    let mut pieces = CallPieces::new();
     let mut done_emitted = false;
+    let mut ended = false;
+    let mut cut = false;
     let mut had_reasoning = false;
+    let mut turn = crate::ai_native::ChatTurn::default();
     let mut stream_input_tokens: Option<u32> = None;
     let mut stream_output_tokens: Option<u32> = None;
 
@@ -601,22 +1602,7 @@ async fn stream_openai(
             }
         }
         if buffer.len() > MAX_BUFFER_SIZE {
-            sink.emit_stream_chunk(
-                stream_id,
-                &StreamChunk {
-                    native_turn: None,
-                    content: "\n\n[Error: Stream buffer exceeded 50MB limit]".to_string(),
-                    done: true,
-                    tool_calls: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    thinking: None,
-                    thinking_done: None,
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: None,
-                },
-            );
-            break;
+            return Err("Stream buffer exceeded 50MB limit".into());
         }
 
         while let Some(line_end) = buffer.find('\n') {
@@ -643,25 +1629,11 @@ async fn stream_openai(
                             },
                         );
                     }
-                    let tool_calls = if accumulated_tool_calls.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            accumulated_tool_calls
-                                .iter()
-                                .map(|tc| AIToolCall {
-                                    id: tc.id.clone(),
-                                    name: tc.name.clone(),
-                                    arguments: serde_json::from_str(&tc.arguments)
-                                        .unwrap_or(serde_json::json!({})),
-                                })
-                                .collect(),
-                        )
-                    };
+                    let mut tool_calls = joined_calls(&mut pieces, &mut turn, cut, cancel)?;
                     sink.emit_stream_chunk(
                         stream_id,
                         &StreamChunk {
-                            native_turn: None,
+                            native_turn: turn.finish(request, tool_calls.as_mut()),
                             content: String::new(),
                             done: true,
                             tool_calls,
@@ -674,12 +1646,17 @@ async fn stream_openai(
                         },
                     );
                     done_emitted = true;
+                    ended = true;
                 }
                 continue;
             }
 
             if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                    ended |= says_finished(&parsed["choices"][0]["finish_reason"]);
+                    cut |= says_cut(&parsed["choices"][0]["finish_reason"]);
+                    keep_pieces(&mut pieces, &mut parsed);
+                    turn.add_delta(&parsed["choices"][0]["delta"]);
                     // Extract usage from the final chunk (requires stream_options.include_usage)
                     if let Some(usage) = parsed.get("usage") {
                         if let Some(prompt) = usage.get("prompt_tokens").and_then(|v| v.as_u64()) {
@@ -735,24 +1712,6 @@ async fn stream_openai(
                                 );
                             }
                         }
-                        // Tool call chunks
-                        if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
-                            for tc in tcs {
-                                let idx = tc["index"].as_u64().unwrap_or(0) as usize;
-                                while accumulated_tool_calls.len() <= idx {
-                                    accumulated_tool_calls.push(PartialToolCall::default());
-                                }
-                                if let Some(id) = tc["id"].as_str() {
-                                    accumulated_tool_calls[idx].id = id.to_string();
-                                }
-                                if let Some(name) = tc["function"]["name"].as_str() {
-                                    accumulated_tool_calls[idx].name = name.to_string();
-                                }
-                                if let Some(args) = tc["function"]["arguments"].as_str() {
-                                    accumulated_tool_calls[idx].arguments.push_str(args);
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -763,9 +1722,13 @@ async fn stream_openai(
     if !buffer.trim().is_empty() {
         let line = buffer.trim().to_string();
         if line == "data: [DONE]" {
-            done_emitted = true;
+            ended = true;
         } else if let Some(data) = line.strip_prefix("data: ") {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                ended |= says_finished(&parsed["choices"][0]["finish_reason"]);
+                cut |= says_cut(&parsed["choices"][0]["finish_reason"]);
+                keep_pieces(&mut pieces, &mut parsed);
+                turn.add_delta(&parsed["choices"][0]["delta"]);
                 if let Some(delta) = parsed["choices"][0]["delta"].as_object() {
                     if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
                         sink.emit_stream_chunk(
@@ -789,6 +1752,8 @@ async fn stream_openai(
         }
     }
 
+    reply_end(ended, cancel)?;
+
     // Ensure done is always emitted even if stream closes without [DONE]
     if !done_emitted {
         // If reasoning was emitted, signal thinking_done before final done
@@ -809,27 +1774,14 @@ async fn stream_openai(
                 },
             );
         }
+        let mut tool_calls = joined_calls(&mut pieces, &mut turn, cut, cancel)?;
         sink.emit_stream_chunk(
             stream_id,
             &StreamChunk {
-                native_turn: None,
+                native_turn: turn.finish(request, tool_calls.as_mut()),
                 content: String::new(),
                 done: true,
-                tool_calls: if accumulated_tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(
-                        accumulated_tool_calls
-                            .iter()
-                            .map(|tc| AIToolCall {
-                                id: tc.id.clone(),
-                                name: tc.name.clone(),
-                                arguments: serde_json::from_str(&tc.arguments)
-                                    .unwrap_or(serde_json::json!({})),
-                            })
-                            .collect(),
-                    )
-                },
+                tool_calls,
                 input_tokens: stream_input_tokens,
                 output_tokens: stream_output_tokens,
                 thinking: None,
@@ -883,12 +1835,7 @@ async fn stream_anthropic(
     // Build base body: filter system messages from the messages array
     let mut body = serde_json::json!({
         "model": request.model,
-        "messages": request.messages.iter()
-            .filter(|m| m.role != "system")
-            .map(|m| serde_json::json!({
-                "role": m.role,
-                "content": m.to_anthropic_content(),
-            })).collect::<Vec<_>>(),
+        "messages": crate::ai_native::anthropic_messages(request)?,
         "max_tokens": request.max_tokens.unwrap_or(4096),
         "temperature": request.temperature,
         "stream": true,
@@ -948,28 +1895,38 @@ async fn stream_anthropic(
         }
     }
 
-    let response = crate::ai::with_anthropic_auth(client.post(&url), api_key)
+    let answer = crate::ai::with_anthropic_auth(client.post(&url), api_key)
         .header("content-type", "application/json")
         .json(&body)
-        .send()
-        .await?;
+        .send();
+    let Some(response) = unless_stopped(cancel, sink, stream_id, answer).await else {
+        return Ok(());
+    };
+    let response = response?;
 
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, truncate_safe(&body, 500)).into());
+        let error = provider_error_text(&body, Some(api_key), 500);
+        return Err(format!("HTTP {}: {}", status, error).into());
     }
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut raw_buffer: Vec<u8> = Vec::new();
     let mut tool_calls: Vec<PartialToolCall> = Vec::new();
+    let mut opened_with = serde_json::Value::Null;
     let mut current_tool_index: Option<usize> = None;
     let mut input_tokens: Option<u32> = None;
     let mut output_tokens: Option<u32> = None;
     let mut cache_creation_input_tokens: Option<u32> = None;
     let mut cache_read_input_tokens: Option<u32> = None;
     let mut is_thinking = false;
+    // The turn that goes back with the results, unless an event does not fit it.
+    let mut turn = crate::ai_native::StreamState::default();
+    let mut turn_holds = true;
     let mut done_emitted = false;
+    let mut ended = false;
+    let mut cut = false;
 
     loop {
         let chunk = tokio::select! {
@@ -992,22 +1949,7 @@ async fn stream_anthropic(
             }
         }
         if buffer.len() > MAX_BUFFER_SIZE {
-            sink.emit_stream_chunk(
-                stream_id,
-                &StreamChunk {
-                    native_turn: None,
-                    content: "\n\n[Error: Stream buffer exceeded 50MB limit]".to_string(),
-                    done: true,
-                    tool_calls: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    thinking: None,
-                    thinking_done: None,
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: None,
-                },
-            );
-            break;
+            return Err("Stream buffer exceeded 50MB limit".into());
         }
 
         while let Some(line_end) = buffer.find('\n') {
@@ -1021,12 +1963,15 @@ async fn stream_anthropic(
             if let Some(data) = line.strip_prefix("data: ") {
                 if let Ok(event) = serde_json::from_str::<serde_json::Value>(data) {
                     let event_type = event["type"].as_str().unwrap_or("");
+                    turn_holds &= turn.ingest(&event, true).is_ok();
 
                     match event_type {
                         "content_block_start" => {
                             let block = &event["content_block"];
+                            opened_with = block["input"].clone();
                             match block["type"].as_str() {
                                 Some("tool_use") => {
+                                    crate::ai_native::names_its_call(block)?;
                                     tool_calls.push(PartialToolCall {
                                         id: block["id"].as_str().unwrap_or("").to_string(),
                                         name: block["name"].as_str().unwrap_or("").to_string(),
@@ -1131,9 +2076,17 @@ async fn stream_anthropic(
                                 );
                                 is_thinking = false;
                             }
-                            current_tool_index = None;
+                            // A server can write them whole where the call opens.
+                            let call = current_tool_index.take().map(|at| &mut tool_calls[at]);
+                            if let Some(call) = call.filter(|call| call.arguments.trim().is_empty())
+                            {
+                                call.arguments =
+                                    crate::ai_native::arguments_text(&call.name, "", &opened_with)?;
+                            }
                         }
                         "message_delta" => {
+                            ended |= says_finished(&event["delta"]["stop_reason"]);
+                            cut |= says_cut(&event["delta"]["stop_reason"]);
                             if let Some(usage) = event["usage"].as_object() {
                                 output_tokens = usage
                                     .get("output_tokens")
@@ -1159,25 +2112,15 @@ async fn stream_anthropic(
                             }
                         }
                         "message_stop" => {
-                            let tc = if tool_calls.is_empty() {
-                                None
-                            } else {
-                                Some(
-                                    tool_calls
-                                        .iter()
-                                        .map(|t| AIToolCall {
-                                            id: t.id.clone(),
-                                            name: t.name.clone(),
-                                            arguments: serde_json::from_str(&t.arguments)
-                                                .unwrap_or(serde_json::json!({})),
-                                        })
-                                        .collect(),
-                                )
-                            };
+                            let tc = finished_calls(&tool_calls, cut, cancel)?;
+                            turn.holds_calls(tc.as_ref())?;
                             sink.emit_stream_chunk(
                                 stream_id,
                                 &StreamChunk {
-                                    native_turn: None,
+                                    native_turn: tc
+                                        .as_ref()
+                                        .filter(|_| turn_holds)
+                                        .and_then(|_| turn.claude_turn(request)),
                                     content: String::new(),
                                     done: true,
                                     tool_calls: tc,
@@ -1190,6 +2133,7 @@ async fn stream_anthropic(
                                 },
                             );
                             done_emitted = true;
+                            ended = true;
                         }
                         _ => {}
                     }
@@ -1203,10 +2147,12 @@ async fn stream_anthropic(
         let line = buffer.trim().to_string();
         if let Some(data) = line.strip_prefix("data: ") {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(data) {
+                turn_holds &= turn.ingest(&event, true).is_ok();
                 let event_type = event["type"].as_str().unwrap_or("");
-                if event_type == "message_stop" {
-                    done_emitted = true;
-                }
+                ended |= event_type == "message_stop"
+                    || (event_type == "message_delta"
+                        && says_finished(&event["delta"]["stop_reason"]));
+                cut |= says_cut(&event["delta"]["stop_reason"]);
                 // Emit final text delta if present
                 if event_type == "content_block_delta" {
                     if let Some(text) = event["delta"]["text"].as_str() {
@@ -1231,6 +2177,8 @@ async fn stream_anthropic(
         }
     }
 
+    reply_end(ended, cancel)?;
+
     // Ensure done is always emitted even if stream closes without message_stop
     if !done_emitted {
         // If thinking was active, signal thinking_done before final done
@@ -1251,25 +2199,16 @@ async fn stream_anthropic(
                 },
             );
         }
-        let tc = if tool_calls.is_empty() {
-            None
-        } else {
-            Some(
-                tool_calls
-                    .iter()
-                    .map(|t| AIToolCall {
-                        id: t.id.clone(),
-                        name: t.name.clone(),
-                        arguments: serde_json::from_str(&t.arguments)
-                            .unwrap_or(serde_json::json!({})),
-                    })
-                    .collect(),
-            )
-        };
+        let tc = finished_calls(&tool_calls, cut, cancel)?;
+        turn.holds_calls(tc.as_ref())?;
         sink.emit_stream_chunk(
             stream_id,
             &StreamChunk {
-                native_turn: None,
+                // Whole when `message_stop` was the last line, with no line break.
+                native_turn: tc
+                    .as_ref()
+                    .filter(|_| turn_holds)
+                    .and_then(|_| turn.claude_turn(request)),
                 content: String::new(),
                 done: true,
                 tool_calls: tc,
@@ -1342,12 +2281,7 @@ async fn stream_gemini(
     let has_cache = request.cached_content.is_some();
 
     let mut body = serde_json::json!({
-        "contents": request.messages.iter()
-            .filter(|m| m.role != "system")
-            .map(|m| serde_json::json!({
-                "role": if m.role == "user" { "user" } else { "model" },
-                "parts": m.to_gemini_parts(),
-            })).collect::<Vec<_>>(),
+        "contents": crate::ai_native::gemini_contents(request)?,
         "generationConfig": gen_config,
     });
     if let Some(t) = &tools {
@@ -1366,30 +2300,29 @@ async fn stream_gemini(
         body["cachedContent"] = serde_json::json!(cache_name);
     }
 
-    let response = client
+    let answer = client
         .post(&url)
         .header("x-goog-api-key", api_key)
         .json(&body)
-        .send()
-        .await?;
+        .send();
+    let Some(response) = unless_stopped(cancel, sink, stream_id, answer).await else {
+        return Ok(());
+    };
+    let response = response?;
     if !response.status().is_success() {
         let status = response.status();
         let err_body = response.text().await.unwrap_or_default();
-        // Sanitize error to strip API key from any reflected URL in the error body
-        return Err(sanitize_error_message(&format!(
-            "HTTP {}: {}",
-            status,
-            truncate_safe(&err_body, 500)
-        ))
-        .into());
+        let error = provider_error_text(&err_body, Some(api_key), 500);
+        return Err(format!("HTTP {}: {}", status, error).into());
     }
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut raw_buffer: Vec<u8> = Vec::new();
-    let mut final_tool_calls: Vec<AIToolCall> = Vec::new();
-    let mut tool_call_counter: usize = 0;
+    let mut turn_parts: Vec<serde_json::Value> = Vec::new();
     let mut input_tokens: Option<u32> = None;
     let mut gemini_was_thinking = false;
+    let mut ended = false;
+    let mut cut = false;
     let mut output_tokens: Option<u32> = None;
 
     loop {
@@ -1413,22 +2346,7 @@ async fn stream_gemini(
             }
         }
         if buffer.len() > MAX_BUFFER_SIZE {
-            sink.emit_stream_chunk(
-                stream_id,
-                &StreamChunk {
-                    native_turn: None,
-                    content: "\n\n[Error: Stream buffer exceeded 50MB limit]".to_string(),
-                    done: true,
-                    tool_calls: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    thinking: None,
-                    thinking_done: None,
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: None,
-                },
-            );
-            break;
+            return Err("Stream buffer exceeded 50MB limit".into());
         }
 
         while let Some(line_end) = buffer.find('\n') {
@@ -1441,8 +2359,11 @@ async fn stream_gemini(
 
             if let Some(data) = line.strip_prefix("data: ") {
                 if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                    ended |= gemini_finished(&parsed);
+                    cut |= says_cut(&parsed["candidates"][0]["finishReason"]);
                     // Extract text parts + code execution parts
                     if let Some(parts) = parsed["candidates"][0]["content"]["parts"].as_array() {
+                        turn_parts.extend(parts.iter().cloned());
                         for part in parts {
                             // Detect Gemini thinking/reasoning parts
                             let is_thought = part
@@ -1554,18 +2475,6 @@ async fn stream_gemini(
                                     },
                                 );
                             }
-                            if let Some(fc) = part.get("functionCall") {
-                                if let (Some(name), Some(args)) =
-                                    (fc["name"].as_str(), fc.get("args"))
-                                {
-                                    tool_call_counter += 1;
-                                    final_tool_calls.push(AIToolCall {
-                                        id: format!("gemini_{}_{}", name, tool_call_counter),
-                                        name: name.to_string(),
-                                        arguments: args.clone(),
-                                    });
-                                }
-                            }
                         }
                     }
                     // Usage metadata
@@ -1583,7 +2492,10 @@ async fn stream_gemini(
         let line = buffer.trim().to_string();
         if let Some(data) = line.strip_prefix("data: ") {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                ended |= gemini_finished(&parsed);
+                cut |= says_cut(&parsed["candidates"][0]["finishReason"]);
                 if let Some(parts) = parsed["candidates"][0]["content"]["parts"].as_array() {
+                    turn_parts.extend(parts.iter().cloned());
                     for part in parts {
                         // Detect Gemini thinking/reasoning parts
                         if let Some(thought) = part.get("thought").and_then(|t| t.as_bool()) {
@@ -1674,17 +2586,6 @@ async fn stream_gemini(
                                 },
                             );
                         }
-                        if let Some(fc) = part.get("functionCall") {
-                            if let (Some(name), Some(args)) = (fc["name"].as_str(), fc.get("args"))
-                            {
-                                tool_call_counter += 1;
-                                final_tool_calls.push(AIToolCall {
-                                    id: format!("gemini_{}_{}", name, tool_call_counter),
-                                    name: name.to_string(),
-                                    arguments: args.clone(),
-                                });
-                            }
-                        }
                     }
                 }
                 if let Some(usage) = parsed.get("usageMetadata") {
@@ -1695,18 +2596,17 @@ async fn stream_gemini(
         }
     }
 
+    reply_end(ended, cancel)?;
+    let (tool_calls, native_turn) = crate::ai_native::gemini_turn(request, turn_parts);
+    let tool_calls = crate::ai_native::uncut_calls(cut, tool_calls)?;
     // Final done event (always emitted for Gemini)
     sink.emit_stream_chunk(
         stream_id,
         &StreamChunk {
-            native_turn: None,
+            native_turn,
             content: String::new(),
             done: true,
-            tool_calls: if final_tool_calls.is_empty() {
-                None
-            } else {
-                Some(final_tool_calls)
-            },
+            tool_calls,
             input_tokens,
             output_tokens,
             thinking: None,
@@ -1719,6 +2619,36 @@ async fn stream_gemini(
     Ok(())
 }
 
+/// One line of Ollama's answer. The calls and their turn go out with the last.
+fn ollama_chunk(
+    line: &serde_json::Value,
+    turn: &mut crate::ai_native::OllamaTurn,
+    request: &AIRequest,
+) -> Result<StreamChunk, String> {
+    let done = line["done"].as_bool().unwrap_or(false);
+    let text = |field: &str| line["message"][field].as_str().unwrap_or("").to_string();
+    let count = |field: &str| line[field].as_u64().filter(|_| done).map(|n| n as u32);
+    turn.add(&line["message"]);
+    let (tool_calls, native_turn) = if done {
+        turn.finish(request)
+    } else {
+        (None, None)
+    };
+    let tool_calls = crate::ai_native::uncut_calls(says_cut(&line["done_reason"]), tool_calls)?;
+    Ok(StreamChunk {
+        native_turn,
+        content: text("content"),
+        done,
+        tool_calls,
+        input_tokens: count("prompt_eval_count"),
+        output_tokens: count("eval_count"),
+        thinking: Some(text("thinking")).filter(|text| !text.is_empty()),
+        thinking_done: None,
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens: None,
+    })
+}
+
 // Ollama streaming (/api/chat with stream:true, NDJSON)
 async fn stream_ollama(
     client: &Client,
@@ -1727,32 +2657,15 @@ async fn stream_ollama(
     stream_id: &str,
     cancel: &AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let url = format!("{}/api/chat", request.base_url);
-
-    let mut options = serde_json::json!({
-        "num_predict": request.max_tokens,
-        "temperature": request.temperature,
-    });
-    if let Some(top_p) = request.top_p {
-        options["top_p"] = serde_json::json!(top_p);
+    let answer = crate::ai_ollama::send(client, request, true);
+    let Some(answer) = unless_stopped(cancel, sink, stream_id, answer).await else {
+        return Ok(());
+    };
+    let (response, refused) = answer?;
+    if refused {
+        sink.emit_app_control(TOOLS_REFUSED, &serde_json::json!({"model": request.model}));
     }
-    if let Some(top_k) = request.top_k {
-        options["top_k"] = serde_json::json!(top_k);
-    }
-
-    let body = serde_json::json!({
-        "model": request.model,
-        "messages": request.messages.iter().map(|m| m.to_ollama_json()).collect::<Vec<_>>(),
-        "stream": true,
-        "options": options,
-    });
-
-    let response = client.post(&url).json(&body).send().await?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, truncate_safe(&body, 500)).into());
-    }
+    let mut turn = crate::ai_native::OllamaTurn::default();
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut raw_buffer: Vec<u8> = Vec::new();
@@ -1779,22 +2692,7 @@ async fn stream_ollama(
             }
         }
         if buffer.len() > MAX_BUFFER_SIZE {
-            sink.emit_stream_chunk(
-                stream_id,
-                &StreamChunk {
-                    native_turn: None,
-                    content: "\n\n[Error: Stream buffer exceeded 50MB limit]".to_string(),
-                    done: true,
-                    tool_calls: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    thinking: None,
-                    thinking_done: None,
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: None,
-                },
-            );
-            break;
+            return Err("Stream buffer exceeded 50MB limit".into());
         }
 
         while let Some(line_end) = buffer.find('\n') {
@@ -1806,38 +2704,9 @@ async fn stream_ollama(
             }
 
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&line) {
-                let done = parsed["done"].as_bool().unwrap_or(false);
-                let content = parsed["message"]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string();
-
-                sink.emit_stream_chunk(
-                    stream_id,
-                    &StreamChunk {
-                        native_turn: None,
-                        content,
-                        done,
-                        tool_calls: None,
-                        input_tokens: if done {
-                            parsed["prompt_eval_count"].as_u64().map(|v| v as u32)
-                        } else {
-                            None
-                        },
-                        output_tokens: if done {
-                            parsed["eval_count"].as_u64().map(|v| v as u32)
-                        } else {
-                            None
-                        },
-                        thinking: None,
-                        thinking_done: None,
-                        cache_creation_input_tokens: None,
-                        cache_read_input_tokens: None,
-                    },
-                );
-                if done {
-                    done_emitted = true;
-                }
+                let chunk = ollama_chunk(&parsed, &mut turn, request)?;
+                done_emitted |= chunk.done;
+                sink.emit_stream_chunk(stream_id, &chunk);
             }
         }
     }
@@ -1846,40 +2715,13 @@ async fn stream_ollama(
     if !buffer.trim().is_empty() {
         let line = buffer.trim().to_string();
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&line) {
-            let done = parsed["done"].as_bool().unwrap_or(false);
-            let content = parsed["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-
-            sink.emit_stream_chunk(
-                stream_id,
-                &StreamChunk {
-                    native_turn: None,
-                    content,
-                    done,
-                    tool_calls: None,
-                    input_tokens: if done {
-                        parsed["prompt_eval_count"].as_u64().map(|v| v as u32)
-                    } else {
-                        None
-                    },
-                    output_tokens: if done {
-                        parsed["eval_count"].as_u64().map(|v| v as u32)
-                    } else {
-                        None
-                    },
-                    thinking: None,
-                    thinking_done: None,
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: None,
-                },
-            );
-            if done {
-                done_emitted = true;
-            }
+            let chunk = ollama_chunk(&parsed, &mut turn, request)?;
+            done_emitted |= chunk.done;
+            sink.emit_stream_chunk(stream_id, &chunk);
         }
     }
+
+    reply_end(done_emitted, cancel)?;
 
     // Ensure done is always emitted even if stream closes prematurely
     if !done_emitted {

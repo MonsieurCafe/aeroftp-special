@@ -12,12 +12,12 @@ import { Checkbox } from './ui/Checkbox';
 import {
     Server,
     Cloud,
+    Globe,
     Lock,
     ShieldCheck,
     ShieldAlert,
     HardDrive,
     ChevronDown,
-    ExternalLink,
     Pencil,
     Info,
     Settings,
@@ -30,12 +30,15 @@ import {
 import { ProviderType, FtpTlsMode, isSshProtocol } from '../types';
 import { scpFallbackAllowed, withScpFallback } from '../utils/scpFallback';
 import { useTranslation } from '../i18n';
-import { getProviderById, resolveS3Endpoint, jurisdictionSegment, s3TemplateParams, endpointNeedsCleartextConsent, presetNeedsUserEndpoint } from '../providers';
+import { getProviderById, resolveS3Endpoint, s3RegionFromPresetHost, jurisdictionSegment, s3TemplateParams, endpointNeedsCleartextConsent, presetNeedsUserEndpoint } from '../providers';
 import { resolvePresetText } from '../providers/presetText';
+import { fieldPatternIssue } from '../providers/fieldValidation';
 import { CopyLinkButton } from './common/CopyLinkButton';
+import { ResetEndpointLink } from './common/ResetEndpointLink';
+import { s3ConnectionPort, s3ShownEndpoint } from '../providers/presetEndpoint';
 import { Bucket } from './connectionMethodIcons';
-import { DiscoverableTargetField, type ConnectionTarget } from './common/DiscoverableTargetField';
-import { GoogleDriveLogo, GooglePhotosLogo, DropboxLogo, OneDriveLogo, BoxLogo, PCloudLogo, AzureLogo, FilenLogo, FourSharedLogo, ZohoWorkDriveLogo, InternxtLogo, ProtonDriveLogo, KDriveLogo, JottacloudLogo, DrimeCloudLogo, FileLuLogo, KoofrLogo, OpenDriveLogo, YandexDiskLogo, GitHubLogo, GitLabLogo, BlompLogo, FeliCloudLogo, TabDigitalLogo, ImmichLogo, TwakeLogo, ImageKitLogo, UploadcareLogo, CloudinaryLogo } from './ProviderLogos';
+import { DiscoverableTargetField, regionFromDiscoveredTarget, type ConnectionTarget } from './common/DiscoverableTargetField';
+import { GoogleDriveLogo, GooglePhotosLogo, DropboxLogo, OneDriveLogo, BoxLogo, PCloudLogo, AzureLogo, FilenLogo, FourSharedLogo, ZohoWorkDriveLogo, InternxtLogo, ProtonDriveLogo, KDriveLogo, JottacloudLogo, DrimeCloudLogo, FileLuLogo, KoofrLogo, OpenDriveLogo, YandexDiskLogo, GitHubLogo, GitLabLogo, BlompLogo, FeliCloudLogo, TabDigitalLogo, ImmichLogo, TwakeLogo, ImageKitLogo, UploadcareLogo, CloudinaryLogo, DosyaLogo } from './ProviderLogos';
 
 // Google Drive, Google Photos, Dropbox and OneDrive used to be redrawn here as
 // local copies. The 2026 mark refresh (#347, Ehud) updated the canonical ones in
@@ -47,15 +50,6 @@ const SourceForgeLogo: React.FC<{ size?: number; className?: string }> = ({ size
         <path fill="#ff6600" d="M46.2 94.8c-.4 0-.9-.2-1.2-.5L.5 49.8c-.6-.6-.6-1.7 0-2.4l47-47C47.8.2 48.2 0 48.6 0h13.5c.8 0 1.3.5 1.5 1s.2 1.2-.4 1.8L19.1 47c-.9.9-.9 2.3 0 3.2l34.9 35c.6.6.6 1.7 0 2.4l-6.7 6.8c-.3.2-.7.4-1.1.4z" />
         <path fill="#ff6600" d="M55.1 102.6c-.8 0-1.3-.5-1.5-1s-.2-1.2.4-1.8L98.2 55.6c.4-.4.7-1 .7-1.6s-.2-1.2-.7-1.6l-35-35c-.6-.6-.6-1.7 0-2.4L70 8.2c.3-.3.7-.5 1.2-.5s.8.3 1.1.6l44.4 44.5c.3.3.5.7.5 1.2s-.2.9-.5 1.2l-47 47c-.3.3-.7.5-1.2.5H55.1z" />
         <path fill="#ff6600" d="M67 54.2c0-5-1.8-7.4-2.8-8.2-.2-.2-.5 0-.4.2.2 2.9-3.4 3.6-3.4 8v.1c0 2.7 2 4.9 4.6 4.9s4.6-2.2 4.6-4.9v-.1c0-1.3-.5-2.5-1-3.4-.1-.2-.4-.1-.3.1.8 3.8-1.3 6.2-1.3 3.3z" />
-    </svg>
-);
-
-const AwsS3Logo: React.FC<{ size?: number; className?: string }> = ({ size = 16, className = '' }) => (
-    <svg width={size} height={size} viewBox="0 0 24 24" className={className}>
-        <path fill="#e25444" d="M12 2L3 7v10l9 5 9-5V7l-9-5z" />
-        <path fill="#7b1d13" d="M12 2v20l9-5V7l-9-5z" />
-        <path fill="#58150d" d="M12 22l-9-5V7l9 5v10z" />
-        <path fill="#ffffff" d="M12 12L3 7l9-5 9 5-9 5z" />
     </svg>
 );
 
@@ -73,7 +67,8 @@ interface ProtocolSelectorProps {
     className?: string;
     showLabel?: boolean;
     onOpenChange?: (isOpen: boolean) => void;
-    ftpTlsMode?: string;
+    /** The connection being edited would not be encrypted: no TLS badge then. */
+    transportInsecure?: boolean;
     /** When set, only these protocols are shown (e.g. editing FTP/FTPS/SFTP connections) */
     allowedProtocols?: ProviderType[];
 }
@@ -149,7 +144,7 @@ const getProtocols = (t: (key: string, params?: Record<string, string>) => strin
     {
         type: 'webdav',
         name: 'WebDAV',
-        icon: <Cloud size={16} />,
+        icon: <Globe size={16} />,
         description: t('protocol.webdavDesc'),
         badge: 'TLS',
         color: 'text-orange-500',
@@ -158,7 +153,7 @@ const getProtocols = (t: (key: string, params?: Record<string, string>) => strin
     {
         type: 's3',
         name: 'S3',
-        icon: <AwsS3Logo size={18} />,
+        icon: <Bucket size={18} />,
         description: t('protocol.s3Desc'),
         badge: 'HMAC',
         color: 'text-amber-600',
@@ -262,7 +257,7 @@ const getProtocols = (t: (key: string, params?: Record<string, string>) => strin
         name: 'Proton Drive',
         icon: <ProtonDriveLogo size={18} />,
         description: t('protocol.protonDesc'),
-        badge: 'API / CLI',
+        badge: 'E2E 256-bit',
         color: 'text-slate-500',
         isCloudStorage: true,
         tooltip: t('protocol.protonTooltip'),
@@ -316,6 +311,16 @@ const getProtocols = (t: (key: string, params?: Record<string, string>) => strin
         color: 'text-violet-500',
         isCloudStorage: true,
         tooltip: t('protocol.fileluTooltip'),
+    },
+    {
+        type: 'dosya',
+        name: 'Dosya',
+        icon: <DosyaLogo size={18} />,
+        description: t('protocol.dosyaDesc'),
+        badge: 'API',
+        color: 'text-green-600',
+        isCloudStorage: true,
+        tooltip: t('protocol.dosyaTooltip'),
     },
     {
         type: 'fourshared',
@@ -466,8 +471,8 @@ const PROTOCOLS_FALLBACK: ProtocolFallbackInfo[] = withConnectionDefaults<Omit<P
     { type: 'ftp', name: 'FTP', icon: <Server size={16} />, badge: 'TLS', color: 'text-blue-500' },
     { type: 'sftp', name: 'SFTP', icon: <Lock size={16} />, badge: 'SSH', color: 'text-emerald-500' },
     { type: 'scp', name: 'SCP', icon: <Lock size={16} />, badge: 'SSH', color: 'text-emerald-500' },
-    { type: 'webdav', name: 'WebDAV', icon: <Cloud size={16} />, badge: 'TLS', color: 'text-orange-500' },
-    { type: 's3', name: 'S3', icon: <AwsS3Logo size={18} />, badge: 'HMAC', color: 'text-amber-600' },
+    { type: 'webdav', name: 'WebDAV', icon: <Globe size={16} />, badge: 'TLS', color: 'text-orange-500' },
+    { type: 's3', name: 'S3', icon: <Bucket size={18} />, badge: 'HMAC', color: 'text-amber-600' },
     { type: 'azure', name: 'Azure Blob', icon: <AzureLogo size={18} />, badge: 'HMAC', color: 'text-blue-500', isCloudStorage: true },
     { type: 'sftp' as const, name: 'SourceForge', icon: <SourceForgeLogo size={18} />, badge: 'SFTP', color: 'text-orange-500', providerId: 'sourceforge' },
     { type: 'aerocloud', name: 'AeroCloud', icon: <Cloud size={18} />, badge: 'Sync', color: 'text-sky-500', isCloudStorage: true },
@@ -476,12 +481,13 @@ const PROTOCOLS_FALLBACK: ProtocolFallbackInfo[] = withConnectionDefaults<Omit<P
     { type: 'onedrive', name: 'OneDrive', icon: <OneDriveLogo size={18} />, badge: 'OAuth', isOAuth: true, isCloudStorage: true },
     { type: 'dropbox', name: 'Dropbox', icon: <DropboxLogo size={18} />, badge: 'OAuth', isOAuth: true, isCloudStorage: true },
     { type: 'mega', name: 'MEGA', icon: <MegaLogo size={18} />, badge: 'E2E 128-bit', color: 'text-red-600', isCloudStorage: true },
-    { type: 'proton', name: 'Proton Drive', icon: <ProtonDriveLogo size={18} />, badge: 'API / CLI', color: 'text-slate-500', isCloudStorage: true },
+    { type: 'proton', name: 'Proton Drive', icon: <ProtonDriveLogo size={18} />, badge: 'E2E 256-bit', color: 'text-slate-500', isCloudStorage: true },
     { type: 'box', name: 'Box', icon: <BoxLogo size={18} />, badge: 'OAuth', isOAuth: true, isCloudStorage: true },
     { type: 'zohoworkdrive', name: 'Zoho WorkDrive', icon: <ZohoWorkDriveLogo size={18} />, badge: 'OAuth', isOAuth: true, isCloudStorage: true },
     { type: 'filen', name: 'Filen', icon: <FilenLogo size={18} />, badge: 'E2E 256-bit', color: 'text-emerald-600', isCloudStorage: true },
     { type: 'drime', name: 'Drime', icon: <DrimeCloudLogo size={18} />, badge: 'API', color: 'text-green-500', isCloudStorage: true },
     { type: 'filelu', name: 'FileLu', icon: <FileLuLogo size={18} />, badge: 'API', color: 'text-sky-500', isCloudStorage: true },
+    { type: 'dosya', name: 'Dosya', icon: <DosyaLogo size={18} />, badge: 'API', color: 'text-green-600', isCloudStorage: true },
     { type: 'fourshared', name: '4shared', icon: <FourSharedLogo size={18} />, badge: 'OAuth', isOAuth: true, isCloudStorage: true },
     { type: 'kdrive', name: 'kDrive', icon: <KDriveLogo size={18} />, badge: 'API', color: 'text-blue-500', isCloudStorage: true },
     { type: 'jottacloud', name: 'Jottacloud', icon: <JottacloudLogo size={18} />, badge: 'API', color: 'text-purple-500', isCloudStorage: true },
@@ -512,10 +518,6 @@ export const getDefaultPort = (type: ProviderType): number => {
     return connectionProtocol(type)?.defaultPort ?? 21;
 };
 
-export const isOAuthProtocol = (type: ProviderType): boolean => {
-    return getProtocolInfo(type)?.isOAuth ?? false;
-};
-
 export const ProtocolSelector: React.FC<ProtocolSelectorProps> = ({
     value,
     onChange,
@@ -523,17 +525,14 @@ export const ProtocolSelector: React.FC<ProtocolSelectorProps> = ({
     className = '',
     showLabel = true,
     onOpenChange,
-    ftpTlsMode,
+    transportInsecure,
     allowedProtocols,
 }) => {
     const t = useTranslation();
     const PROTOCOLS = React.useMemo(() => getProtocols(t), [t]);
     const selectedProtocol = value ? PROTOCOLS.find(p => p.type === value) : null;
 
-    // Dynamic badge: FTP with tlsMode=none should not show TLS badge
-    const effectiveBadge = selectedProtocol
-        ? (value === 'ftp' && ftpTlsMode === 'none' ? undefined : selectedProtocol.badge)
-        : undefined;
+    const effectiveBadge = transportInsecure && selectedProtocol?.badge === 'TLS' ? undefined : selectedProtocol?.badge;
     const [isOpen, setIsOpen] = React.useState(false);
 
     // Close dropdown when value is set externally (e.g., Edit button)
@@ -684,7 +683,7 @@ export const ProtocolSelector: React.FC<ProtocolSelectorProps> = ({
                 </div>
             )}
 
-            {/* Badge for selected protocol (hidden when FTP encryption is none) */}
+            {/* Badge for selected protocol */}
             {value && effectiveBadge && !isOpen && (
                 <span className={`inline-flex items-center gap-1 mt-1.5 text-xs px-2 py-0.5 rounded-full ${isSecureBadge(effectiveBadge)
                         ? 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300'
@@ -752,6 +751,14 @@ interface ProtocolFieldsProps {
     discoverS3Targets?: () => Promise<ConnectionTarget[]>;
     canDiscoverS3Targets?: boolean;
     s3DiscoveryResetKey?: string;
+    /** The connection's server: an imported S3 profile can carry its endpoint there. */
+    server?: string;
+    /** The connection's port, which an S3 endpoint without its own port connects with. */
+    port?: number;
+    /** Restores the S3 preset endpoint and the parent-owned port in one update. */
+    onEndpointReset: (options: ProtocolFieldsProps['options'], port: number) => void;
+    /** Drops the parent-owned server too: a blank endpoint falls back to it. */
+    onEndpointCleared: (options: ProtocolFieldsProps['options']) => void;
 }
 
 export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
@@ -767,6 +774,10 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
     discoverS3Targets,
     canDiscoverS3Targets = false,
     s3DiscoveryResetKey,
+    server,
+    port,
+    onEndpointReset,
+    onEndpointCleared,
 }) => {
     const t = useTranslation();
     const providerConfig = selectedProviderId ? getProviderById(selectedProviderId) : null;
@@ -955,6 +966,9 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
         const regionField = providerConfig?.fields?.find(f => f.key === 'region');
         const endpointField = providerConfig?.fields?.find(f => f.key === 'endpoint');
         const accountIdField = providerConfig?.fields?.find(f => f.key === 'accountId');
+        // Live shape warning for fields with a pattern (e.g. the R2 account ID),
+        // the same helper and look ConnectionScreen uses for username/password.
+        const accountIdPatternIssue = fieldPatternIssue(accountIdField, options.accountId ? String(options.accountId) : undefined);
         const jurisdictionField = providerConfig?.fields?.find(f => f.key === 'jurisdiction');
         const hasRegionSelect = regionField?.type === 'select' && regionField?.options;
         // A preset's own text names a control of this form by reference.
@@ -1006,6 +1020,13 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
             if (hasEndpointTemplate && selectedProviderId) {
                 const computed = resolveS3Endpoint(selectedProviderId, options.region, endpointExtraParams({ accountId: newAccountId }));
                 if (computed) updatedOptions.endpoint = computed;
+                if (!newAccountId.trim()) {
+                    // With no account ID there is no host: neither the one the
+                    // previous ID built nor the server an imported profile came
+                    // with may stay behind for Fetch and connect to use.
+                    onEndpointCleared({ ...updatedOptions, endpoint: '' });
+                    return;
+                }
             }
             onChange(updatedOptions);
         };
@@ -1030,11 +1051,82 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
             && (hasPresetEndpoint || hasUserEndpointField);
         // Preset endpoints are disabled in Advanced until unlocked
         const endpointDisabled = hasPresetEndpoint && !presetUnlocked['endpoint'];
+        // The Edit + Unlock gate guards only a preset endpoint managed under
+        // Advanced: on presets whose endpoint the user types in the main form
+        // (`endpointInAdvanced` false) Path-Style URLs stays editable without
+        // the unlock.
+        const advancedLocked = endpointInAdvanced && endpointDisabled && !s3AdvancedUnlocked;
+        // What a blank Advanced endpoint connects to, by the connect path's
+        // rule with the same server: an imported profile's explicit host, else
+        // the preset's static endpoint or the one its template builds for the
+        // region. The field shows it while blank (after trimming, as the
+        // resolver reads it), so a cleared field never reads empty or names
+        // another destination, and the reset link compares that same value
+        // (blankShowsDefault below).
+        const s3EndpointShown = s3ShownEndpoint(providerConfig, options, server);
+        // The port that endpoint connects with, which the reset compares and restores too.
+        const s3EndpointPort = s3ConnectionPort(s3EndpointShown, port);
+
+        // Path-Style URLs belongs inside the Advanced menu on every preset,
+        // not just the fixed-endpoint ones: on presets whose endpoint the user
+        // must type per account/branch (Neon, Backblaze B2 S3-compat, Oracle,
+        // Storj, MinIO, and the generic S3 tile) the checkbox used to sit bare
+        // in the main form, with no Advanced menu at all. The endpoint itself
+        // stays in the main form there: it is required, and a required field
+        // hidden under Advanced reads as a form with nothing left to fill.
+        const pathStyleOutsideAdvanced = (showEndpoint || hasAccountIdTemplate) && !endpointInAdvanced;
+        const hasS3AdvancedSection = endpointInAdvanced || pathStyleOutsideAdvanced;
+        // Region and endpoint share one row only when the endpoint is managed
+        // under Advanced; when both are main-form fields they stack full width
+        // so a long region label (Neon: "EU Central 1 (Frankfurt)") is not
+        // truncated by a half-width select.
+        const regionEndpointSideBySide = showEndpoint && !endpointInAdvanced;
 
         // Endpoint placeholder: use template pattern when available
         const endpointPlaceholder = (endpointField?.placeholder && presetText(endpointField.placeholder))
             || (providerConfig?.defaults?.endpointTemplate ? t('protocol.endpointTemplateExample', { template: providerConfig.defaults.endpointTemplate.replace(/\{(\w+)\}/g, '<$1>') }) : null)
             || t('protocol.endpointPlaceholder');
+
+        // A service preset with no endpoint yet has no server to list buckets
+        // from: the backend refuses it, and the form asks for the endpoint
+        // before Fetch can be pressed. Amazon S3 and the generic tile build
+        // Amazon's own host from the region, so they need none.
+        const s3EndpointMissing = !!providerConfig && !providerConfig.isGeneric && providerConfig.id !== 'amazon-s3'
+            && !s3EndpointShown.trim();
+        // Where the user types what the endpoint is made of (the endpoint, or
+        // the R2 account ID), the bucket and its Fetch come after it.
+        const bucketAfterEndpoint = presetNeedsUserEndpoint(providerConfig) || hasAccountIdTemplate;
+        const bucketPicker = (
+            <DiscoverableTargetField
+                label={bucketField?.label || t('protocol.bucketNameRequired')}
+                value={options.bucket || ''}
+                onChange={(bucket, target) => {
+                    // A bucket Fetch found in another region brings its region
+                    // along (Telnyx answers only there), endpoint included.
+                    const region = hasRegionSelect ? regionFromDiscoveredTarget(
+                        target, options.region, regionField?.options, s3RegionFromPresetHost(s3EndpointShown),
+                    ) : undefined;
+                    if (!region) {
+                        onChange({ ...options, bucket });
+                        return;
+                    }
+                    const updatedOptions = { ...options, bucket, region };
+                    if (hasEndpointTemplate && selectedProviderId) {
+                        const computed = resolveS3Endpoint(selectedProviderId, region, endpointExtraParams());
+                        if (computed) updatedOptions.endpoint = computed;
+                    }
+                    onChange(updatedOptions);
+                }}
+                onDiscover={discoverS3Targets || (async () => [])}
+                canDiscover={canDiscoverS3Targets && !!discoverS3Targets && !s3EndpointMissing}
+                blockedHint={s3EndpointMissing ? t('toast.fillEndpointCreds') : undefined}
+                disabled={disabled}
+                placeholder={(bucketField?.placeholder && presetText(bucketField.placeholder)) || t('protocol.bucketPlaceholder')}
+                helpText={!isEditing && bucketField?.helpText ? presetText(bucketField.helpText) : undefined}
+                required
+                resetKey={s3DiscoveryResetKey}
+            />
+        );
 
         return (
             <div className="space-y-3 pt-2 border-t border-gray-200 dark:border-gray-700 mt-3">
@@ -1042,18 +1134,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                     <Bucket size={14} />
                     {providerConfig ? `${providerConfig.name}: ${t('protocol.s3Config')}` : t('protocol.s3Config')}
                 </div>
-                <DiscoverableTargetField
-                    label={bucketField?.label || t('protocol.bucketNameRequired')}
-                    value={options.bucket || ''}
-                    onChange={(bucket) => onChange({ ...options, bucket })}
-                    onDiscover={discoverS3Targets || (async () => [])}
-                    canDiscover={canDiscoverS3Targets && !!discoverS3Targets}
-                    disabled={disabled}
-                    placeholder={(bucketField?.placeholder && presetText(bucketField.placeholder)) || t('protocol.bucketPlaceholder')}
-                    helpText={!isEditing && bucketField?.helpText ? presetText(bucketField.helpText) : undefined}
-                    required
-                    resetKey={s3DiscoveryResetKey}
-                />
+                {!bucketAfterEndpoint && bucketPicker}
 
                 {/* Session token + AssumeRole below are all optional (AWS STS
                     temporary credentials, issue #301). Per Ehud (discussion #347)
@@ -1229,8 +1310,12 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                                         if (presetUnlocked['endpointSuffix']) {
                                             onPresetUnlock('endpointSuffix');
                                         } else {
-                                            // When unlocking, merge accountId + suffix into endpoint for manual editing
-                                            const fullEndpoint = options.endpoint || ((options.accountId || '') + endpointFixedPart);
+                                            // When unlocking, hand over the endpoint the account ID builds. Without
+                                            // an ID it stays blank (the placeholder shows the pattern): a host with
+                                            // an empty account label would pass for an endpoint and open Fetch.
+                                            const fullEndpoint = options.endpoint
+                                                || (selectedProviderId && resolveS3Endpoint(selectedProviderId, options.region, endpointExtraParams()))
+                                                || '';
                                             onChange({ ...options, endpoint: fullEndpoint });
                                             onPresetUnlock('endpointSuffix');
                                         }
@@ -1260,9 +1345,10 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                                     value={options.accountId || ''}
                                     onChange={(e) => handleAccountIdChange(e.target.value)}
                                     disabled={disabled}
-                                    className={`px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 ${endpointFixedPart ? 'rounded-l-lg border-r-0 flex-1 min-w-0' : 'rounded-lg w-full'}`}
+                                    className={`px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border ${accountIdPatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'} ${endpointFixedPart ? 'rounded-l-lg border-r-0 flex-1 min-w-0' : 'rounded-lg w-full'}`}
                                     placeholder={(accountIdField.placeholder && presetText(accountIdField.placeholder)) || t('protocol.accountId')}
                                     required={accountIdField.required}
+                                    aria-invalid={!!accountIdPatternIssue}
                                 />
                                 {endpointFixedPart && (
                                     jurisdictionField?.options?.length ? (
@@ -1292,7 +1378,9 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                                 )}
                             </div>
                         )}
-                        {!isEditing && accountIdField.helpText && !presetUnlocked['endpointSuffix'] && (
+                        {accountIdPatternIssue ? (
+                            <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(accountIdPatternIssue)}</p>
+                        ) : !isEditing && accountIdField.helpText && !presetUnlocked['endpointSuffix'] && (
                             <p className="text-xs text-gray-500 mt-1">{presetText(accountIdField.helpText)}</p>
                         )}
                         {!isEditing && jurisdictionField?.helpText && !presetUnlocked['endpointSuffix'] && (
@@ -1303,7 +1391,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
 
                 {/* Region field */}
                 {regionField && (
-                    <div className={showEndpoint ? "grid grid-cols-2 gap-3" : ""}>
+                    <div className={regionEndpointSideBySide ? "space-y-3" : (showEndpoint ? "grid grid-cols-2 gap-3" : "")}>
                         <div>
                             <label className="block text-sm font-medium mb-1.5">
                                 {regionField.label || t('protocol.region')}
@@ -1406,15 +1494,7 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                     </div>
                 )}
 
-                {/* Path style: only visible when endpoint is NOT preset */}
-                {(showEndpoint || hasAccountIdTemplate) && !endpointInAdvanced && (
-                    <Checkbox
-                        checked={options.pathStyle ?? providerConfig?.defaults?.pathStyle ?? false}
-                        onChange={(v) => onChange({ ...options, pathStyle: v })}
-                        disabled={disabled}
-                        label={<span className="text-sm">{t('protocol.pathStyle')}</span>}
-                    />
-                )}
+                {bucketAfterEndpoint && bucketPicker}
 
                 {/* Cleartext endpoint consent. Shown only when the endpoint actually
                     needs it (plain HTTP, not on this machine), and NOT tucked into
@@ -1429,8 +1509,11 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                     />
                 )}
 
-                {/* Advanced Options: endpoint + pathStyle for preset S3 providers */}
-                {endpointInAdvanced && (
+                {/* Advanced Options: unlock-gated endpoint for fixed-endpoint
+                    presets, plus Path-Style URLs for every preset that shows an
+                    endpoint row (it used to sit bare in the main form on the
+                    presets whose endpoint the user must type). */}
+                {hasS3AdvancedSection && (
                     <div className="pt-1">
                         <button
                             type="button"
@@ -1443,29 +1526,39 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                         </button>
                         {showS3Advanced && (
                             <div className="mt-2 space-y-2">
+                                {endpointInAdvanced && (
                                 <div>
                                     <label className="block text-xs font-medium mb-1 text-gray-500">
                                         {endpointField?.label || t('protocol.s3Endpoint')}
                                     </label>
                                     <input
                                         type="text"
-                                        value={options.endpoint || providerConfig?.defaults?.endpoint || ''}
+                                        value={s3EndpointShown}
                                         onChange={(e) => onChange({ ...options, endpoint: e.target.value })}
-                                        disabled={disabled || (endpointDisabled && !s3AdvancedUnlocked)}
-                                        className={`w-full px-3 py-2 border rounded-lg text-sm ${(endpointDisabled && !s3AdvancedUnlocked) ? 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed' : 'bg-gray-50 dark:bg-gray-700 border-gray-300 dark:border-gray-600'}`}
+                                        disabled={disabled || advancedLocked}
+                                        className={`w-full px-3 py-2 border rounded-lg text-sm ${advancedLocked ? 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed' : 'bg-gray-50 dark:bg-gray-700 border-gray-300 dark:border-gray-600'}`}
                                         placeholder={endpointPlaceholder}
                                     />
                                     {!isEditing && endpointField?.helpText && (
                                         <p className="text-xs text-gray-500 mt-1">{presetText(endpointField.helpText)}</p>
                                     )}
+                                    <ResetEndpointLink
+                                        provider={providerConfig}
+                                        params={{ port: s3EndpointPort, options: { ...options, endpoint: s3EndpointShown } }}
+                                        fallbackPort={443}
+                                        // The input above shows the fallback endpoint while blank.
+                                        blankShowsDefault
+                                        onReset={(def) => onEndpointReset({ ...options, endpoint: def.server }, def.port ?? 443)}
+                                    />
                                 </div>
+                                )}
                                 <Checkbox
                                     checked={options.pathStyle ?? providerConfig?.defaults?.pathStyle ?? false}
                                     onChange={(v) => onChange({ ...options, pathStyle: v })}
-                                    disabled={disabled || (endpointDisabled && !s3AdvancedUnlocked)}
+                                    disabled={disabled || advancedLocked}
                                     label={<span className="text-sm">{t('protocol.pathStyle')}</span>}
                                 />
-                                {endpointDisabled && !s3AdvancedUnlocked && (
+                                {advancedLocked && (
                                     <button
                                         type="button"
                                         onClick={() => setShowS3AdvancedWarning(true)}
@@ -1731,67 +1824,6 @@ export const ProtocolIcon: React.FC<{ protocol?: ProviderType; size?: number; cl
     return (
         <span className={`inline-flex items-center ${className}`} title={t(`protocol.${info.type}Desc`)}>
             {React.cloneElement(info.icon as React.ReactElement, { size })}
-        </span>
-    );
-};
-
-// Protocol badge with name
-export const ProtocolBadge: React.FC<{ protocol?: ProviderType; className?: string }> = ({
-    protocol = 'ftp',
-    className = '',
-}) => {
-    const info = getProtocolInfo(protocol);
-    if (!info) return null;
-
-    const colorClass: Record<ProviderType, string> = {
-        ftp: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        ftps: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-        sftp: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300',
-        scp: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300',
-        webdav: 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300',
-        s3: 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300',
-        aerocloud: 'bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300',
-        googledrive: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300',
-        googlephotos: 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300',
-        dropbox: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        onedrive: 'bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300',
-        mega: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300',
-        proton: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-        box: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        pcloud: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900 dark:text-cyan-300',
-        azure: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        filen: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300',
-        internxt: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        kdrive: 'bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300',
-        jottacloud: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300',
-        drime: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-        fourshared: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        zohoworkdrive: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        filelu: 'bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300',
-        koofr: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-        opendrive: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900 dark:text-cyan-300',
-        yandexdisk: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300',
-        github: 'bg-gray-100 text-gray-700 dark:bg-gray-900 dark:text-gray-300',
-        gitlab: 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-300',
-        swift: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300',
-        immich: 'bg-pink-100 text-pink-700 dark:bg-pink-900 dark:text-pink-300',
-        twake: 'bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300',
-        imagekit: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-        uploadcare: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300',
-        cloudinary: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-300',
-        backblaze: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300',
-        // AeroShare friend (the badge is never reached for "peer": ServerBadges
-        // renders a dedicated violet chip; this entry only satisfies the
-        // exhaustive Record<ProviderType, string>).
-        peer: 'bg-violet-100 text-violet-700 dark:bg-violet-900 dark:text-violet-300',
-        // Portable MTP/WPD session (opened from PLACES, not the connect form).
-        mtp: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-    };
-
-    return (
-        <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium ${colorClass[protocol]} ${className}`}>
-            {info.icon}
-            {info.name}
         </span>
     );
 };

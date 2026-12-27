@@ -528,6 +528,7 @@ impl MegaCmdProvider {
             Err(ProviderError::AuthenticationFailed(ref msg)) => {
                 tracing::info!(target: "mega", "[REAUTH] Session expired ({}), re-authenticating...", msg);
                 self.do_login().await?;
+                super::copy_stop::stop_if_requested()?;
                 // Single retry after re-auth (no recursion - calls run_mega_cmd_observed, not self)
                 self.run_mega_cmd_observed(cmd, args, on_percent, replay)
                     .await
@@ -1192,10 +1193,12 @@ impl StorageProvider for MegaCmdProvider {
             (Ok(out), Some(staging)) if into_folder.is_some() => {
                 publish_without_replacing(&staging.0, Path::new(l)).map(|()| out)
             }
-            (Ok(out), Some(staging)) => tokio::fs::rename(&staging.0, l)
-                .await
-                .map(|()| out)
-                .map_err(ProviderError::IoError),
+            (Ok(out), Some(staging)) => {
+                super::seen_local::publish_off_runtime(&staging.0, Path::new(l))
+                    .await
+                    .map(|()| out)
+                    .map_err(ProviderError::IoError)
+            }
             (Ok(out), None) => match &beside_before {
                 Some(before) => diverted_beside(Path::new(l), before).map_or(Ok(out), Err),
                 None => Ok(out),
@@ -1594,6 +1597,7 @@ impl StorageProvider for MegaCmdProvider {
         let t = self.resolve_path(t);
         refuse_mega_wildcard_name(&t)?;
         let source = self.node_address(&f).await?;
+        super::copy_stop::stop_if_requested()?;
         self.run_mega_cmd_with_reauth("mega-cp", &[&source, &t])
             .await?;
         Ok(())
@@ -2183,8 +2187,6 @@ impl MegaCmdProvider {
     // TODO: AUTH-07/QUOTA-01: Transfer quota tracking
     // TODO: QUOTA-02: Pro status detection
 }
-
-pub type MegaProvider = MegaCmdProvider;
 
 /// Turn a `mega-ls` probe into an existence answer.
 ///
@@ -4557,5 +4559,29 @@ Versions of r.txt:
         assert!(matches!(none, Err(ProviderError::NotFound(_))), "{none:?}");
         let missing = provider.get_thumbnail("/gone.jpg").await;
         assert!(missing.is_err());
+    }
+
+    /// A Stop pressed before the copy command starts runs none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_copy_runs_no_command() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (_, seen) = fixture::serve(|_, _| fixture::reply(200, "")).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        wildcard_operations_standin(dir.path());
+        let mut provider = test_provider();
+        provider.cmd_dir = Some(dir.path().to_path_buf());
+        seen.press_stop();
+        let outcome = stoppable(
+            seen.as_ref(),
+            provider.server_side_copy("/a?/b?", "/copied"),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+        let argv = std::fs::read_to_string(dir.path().join("argv.log")).unwrap_or_default();
+        assert!(!argv.contains("mega-cp"), "{argv}");
     }
 }

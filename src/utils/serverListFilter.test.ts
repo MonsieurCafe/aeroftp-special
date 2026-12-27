@@ -139,7 +139,7 @@ describe('deriveProviderId Neon and Puter host boundaries', () => {
     const webdav = (host: string) => ({ name: 's', host, username: '', protocol: 'webdav' as const });
 
     it('classifies Neon per-branch endpoints', () => {
-        expect(deriveProviderId(s3('br-misty-pine-bagvej1p.storage.c-8.eu-central-1.aws.neon.tech'))).toBe('neon-s3');
+        expect(deriveProviderId(s3('br-quiet-river-a1b2c3d4.storage.c-1.eu-central-1.aws.neon.tech'))).toBe('neon-s3');
         expect(deriveProviderId(s3('https://br-x.storage.c-1.us-east-1.aws.neon.tech:443/bucket'))).toBe('neon-s3');
     });
 
@@ -155,6 +155,28 @@ describe('deriveProviderId Neon and Puter host boundaries', () => {
         expect(deriveProviderId(webdav('dav.puter.com.evil.com'))).not.toBe('puter-webdav');
         expect(deriveProviderId(webdav('notdav.puter.com'))).not.toBe('puter-webdav');
         expect(deriveProviderId(webdav('puter.com'))).not.toBe('puter-webdav');
+    });
+});
+
+describe('deriveProviderId Murena host boundary', () => {
+    const dav = (host: string) => ({ name: 'm', host, username: 'alice', protocol: 'webdav' as const });
+
+    it('classifies murena.io and its subdomains as the Murena preset', () => {
+        expect(deriveProviderId(dav('https://murena.io'))).toBe('murena');
+        expect(deriveProviderId(dav('https://murena.io/remote.php/dav/files/alice/'))).toBe('murena');
+        expect(deriveProviderId(dav('MURENA.IO:443'))).toBe('murena');
+        expect(deriveProviderId(dav('https://eu.murena.io'))).toBe('murena');
+    });
+
+    it('rejects lookalikes', () => {
+        expect(deriveProviderId(dav('https://notmurena.io'))).toBeUndefined();
+        expect(deriveProviderId(dav('https://murena.io.example.com'))).toBeUndefined();
+        expect(deriveProviderId(dav('https://example.com/murena.io'))).toBeUndefined();
+    });
+
+    it('finds a Murena profile by the OCS API it shares with Felicloud', () => {
+        const text = getServerSearchText({ ...dav('https://murena.io'), providerId: 'murena' });
+        expect(text).toContain('api ocs');
     });
 });
 
@@ -242,12 +264,13 @@ describe('deriveProviderId preset host rules cannot shadow one another', () => {
     // Every rule keyword, as it could appear in a user name or a folder of the
     // URL path. A host-bound rule claims its host whatever the path says.
     const KEYWORDS = ['koofr', 'mail.ru', 'dav.puter.com', 'lifetimecloud.me', 'nextcloud', 'cloud.', 'seafile',
-        'jianguoyun', 'cloudme', 'drivehq', 'teracloud', 'filelu', 'felicloud', 'tab.digital'];
+        'jianguoyun', 'cloudme', 'drivehq', 'teracloud', 'filelu', 'felicloud', 'tab.digital', 'murena.io'];
     const HOST_RULES: Array<[string, string]> = [
         ['app.koofr.net', 'koofr-webdav'],
         ['webdav.cloud.mail.ru', 'mailru-cloud'],
         ['dav.puter.com', 'puter-webdav'],
         ['lifetimecloud.me', 'lifetimecloud'],
+        ['murena.io', 'murena'],
     ];
 
     it('claims each preset host whatever its path names', () => {
@@ -275,5 +298,58 @@ describe('deriveProviderId preset host rules cannot shadow one another', () => {
             const got = deriveProviderId(dav(`https://nas.example/dav/${kw}/`));
             expect(hostBound, `/${kw}/ gave ${got}`).not.toContain(got);
         }
+    });
+});
+
+describe('deriveProviderId GMX, mail.com and Dosya WebDAV host boundary', () => {
+    const dav = (host: string) => ({ name: 'd', host, username: 'alice', protocol: 'webdav' as const });
+
+    it('matches the fixed storage hosts and their subdomains, before the substring rules', () => {
+        expect(deriveProviderId(dav('https://storage-file-eu.gmx.com'))).toBe('gmx-webdav');
+        expect(deriveProviderId(dav('storage-file-eu.gmx.com'))).toBe('gmx-webdav');
+        expect(deriveProviderId(dav('webdavs://storage-file-eu.gmx.com:443/'))).toBe('gmx-webdav');
+        expect(deriveProviderId(dav('https://storage-file-us.mail.com'))).toBe('mailcom-webdav');
+        expect(deriveProviderId(dav('https://webdav.mail.com/dav/'))).toBe('mailcom-webdav');
+    });
+
+    it('rejects the lookalikes a bare mail.com or gmx.com substring would catch', () => {
+        expect(deriveProviderId(dav('https://gmail.com'))).not.toBe('mailcom-webdav');
+        expect(deriveProviderId(dav('https://hotmail.com'))).not.toBe('mailcom-webdav');
+        expect(deriveProviderId(dav('https://mail.com.evil.net'))).not.toBe('mailcom-webdav');
+        expect(deriveProviderId(dav('https://notgmx.com'))).not.toBe('gmx-webdav');
+        expect(deriveProviderId(dav('https://gmx.com.evil.net'))).not.toBe('gmx-webdav');
+    });
+
+    it('maps only the /webdav path of the shared api.dosya.dev host', () => {
+        expect(deriveProviderId(dav('https://api.dosya.dev/webdav/ws_123/'))).toBe('dosya-webdav');
+        expect(deriveProviderId(dav('https://api.dosya.dev/webdav/'))).toBe('dosya-webdav');
+        expect(deriveProviderId(dav('https://api.dosya.dev./webdav/ws_123/'))).toBe('dosya-webdav');
+        // The same host without the /webdav path is not the WebDAV preset.
+        expect(deriveProviderId(dav('https://api.dosya.dev'))).not.toBe('dosya-webdav');
+        expect(deriveProviderId(dav('https://api.dosya.dev/s3'))).not.toBe('dosya-webdav');
+        // The path is a segment, in any case: /webdavfoo is not it.
+        expect(deriveProviderId(dav('https://api.dosya.dev/WebDAV/ws_123/'))).toBe('dosya-webdav');
+        expect(deriveProviderId(dav('https://api.dosya.dev/webdav'))).toBe('dosya-webdav');
+        expect(deriveProviderId(dav('https://api.dosya.dev/webdavfoo'))).not.toBe('dosya-webdav');
+    });
+});
+
+describe('deriveProviderId Dosya SFTP exact host', () => {
+    const ssh = (host: string, protocol = 'sftp') => ({ name: 'd', host, username: 'alice@example.com', protocol });
+
+    it('maps sftp.dosya.dev in any case, with a scheme, a user, a port or a root dot', () => {
+        expect(deriveProviderId(ssh('sftp.dosya.dev'))).toBe('dosya-sftp');
+        expect(deriveProviderId(ssh('SFTP.Dosya.Dev'))).toBe('dosya-sftp');
+        expect(deriveProviderId(ssh('sftp://sftp.dosya.dev:2222'))).toBe('dosya-sftp');
+        expect(deriveProviderId(ssh('alice@sftp.dosya.dev'))).toBe('dosya-sftp');
+        expect(deriveProviderId(ssh('sftp.dosya.dev.'))).toBe('dosya-sftp');
+    });
+
+    it('rejects lookalikes and the other protocols on the same host', () => {
+        expect(deriveProviderId(ssh('sftp.dosya.dev.evil.net'))).toBeUndefined();
+        expect(deriveProviderId(ssh('notsftp.dosya.dev'))).toBeUndefined();
+        expect(deriveProviderId(ssh('x.sftp.dosya.dev'))).toBeUndefined();
+        expect(deriveProviderId(ssh('api.dosya.dev'))).toBeUndefined();
+        expect(deriveProviderId(ssh('sftp.dosya.dev', 'ftp'))).toBeUndefined();
     });
 });

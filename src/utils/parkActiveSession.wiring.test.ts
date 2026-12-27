@@ -88,6 +88,7 @@ const PARKING = ['connectToFtpImpl', '<IntroHub onSavedServerConnect>', 'openMtp
 /** Teardowns that are not a connect over the live tab, and why. */
 const NOT_A_CONNECT_OVER_THE_TAB: Record<string, string> = {
     disconnectFromFtp: 'the user ends the session',
+    closeForAccountChange: 'another account came in, and every tab goes',
     lockAndDropBackendConnection: 'the cleanup a Cancel runs',
     switchSession: 'a tab switch, with its own cancel branch',
     endCurrentConnection: 'the AeroCloud tab, which has no session tab',
@@ -365,7 +366,7 @@ describe('parkActiveSession', () => {
     const park = async (activeSessionId: string | null, keepDeviceTab?: boolean) => {
         const ctx: Record<string, unknown> = {
             ...state, activeSessionId, useLatestCallback: (fn: unknown) => fn, mtpGvfsMountPathRef: { current: '/run/user/gvfs/mtp' },
-            quotaVersionRef: { current: 4 }, quotaConnectionRef: { current: 9 },
+            quotaVersionRef: { current: 4 }, quotaConnectionRef: { current: 9 }, dropQuotaRefresh: vi.fn(),
         };
         const fn = await runSlice<(keep?: boolean) => void>('  const parkActiveSession = useLatestCallback(', '  /** Shared open path', 'parkActiveSession', ctx);
         fn(keepDeviceTab);
@@ -406,6 +407,8 @@ describe('parkActiveSession', () => {
         // A quota fetch or scan of the parked session cannot land on the next.
         expect(ctx.quotaVersionRef.current).toBe(5);
         expect(ctx.quotaConnectionRef.current).toBe(10);
+        // The refresh an upload on the parked tab scheduled goes with it.
+        expect(ctx.dropQuotaRefresh).toHaveBeenCalledOnce();
         expect(ctx.setStorageQuota).toHaveBeenCalledWith(null);
     });
 
@@ -445,13 +448,14 @@ describe('a cancelled connect keeps the tabs that were open before it', () => {
             // The bounded teardown, with the cleanup it runs.
             boundedTeardown: vi.fn(async () => true),
             clearCryptOverlayState: vi.fn(),
+            useLatestCallback: <F,>(fn: F) => fn,
             humanLog: { logRaw: vi.fn() },
             showToastNotifications: false,
             toast: { info: vi.fn() },
             t: (key: string) => key,
         };
         const fn = await runSlice<(owns: () => boolean, version: number) => Promise<void>>(
-            '  const abortConnectAfterCancel = async', '  // V2: a cancelled tab SWITCH', 'abortConnectAfterCancel', ctx);
+            '  const leaveConnect = (', '  // V2: a cancelled tab SWITCH', 'abortConnectAfterCancel', ctx);
         await fn(() => true, phaseVersion);
         const setSessions = ctx.setSessions as ReturnType<typeof vi.fn>;
         const update = setSessions.mock.calls[0][0] as (prev: { id: string; status: string }[]) => { id: string; status: string }[];

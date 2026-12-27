@@ -114,7 +114,13 @@ pub struct SessionStats {
     pub files_skipped: u64,
     pub bytes_sent: u64,
     pub bytes_received: u64,
+    /// File bytes the delta carried as literal data, counted as plaintext
+    /// whatever the wire compression (rsync's `literal_data`).
     pub literal_bytes: u64,
+    /// File bytes reused from the basis, each matched block at its own
+    /// length, a partial last block included (rsync's `matched_data`).
+    /// With `literal_bytes` it adds up to the size of the file the delta
+    /// rebuilt.
     pub matched_bytes: u64,
     /// Number of baseline blocks reused by decoded or emitted CopyRun
     /// operations during this session.
@@ -265,9 +271,10 @@ impl AerorsyncError {
     /// Same `kind` and `Display` output as [`AerorsyncError::transport`];
     /// only the machine-readable [`TransportErrorClass::CleanEof`] marker
     /// differs, so `kind`-based policies downstream (fallback matrix,
-    /// teardown tolerance) are unaffected. The download driver matches on
-    /// [`AerorsyncError::is_clean_transport_eof`] to decide the
-    /// identical-baseline no-op path.
+    /// teardown tolerance) are unaffected. The class only says how the
+    /// channel ended, never that a transfer was verified: the download
+    /// driver does not read it as proof that a file is current, and it
+    /// drops the class when the close cut a transfer short.
     pub fn transport_clean_eof(detail: impl Into<String>) -> Self {
         Self {
             transport_class: Some(TransportErrorClass::CleanEof),
@@ -395,14 +402,22 @@ pub const TRANSIENT_KINDS: &[AerorsyncErrorKind] = &[
     AerorsyncErrorKind::UnsupportedVersion,
 ];
 
+/// Opens the detail of the errors of an exec request that is not worth a
+/// reconnect: the server refused that request, or left it unanswered right
+/// after doing so on the connection before. The latter also stops the later
+/// requests on that connection, and on no other; a refusal says nothing about
+/// any other request.
+pub(crate) const COMMANDS_UNAVAILABLE: &str = "remote commands unavailable";
+
 /// Detail substrings that veto a retry even when the kind is transient.
 ///
-/// Copied verbatim from the application classifier this crate replaced.
+/// All but the last ([`COMMANDS_UNAVAILABLE`]) are copied verbatim from the
+/// application classifier this crate replaced.
 /// Compared against the lowercased detail: a host key or fingerprint
 /// mention, a protocol-bug marker, or a deterministic checksum
 /// negotiation refusal means reconnecting would repeat the same failure.
 ///
-/// Seven of the eleven are the lowercased names of error kinds that
+/// Seven of them are the lowercased names of error kinds that
 /// [`TRANSIENT_KINDS`] already excludes, so as long as a detail does not
 /// quote them they can never decide anything on their own. They are kept
 /// because the classifier they come from read the whole rendered
@@ -424,6 +439,7 @@ pub const TRANSIENT_DENY_DETAILS: &[&str] = &[
     "remoteerror",
     "negotiation chose file checksum",
     "checksum negotiation found no common algorithm",
+    COMMANDS_UNAVAILABLE,
 ];
 
 /// Detail substrings that make a soft failure worth one reconnect.
@@ -797,7 +813,7 @@ mod tests {
         // The denylist, needle by needle, under every kind a reconnect
         // could otherwise clear and under both commit states: a deny
         // marker in the detail always wins. Expected answer: false.
-        const DENY_CORPUS: [&str; 11] = [
+        const DENY_CORPUS: [&str; 12] = [
             "peer reported hostkeyrejected during handshake",
             "host key mismatch for 10.0.0.1",
             "fingerprint mismatch",
@@ -809,6 +825,7 @@ mod tests {
             "remoteerror: code 23",
             "negotiation chose file checksum xxh3",
             "checksum negotiation found no common algorithm",
+            "remote commands unavailable: the server refused the exec request",
         ];
         const RETRYABLE_KINDS: [AerorsyncErrorKind; 3] = [
             AerorsyncErrorKind::TransportFailure,
@@ -938,8 +955,10 @@ mod tests {
 
         // 202: `PinnedLoginRefused` (X1) joined the never-retried kinds,
         // two details by two commit states.
+        // 208: `COMMANDS_UNAVAILABLE` joined the denylist, three kinds by two
+        // commit states.
         assert_eq!(
-            checked, 202,
+            checked, 208,
             "the inherited case table shrank: {checked} cases checked"
         );
     }

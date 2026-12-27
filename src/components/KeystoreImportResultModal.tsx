@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { CheckCircle2, AlertTriangle, RefreshCw, KeyRound, Archive } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { useDraggableModal } from '../hooks/useDraggableModal';
+import { databasesLeftAsTheyWere, partitionRestoreWarning } from '../utils/keystoreImportSummary';
 import { RELAXATION_LABEL_KEYS } from '../utils/profileSecurity';
 
 /**
@@ -31,7 +32,9 @@ export interface KeystoreImportResult {
     userPartitionsRekeyed?: number;
     userPartitionsUnreadable?: number;
     userPartitionsBackupPath?: string;
+    profileDecisionsError?: string;
     sqliteDbsFailed?: string[];
+    sqliteDbsNotKept?: { name: string; detail: string }[];
     securityReset?: { name: string; keys: string[] }[];
     securityResetFailed?: number;
     securityResetQuarantine?: string;
@@ -53,8 +56,10 @@ export const KeystoreImportResultModal: React.FC<KeystoreImportResultModalProps>
     const rekeyed = result.userPartitionsRekeyed ?? 0;
     const unreadable = result.userPartitionsUnreadable ?? 0;
     const requiresRestart = !!result.requiresRestart;
-    const failedDatabases = result.sqliteDbsFailed ?? [];
-    const hasWarning = unreadable > 0 || failedDatabases.length > 0;
+    const failedDatabases = databasesLeftAsTheyWere(result);
+    const notKept = result.sqliteDbsNotKept ?? [];
+    const partitionWarning = partitionRestoreWarning(result.profileDecisionsError, t);
+    const hasWarning = !!partitionWarning || unreadable > 0 || failedDatabases.length > 0 || notKept.length > 0;
 
     const handleRestart = async () => {
         setRestarting(true);
@@ -77,7 +82,7 @@ export const KeystoreImportResultModal: React.FC<KeystoreImportResultModalProps>
         >
             <div
                 {...modalDrag.panelProps}
-                className="bg-white dark:bg-gray-800 rounded-lg shadow-2xl border border-gray-200 dark:border-gray-700 max-w-md w-full mx-4 overflow-hidden animate-scale-in"
+                className="bg-white dark:bg-gray-800 rounded-lg shadow-2xl border border-gray-200 dark:border-gray-700 max-w-md w-full mx-4 max-h-[84vh] overflow-y-auto animate-scale-in"
                 onClick={e => e.stopPropagation()}
             >
                 <div className="p-6">
@@ -105,6 +110,10 @@ export const KeystoreImportResultModal: React.FC<KeystoreImportResultModalProps>
                         </div>
                     )}
 
+                    {partitionWarning && (
+                        <p className="mb-3 text-sm break-words text-amber-800 dark:text-amber-200">{partitionWarning}</p>
+                    )}
+
                     {failedDatabases.length > 0 && (
                         <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3">
                             <div className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200">
@@ -113,6 +122,15 @@ export const KeystoreImportResultModal: React.FC<KeystoreImportResultModalProps>
                             </div>
                         </div>
                     )}
+
+                    {notKept.map(db => (
+                        <div key={db.name} className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 my-3">
+                            <div className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200">
+                                <AlertTriangle size={16} className="mt-0.5 flex-shrink-0" />
+                                <span className="break-words min-w-0">{db.detail}</span>
+                            </div>
+                        </div>
+                    ))}
 
                     {result.securityReset && result.securityReset.length > 0 && (
                         <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 mb-3 text-sm text-amber-800 dark:text-amber-200">

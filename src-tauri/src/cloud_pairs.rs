@@ -33,6 +33,14 @@ pub struct CloudPathPair {
     #[serde(default)]
     pub server_profile: String,
 
+    /// As [`CloudConfig::server_profile_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_profile_id: Option<String>,
+
+    /// As [`CloudConfig::account`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+
     /// "ftp", "sftp", "mega", etc. Resolved at sync time for CLI-created pairs.
     #[serde(default = "default_protocol_type")]
     pub protocol_type: String,
@@ -73,6 +81,11 @@ pub struct CloudPathPair {
 
     /// Per-pair last successful sync (for future per-pair telemetry / UI).
     pub last_sync: Option<DateTime<Utc>>,
+
+    /// As [`CloudConfig::setup_id`]: new when the pair is added, or moved to
+    /// other folders or another profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_id: Option<String>,
 }
 
 fn default_protocol_type() -> String {
@@ -99,6 +112,8 @@ impl CloudPathPair {
             remote_path: legacy.remote_folder.clone(),
             enabled: legacy.enabled,
             server_profile: legacy.server_profile.clone(),
+            server_profile_id: legacy.server_profile_id.clone(),
+            account: legacy.account.clone(),
             protocol_type: legacy.protocol_type.clone(),
             connection_params: legacy.connection_params.clone(),
             sync_direction: legacy.sync_direction,
@@ -111,6 +126,7 @@ impl CloudPathPair {
             excluded_folders: legacy.excluded_folders.clone(),
             exclude_patterns: legacy.exclude_patterns.clone(),
             last_sync: legacy.last_sync,
+            setup_id: legacy.setup_id.clone(),
         }
     }
 
@@ -125,6 +141,8 @@ impl CloudPathPair {
             local_folder: self.local_path.clone(),
             remote_folder: self.remote_path.clone(),
             server_profile: self.server_profile.clone(),
+            server_profile_id: self.server_profile_id.clone(),
+            account: self.account.clone(),
             sync_interval_secs: 86400,
             sync_on_change: true,
             sync_on_startup: false,
@@ -135,6 +153,8 @@ impl CloudPathPair {
                 self.exclude_patterns.clone()
             },
             last_sync: self.last_sync,
+            setup_id: self.setup_id.clone(),
+            pair_id: Some(self.id.clone()),
             conflict_strategy: self.conflict_strategy.clone(),
             public_url_base: None,
             sync_direction: self.sync_direction,
@@ -201,26 +221,51 @@ fn load_cloud_pairs_config_unlocked() -> CloudPairsConfig {
 /// could not read. `exists()` is deliberately not used: it reports false on
 /// metadata errors too, which would pick the default and lose the file.
 fn load_cloud_pairs_config_strict_at(path: &Path) -> Result<CloudPairsConfig, String> {
+    read_cloud_pairs_config_at(path).map_err(|e| match e {
+        PairsFileError::Unreadable(e) | PairsFileError::Damaged(e) => e,
+    })
+}
+
+/// Why the pairs file could not be loaded.
+enum PairsFileError {
+    /// It could not be read now. A later read may find its pairs.
+    Unreadable(String),
+    /// It was read, and its content is no pair list.
+    Damaged(String),
+}
+
+fn read_cloud_pairs_config_at(path: &Path) -> Result<CloudPairsConfig, PairsFileError> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CloudPairsConfig::default());
         }
         Err(e) => {
-            return Err(format!(
-                "Failed to read cloud pairs '{}': {}",
-                path.display(),
-                e
-            ));
+            let text = format!("Failed to read cloud pairs '{}': {}", path.display(), e);
+            // Bytes that were read and are not text.
+            return Err(if e.kind() == std::io::ErrorKind::InvalidData {
+                PairsFileError::Damaged(text)
+            } else {
+                PairsFileError::Unreadable(text)
+            });
         }
     };
     serde_json::from_str(&content).map_err(|e| {
-        format!(
+        PairsFileError::Damaged(format!(
             "Failed to parse cloud pairs '{}': {}",
             path.display(),
             crate::util::describe_json_error(&e)
-        )
+        ))
     })
+}
+
+/// Whether the pairs file holds no pair list at all: no sync can run from it
+/// as it is. False for a file that cannot be read now.
+pub(crate) fn pairs_file_is_damaged() -> bool {
+    matches!(
+        read_cloud_pairs_config_at(&get_pairs_path()),
+        Err(PairsFileError::Damaged(_))
+    )
 }
 
 /// Strict load at the real pairs path: callers that read-then-save outside
@@ -232,21 +277,63 @@ pub fn load_cloud_pairs_config_strict() -> Result<CloudPairsConfig, String> {
 }
 
 /// Load → mutate → save under one write lock (see `cloud_config::with_cloud_config_mut`),
-/// at an explicit path.
+/// at an explicit path. Every writer of the pairs comes through here, so this is
+/// where a pair turned on again becomes a new setup.
 pub fn with_cloud_pairs_mut_at<F, T>(path: &Path, f: F) -> Result<T, String>
+where
+    F: FnOnce(&mut CloudPairsConfig) -> Result<T, String>,
+{
+    mutate_pairs_at(path, true, f).map(|(out, _)| out)
+}
+
+/// [`with_cloud_pairs_mut_at`], with the list as it was saved.
+fn mutate_pairs_at<F, T>(path: &Path, forget: bool, f: F) -> Result<(T, CloudPairsConfig), String>
 where
     F: FnOnce(&mut CloudPairsConfig) -> Result<T, String>,
 {
     let _lock = crate::cloud_config::SettingsFileLock::acquire_with(&PAIRS_WRITE_LOCK, path)?;
     let mut config = load_cloud_pairs_config_strict_at(path)?;
     let before = serde_json::to_value(&config).ok();
+    let setups = |list: &CloudPairsConfig| -> Vec<_> {
+        list.pairs
+            .iter()
+            .map(CloudPathPair::to_cloud_config)
+            .collect()
+    };
+    let stored = setups(&config);
+    let off: Vec<_> = config
+        .pairs
+        .iter()
+        .filter(|pair| !pair.enabled)
+        .map(|pair| (pair.id.clone(), pair.setup_id.clone()))
+        .collect();
     let out = f(&mut config)?;
+    renew_pairs_turned_on(&mut config, &off);
     // A mutation that changed nothing writes nothing: the file keeps its
     // bytes, and a save that would fail cannot fail a no-op.
     if before.is_none() || serde_json::to_value(&config).ok() != before {
         save_cloud_pairs_config_unlocked_at(&config, path)?;
+        if forget {
+            crate::cloud_open_items::forget_ended(&stored, &setups(&config));
+        }
     }
-    Ok(out)
+    Ok((out, config))
+}
+
+/// A pair in `off`, the pairs stored as turned off with the setup they had, that
+/// is on now starts a new setup ([`CloudPathPair::setup_id`]): its index is from
+/// before it was turned off, and a file deleted on one side since is not a
+/// deletion it was asked to carry over.
+fn renew_pairs_turned_on(config: &mut CloudPairsConfig, off: &[(String, Option<String>)]) {
+    for pair in config.pairs.iter_mut().filter(|pair| pair.enabled) {
+        // One the change already made a new setup needs no second one.
+        if off
+            .iter()
+            .any(|(id, setup)| *id == pair.id && *setup == pair.setup_id)
+        {
+            pair.setup_id = Some(crate::cloud_config::new_setup_id());
+        }
+    }
 }
 
 pub fn with_cloud_pairs_mut<F, T>(f: F) -> Result<T, String>
@@ -254,6 +341,204 @@ where
     F: FnOnce(&mut CloudPairsConfig) -> Result<T, String>,
 {
     with_cloud_pairs_mut_at(&get_pairs_path(), f)
+}
+
+/// [`with_cloud_pairs_mut`] for an editor: returns the list as it was saved,
+/// which it goes on from. The setup of a pair turned on is written after `f`,
+/// so a list `f` returned would carry the one before.
+pub(crate) fn edit_cloud_pairs<F>(f: F) -> Result<CloudPairsConfig, String>
+where
+    F: FnOnce(&mut CloudPairsConfig) -> Result<(), String>,
+{
+    mutate_pairs_at(&get_pairs_path(), true, f).map(|((), saved)| saved)
+}
+
+/// Whether the main configuration is still on, in the setup `running` was read
+/// from. One that cannot be read does not say so.
+pub fn main_setup_is_on(running: &CloudConfig) -> bool {
+    crate::cloud_config::load_cloud_config_strict().is_ok_and(|now| {
+        now.enabled && now.setup_id == running.setup_id && now.local_folder == running.local_folder
+    })
+}
+
+/// [`main_setup_is_on`] for a configuration the sync worker runs: the folder
+/// pair it is, when there are pairs. Turning one off stops no worker, so a
+/// cycle that runs asks here.
+pub(crate) fn pair_setup_is_on(running: &CloudConfig) -> bool {
+    match load_cloud_pairs_config_strict() {
+        Ok(list) if list.pairs.is_empty() => main_setup_is_on(running),
+        Ok(list) => list
+            .pairs
+            .iter()
+            .any(|now| now.enabled && is_setup_of(now, running)),
+        Err(_) => false,
+    }
+}
+
+/// Whether `running` was read from `pair` as it is set up now. The id tells
+/// apart two pairs of one local folder from before pairs had a setup. The remote
+/// folder says nothing: a cycle writes there the place of a `~` it opened.
+fn is_setup_of(pair: &CloudPathPair, running: &CloudConfig) -> bool {
+    running.pair_id.as_ref().is_none_or(|id| *id == pair.id)
+        && pair.setup_id == running.setup_id
+        && pair.local_path == running.local_folder
+}
+
+/// Date the last sync of the pair `running` was read from, while it is still
+/// set up as it was. The main configuration is no pair: nothing is written.
+pub(crate) fn record_last_sync(running: &CloudConfig, at: DateTime<Utc>) -> Result<(), String> {
+    if running.pair_id.is_none() {
+        return Ok(());
+    }
+    with_cloud_pairs_mut(|list| {
+        for pair in &mut list.pairs {
+            if is_setup_of(pair, running) {
+                pair.last_sync = Some(at);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The pair `id` as it is on file now, for a run that takes several one after
+/// the other: `None` when it is gone, or off and not `asked_for` by its id.
+pub fn pair_to_sync(id: &str, asked_for: bool) -> Result<Option<CloudPathPair>, String> {
+    Ok(load_cloud_pairs_config_strict()?
+        .pairs
+        .into_iter()
+        .find(|pair| pair.id == id && (pair.enabled || asked_for)))
+}
+
+/// Whether `started`, a pair a command synced by its id, may still go on: it is
+/// on file in the setup it was started in, and on if it was on then. One that
+/// was off runs because it was asked for, and nobody can turn it off.
+pub fn started_pair_goes_on(started: &CloudPathPair) -> bool {
+    let running = started.to_cloud_config();
+    load_cloud_pairs_config_strict().is_ok_and(|list| {
+        list.pairs
+            .iter()
+            .any(|now| is_setup_of(now, &running) && (now.enabled || !started.enabled))
+    })
+}
+
+/// The pauses of AeroCloud when a command started: the one it was in
+/// ([`CloudConfig::pause`]), and the last one, whose id a Resume leaves.
+#[derive(Debug, Clone, Default)]
+pub struct PauseAtStart {
+    current: Option<String>,
+    last_id: Option<String>,
+}
+
+impl PauseAtStart {
+    fn of(config: &CloudConfig) -> Self {
+        PauseAtStart {
+            current: config.pause(),
+            last_id: config.pause_id.clone(),
+        }
+    }
+}
+
+/// [`PauseAtStart`] for a command to read when it starts. A configuration that
+/// cannot be read has none.
+pub fn current_pause() -> PauseAtStart {
+    crate::cloud_config::load_cloud_config_strict()
+        .map(|now| PauseAtStart::of(&now))
+        .unwrap_or_default()
+}
+
+/// Whether AeroCloud was paused after a command started, also when a Resume
+/// has already ended that pause. One started during a pause was asked for all
+/// the same, and goes on under that one and after its Resume: only another
+/// pause stops it.
+fn paused_since(at_start: &PauseAtStart) -> bool {
+    crate::cloud_config::load_cloud_config_strict().is_ok_and(|now| {
+        now.pause()
+            .is_some_and(|pause| at_start.current.as_ref() != Some(&pause))
+            || (now.pause_id.is_some() && now.pause_id != at_start.last_id)
+    })
+}
+
+/// The stop of a command that syncs AeroCloud: the app can pause it, turn it
+/// off, or set it up on other folders, meanwhile ([`main_setup_is_on`]).
+pub fn stop_with_main_setup(running: CloudConfig) -> crate::cloud_service::StopSignal {
+    let pause = PauseAtStart::of(&running);
+    std::sync::Arc::new(move || !main_setup_is_on(&running) || paused_since(&pause))
+}
+
+/// The stop of a command that syncs the pair `started`
+/// ([`started_pair_goes_on`]). `pause` is [`current_pause`] when the command
+/// started, which can be many pairs before this one.
+pub fn stop_with_pair(
+    started: CloudPathPair,
+    pause: PauseAtStart,
+) -> crate::cloud_service::StopSignal {
+    std::sync::Arc::new(move || !started_pair_goes_on(&started) || paused_since(&pause))
+}
+
+/// Make every pair a new setup ([`CloudPathPair::setup_id`]), at an explicit
+/// path. The list outlives the setup of the single config, and the sync runs on
+/// it when it is not empty: with the setup it had, a pair would delete on the
+/// word of an index from before AeroCloud was turned off. Never called inside
+/// the mutation of the config, whose lock admits no second one. Returns what
+/// [`restore_setups_at`] needs when the config then cannot be saved.
+pub(crate) fn start_new_setups_at(path: &Path) -> Result<RenewedSetups, String> {
+    mutate_pairs_at(path, false, |stored| {
+        Ok(stored
+            .pairs
+            .iter_mut()
+            .map(|pair| {
+                let before = pair.to_cloud_config();
+                let new = crate::cloud_config::new_setup_id();
+                pair.setup_id = Some(new.clone());
+                (before, new)
+            })
+            .collect())
+    })
+    .map(|(renewed, _)| renewed)
+}
+
+/// Keep the old setup and its open items until the global write commits.
+pub(crate) type RenewedSetups = Vec<(CloudConfig, String)>;
+
+pub(crate) fn commit_setups(renewed: &RenewedSetups) {
+    for (before, _) in renewed {
+        crate::cloud_open_items::forget_ended(std::slice::from_ref(before), &[]);
+    }
+}
+
+/// Give the pairs back the setup they had: the config whose setup they were
+/// renewed for was not saved, so theirs goes on. Only where the new one is
+/// still in place: a pair renewed again since is somebody else's. When this
+/// fails too the pairs stay new setups, which costs them one more takeover and
+/// no file, so it is logged and the caller reports its own error.
+pub(crate) fn restore_setups_at(path: &Path, renewed: &RenewedSetups) {
+    if renewed.is_empty() {
+        return;
+    }
+    let restored = with_cloud_pairs_mut_at(path, |stored| {
+        for pair in &mut stored.pairs {
+            let had = renewed
+                .iter()
+                .find(|(_, new)| pair.setup_id.as_ref() == Some(new));
+            if let Some((before, _)) = had {
+                pair.setup_id = before.setup_id.clone();
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = restored {
+        tracing::warn!("AeroCloud pairs stay new setups after a save that failed: {e}");
+    }
+}
+
+/// [`start_new_setups_at`] on the real pairs file.
+pub(crate) fn start_new_setups() -> Result<RenewedSetups, String> {
+    start_new_setups_at(&get_pairs_path())
+}
+
+/// [`restore_setups_at`] on the real pairs file.
+pub(crate) fn restore_setups(renewed: &RenewedSetups) {
+    restore_setups_at(&get_pairs_path(), renewed)
 }
 
 /// The list a whole-list save writes over `stored`, the file as it is now,
@@ -292,11 +577,7 @@ pub fn pairs_save(
         pairs
     };
     if setup(stored) != setup(read_as) {
-        return Err(
-            "The AeroCloud folder pairs changed since this list was opened: open it again to \
-             edit them as they are now"
-                .to_string(),
-        );
+        return Err(LIST_CHANGED.to_string());
     }
     for pair in &mut draft.pairs {
         let (Some(read), Some(now)) = (
@@ -305,9 +586,30 @@ pub fn pairs_save(
         ) else {
             continue;
         };
-        let moved = target(read) != target(pair);
+        let moved = target(read) != target(pair)
+            || crate::cloud_account::differ(
+                read.server_profile_id.as_deref(),
+                pair.server_profile_id.as_deref(),
+            );
         if moved {
             pair.last_sync = None;
+        }
+        // The account and the id recorded since the read stay with the
+        // profile they are of; an edit that chose another, or that turned on a
+        // pair whose account was not known, brings its own: for the server and
+        // the folder it was read with.
+        if read.server_profile == pair.server_profile {
+            let chosen = pair.server_profile_id.is_some()
+                && pair.server_profile_id != read.server_profile_id;
+            if pair.account == read.account && !chosen {
+                pair.server_profile_id = now.server_profile_id.clone();
+                pair.account = now.account.clone();
+            } else if now.account != read.account
+                || now.server_profile_id != read.server_profile_id
+                || (!moved && now.remote_path != read.remote_path)
+            {
+                return Err(LIST_CHANGED.to_string());
+            }
         }
         let (Ok(read), Ok(now), Ok(mut edited)) = (
             serde_json::to_value(read),
@@ -330,8 +632,20 @@ pub fn pairs_save(
         }
         *pair = serde_json::from_value(edited).map_err(|e| e.to_string())?;
     }
+    for pair in &mut draft.pairs {
+        pair.setup_id = match stored.pairs.iter().find(|now| now.id == pair.id) {
+            Some(now) => crate::cloud_config::setup_id_after_edit(
+                &now.to_cloud_config(),
+                &pair.to_cloud_config(),
+            ),
+            None => Some(crate::cloud_config::new_setup_id()),
+        };
+    }
     Ok(draft)
 }
+
+const LIST_CHANGED: &str = "The AeroCloud folder pairs changed since this list was opened: \
+     open it again to edit them as they are now";
 
 /// The fields of a pair a sync writes for its target: [`pairs_save`] never
 /// carries them over to another target.
@@ -417,6 +731,8 @@ pub fn new_cloud_path_pair(
         remote_path: remote,
         enabled: true,
         server_profile: profile,
+        server_profile_id: None,
+        account: None,
         protocol_type: default_protocol_type(),
         connection_params: serde_json::Value::Null,
         sync_direction: CompareDirection::Bidirectional,
@@ -429,12 +745,64 @@ pub fn new_cloud_path_pair(
         excluded_folders: Vec::new(),
         exclude_patterns: Vec::new(),
         last_sync: None,
+        setup_id: Some(crate::cloud_config::new_setup_id()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that reads the pause between two steps can miss it whole: a
+    /// pause that a Resume ended meanwhile stops it too. The pause it started
+    /// under, or one that ended before it started, does not.
+    #[test]
+    fn a_pause_that_ended_meanwhile_stops_a_command() {
+        crate::cloud_service::baseline_tests::with_isolated_index(async {
+            let set = |edit: fn(&mut CloudConfig)| {
+                crate::cloud_config::with_cloud_config_mut(|stored| {
+                    edit(stored);
+                    Ok(stored.clone())
+                })
+                .unwrap()
+            };
+            let pause: fn(&mut CloudConfig) = CloudConfig::start_pause;
+            let resume: fn(&mut CloudConfig) = |stored| stored.paused = false;
+            let main = set(|stored| {
+                stored.enabled = true;
+                stored.setup_id = Some("one".to_string());
+            });
+            let pair = CloudPathPair::from_legacy(&main);
+            with_cloud_pairs_mut(|stored| {
+                stored.pairs = vec![pair.clone()];
+                Ok(())
+            })
+            .unwrap();
+            let started = |main: CloudConfig| {
+                [
+                    stop_with_main_setup(main),
+                    stop_with_pair(pair.clone(), current_pause()),
+                ]
+            };
+            let stops =
+                |signals: &[crate::cloud_service::StopSignal; 2]| [signals[0](), signals[1]()];
+
+            let never_paused = started(main);
+            assert_eq!(stops(&never_paused), [false; 2]);
+            set(pause);
+            let during = started(crate::cloud_config::load_cloud_config());
+            assert_eq!(stops(&during), [false; 2], "it was asked for all the same");
+            let after = started(set(resume));
+            assert_eq!(stops(&never_paused), [true; 2], "a pause already ended");
+            assert_eq!(stops(&during), [false; 2], "its own pause ended");
+            assert_eq!(stops(&after), [false; 2], "paused before it started");
+
+            set(pause);
+            set(resume);
+            assert_eq!(stops(&during), [true; 2], "another pause already ended");
+            assert_eq!(stops(&after), [true; 2]);
+        });
+    }
 
     /// A `cloud_pairs.json` that exists but does not parse is an error on
     /// the write path: the mutator reports it and the file bytes stay
@@ -448,6 +816,140 @@ mod tests {
         let err = with_cloud_pairs_mut_at(&path, |_| Ok(())).unwrap_err();
         assert!(err.contains("parse"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    /// Pairs renewed for a config that was then not saved get back the setup
+    /// they had, none included. One renewed again since keeps the newer one,
+    /// and a list that cannot be read is left as it is.
+    #[test]
+    fn restored_pairs_get_back_the_setup_they_had() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("cloud_pairs.json");
+        let pair = |id: &str, setup: Option<&str>| CloudPathPair {
+            id: id.to_string(),
+            setup_id: setup.map(str::to_string),
+            ..CloudPathPair::from_legacy(&CloudConfig::default())
+        };
+        let pairs = vec![
+            pair("a", Some("one")),
+            pair("b", None),
+            pair("c", Some("one")),
+        ];
+        with_cloud_pairs_mut_at(&path, |stored| {
+            stored.pairs = pairs;
+            Ok(())
+        })
+        .unwrap();
+        let setups = || -> Vec<Option<String>> {
+            let stored = load_cloud_pairs_config_strict_at(&path).unwrap();
+            stored.pairs.into_iter().map(|pair| pair.setup_id).collect()
+        };
+        let renewed = start_new_setups_at(&path).unwrap();
+        with_cloud_pairs_mut_at(&path, |stored| {
+            stored.pairs[2].setup_id = Some("newer".to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert!(setups()[1].is_some(), "the premise: renewed");
+        restore_setups_at(&path, &renewed);
+        let expected = [Some("one"), None, Some("newer")];
+        assert_eq!(setups(), expected.map(|id| id.map(str::to_string)));
+
+        std::fs::write(&path, b"{").unwrap();
+        restore_setups_at(&path, &renewed);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+
+    /// The date of a sync goes to its pair alone, an editor opened before it
+    /// saves over the rest, and a pair set up again since keeps its own.
+    #[test]
+    fn the_date_of_a_sync_goes_to_its_pair_alone() {
+        crate::cloud_service::baseline_tests::with_isolated_index(async {
+            let pair = |id: &str| CloudPathPair {
+                id: id.to_string(),
+                local_path: format!("/{id}").into(),
+                setup_id: Some("one".to_string()),
+                ..CloudPathPair::from_legacy(&CloudConfig::default())
+            };
+            let load = || load_cloud_pairs_config_strict().unwrap();
+            let dates = || load().pairs.iter().map(|p| p.last_sync).collect::<Vec<_>>();
+            with_cloud_pairs_mut(|list| {
+                list.pairs = vec![pair("a"), pair("b")];
+                Ok(())
+            })
+            .unwrap();
+            let (read_as, running) = (load(), pair("a").to_cloud_config());
+            let at = Utc::now();
+            record_last_sync(&running, at).unwrap();
+            assert_eq!(dates(), [Some(at), None]);
+
+            let mut draft = read_as.clone();
+            draft.pairs[0].name = "renamed".to_string();
+            with_cloud_pairs_mut(|list| {
+                *list = pairs_save(list, &read_as, draft)?;
+                list.pairs[0].setup_id = Some("two".to_string());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(load().pairs[0].name, "renamed");
+            assert_eq!(dates(), [Some(at), None], "the editor kept it");
+            record_last_sync(&running, at + chrono::Duration::hours(1)).unwrap();
+            assert_eq!(dates(), [Some(at), None], "another setup");
+        });
+    }
+
+    /// A pair turned off and on again is a new setup, whoever writes it: the
+    /// CLI, which sets the field, or the editor, which saves a whole list, also
+    /// one opened before the pair was turned off elsewhere. Turning it off, or
+    /// leaving it as it is, is not.
+    #[test]
+    fn a_pair_turned_on_again_is_a_new_setup() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("cloud_pairs.json");
+        let pair = |id: &str| CloudPathPair {
+            id: id.to_string(),
+            setup_id: Some("one".to_string()),
+            ..CloudPathPair::from_legacy(&CloudConfig::default())
+        };
+        let load = || load_cloud_pairs_config_strict_at(&path).unwrap();
+        let setup = |at: usize| load().pairs[at].setup_id.clone().unwrap();
+        let turn = |enabled: bool| {
+            with_cloud_pairs_mut_at(&path, |stored| {
+                stored.pairs[0].enabled = enabled;
+                Ok(())
+            })
+            .unwrap();
+        };
+        with_cloud_pairs_mut_at(&path, |stored| {
+            stored.pairs = vec![pair("a"), pair("b")];
+            stored.pairs[0].enabled = true;
+            stored.pairs[1].enabled = true;
+            Ok(())
+        })
+        .unwrap();
+
+        turn(true);
+        assert_eq!(setup(0), "one", "on, and still on");
+        turn(false);
+        turn(false);
+        assert_eq!(setup(0), "one", "turned off, and still off");
+        turn(true);
+        let by_the_cli = setup(0);
+        assert_ne!(by_the_cli, "one");
+
+        // The editor reads the list with the pair off, then saves it on.
+        turn(false);
+        let read_as = load();
+        let mut draft = read_as.clone();
+        draft.pairs[0].enabled = true;
+        with_cloud_pairs_mut_at(&path, |stored| {
+            *stored = pairs_save(stored, &read_as, draft)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(load().pairs[0].enabled);
+        assert_ne!(setup(0), by_the_cli);
+        assert_eq!(setup(1), "one", "the pair nobody turned off");
     }
 
     /// A mutation that changes nothing writes nothing: the file keeps its
@@ -510,6 +1012,7 @@ mod tests {
     #[test]
     fn a_save_refuses_when_the_pairs_file_is_unreadable() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the write, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the write, skipping");
             return;
@@ -564,6 +1067,7 @@ mod tests {
     #[test]
     fn an_unreadable_pairs_dir_is_an_error_not_a_default() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the read, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the read, skipping");
             return;
@@ -618,6 +1122,8 @@ mod tests {
             remote_path: "/r1".into(),
             enabled: true,
             server_profile: "p".into(),
+            server_profile_id: None,
+            account: None,
             protocol_type: "ftp".into(),
             connection_params: serde_json::Value::Null,
             sync_direction: CompareDirection::Bidirectional,
@@ -630,6 +1136,7 @@ mod tests {
             excluded_folders: vec![],
             exclude_patterns: vec![],
             last_sync: None,
+            setup_id: None,
         };
         let mut cfg = CloudPairsConfig {
             pairs: vec![p1.clone()],
@@ -713,6 +1220,48 @@ mod tests {
         let c = p.to_cloud_config();
         assert!(c.compress_enabled);
         assert_eq!(c.compress_level, 11);
+    }
+
+    /// A pair keeps its setup while it syncs the same folders with the same
+    /// profile. Added, or moved away and back, it is a new one each time: the
+    /// index of the first time never decides a deletion again.
+    #[test]
+    fn a_pair_added_or_moved_is_a_new_setup_and_an_edited_one_is_not() {
+        let list = |pairs: Vec<CloudPathPair>| CloudPairsConfig {
+            pairs,
+            ..Default::default()
+        };
+        let new = |id: &str| {
+            new_cloud_path_pair(id.into(), "n".into(), "/l".into(), "/r".into(), "p".into())
+        };
+        let first = new("a");
+        assert!(first.setup_id.is_some());
+        assert_ne!(first.setup_id, new("a").setup_id);
+        assert_eq!(first.to_cloud_config().setup_id, first.setup_id);
+
+        let stored = list(vec![first.clone()]);
+        let save = |stored: &CloudPairsConfig, edit: &dyn Fn(&mut CloudPairsConfig)| {
+            let mut draft = stored.clone();
+            edit(&mut draft);
+            pairs_save(stored, stored, draft).unwrap()
+        };
+        let edited = save(&stored, &|list| {
+            list.pairs[0].enabled = false;
+            list.pairs[0].setup_id = None;
+        });
+        assert_eq!(edited.pairs[0].setup_id, first.setup_id);
+
+        let away = save(&stored, &|list| list.pairs[0].remote_path = "/other".into());
+        assert_ne!(away.pairs[0].setup_id, first.setup_id);
+        let back = save(&away, &|list| list.pairs[0].remote_path = "/r".into());
+        assert_ne!(back.pairs[0].setup_id, first.setup_id);
+        assert_ne!(back.pairs[0].setup_id, away.pairs[0].setup_id);
+
+        let added = save(&stored, &|list| {
+            list.pairs[0].id = "b".into();
+        });
+        assert!(added.pairs[0].setup_id.is_some());
+        assert_ne!(added.pairs[0].setup_id, first.setup_id);
     }
 
     /// A sync placed pair `a`'s `docs` as `/home/a/docs` on profile `nas`

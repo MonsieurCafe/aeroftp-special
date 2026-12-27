@@ -40,6 +40,8 @@ interface ChatMessageRowProps {
     isExpanded: boolean;
     isCopied: boolean;
     isExecutingPlan: boolean;
+    /** No branch while an answer or a plan is under way. */
+    forkDisabled?: boolean;
     editorFilePath?: string;
     editorFileName?: string;
     editorFileIsRemote?: boolean;
@@ -75,6 +77,7 @@ const ChatMessageRowImpl: React.FC<ChatMessageRowProps> = ({
     isExpanded,
     isCopied,
     isExecutingPlan,
+    forkDisabled,
     editorFilePath,
     editorFileName,
     editorFileIsRemote,
@@ -101,7 +104,9 @@ const ChatMessageRowImpl: React.FC<ChatMessageRowProps> = ({
     const codingDiagnostics = getCodingDiagnosticsFromResultData(message.toolResultData);
     const codingSearch = getCodingSearchFromResultData(message.toolResultData);
     const renderedContent = codingPlan ? extractedCodingPlan.content : message.content;
-    const isLong = isAssistant && renderedContent.length > 500;
+    // What a tool returned can be a whole file, so it opens on request. An answer
+    // of the model, the one that carries its name, is what the user asked for.
+    const isLong = isAssistant && !message.modelInfo && renderedContent.length > 500;
     return (
         <div
             data-message-id={message.id}
@@ -111,6 +116,13 @@ const ChatMessageRowImpl: React.FC<ChatMessageRowProps> = ({
                 className={`max-w-[85%] rounded-lg px-4 py-2 text-sm select-text ${message.role === 'user' ? ct.userMsg : ct.assistantMsg
                     }`}
             >
+                {/* The tool whose output this is */}
+                {message.toolName && (
+                    <div className="flex items-center gap-1 mb-1 text-xs text-purple-400/70">
+                        <Wrench size={11} />
+                        <span>{getToolLabel(message.toolName, t)}</span>
+                    </div>
+                )}
                 {/* Image thumbnails for vision messages */}
                 {message.images && message.images.length > 0 && (
                     <div className="flex gap-1.5 mb-2 flex-wrap">
@@ -123,10 +135,9 @@ const ChatMessageRowImpl: React.FC<ChatMessageRowProps> = ({
                 {message.thinking && (
                     <ThinkingBlock
                         content={message.thinking}
-                        isComplete={!!message.thinkingDuration}
+                        ct={ct}
+                        isComplete={message.thinkingDuration !== undefined || !isStreamingRow}
                         duration={message.thinkingDuration}
-                        thinkingTokens={message.tokenInfo?.outputTokens}
-                        responseTokens={message.tokenInfo?.inputTokens}
                     />
                 )}
                 {message.webSearchUsed && (
@@ -222,16 +233,11 @@ const ChatMessageRowImpl: React.FC<ChatMessageRowProps> = ({
                             {isCopied ? <Check size={10} className="text-green-400" /> : <Copy size={10} />}
                         </button>
                     )}
-                    {message.toolName && (
-                        <span className="flex items-center gap-1 text-purple-400/70">
-                            <Wrench size={9} />
-                            <span>{getToolLabel(message.toolName, t)}</span>
-                        </span>
-                    )}
                     {isAssistant && (
                         <button
                             onClick={() => onFork(message.id)}
-                            className={`p-0.5 ${ct.textMuted} hover:text-purple-400 transition-colors`}
+                            disabled={forkDisabled}
+                            className={`p-0.5 ${ct.textMuted} hover:text-purple-400 transition-colors disabled:opacity-30 disabled:cursor-not-allowed`}
                             title={t('ai.branch.fork') || 'Fork here'}
                         >
                             <GitBranch size={10} />
@@ -273,6 +279,7 @@ function rowsEqual(prev: ChatMessageRowProps, next: ChatMessageRowProps): boolea
         prev.isExpanded === next.isExpanded &&
         prev.isCopied === next.isCopied &&
         prev.isExecutingPlan === next.isExecutingPlan &&
+        prev.forkDisabled === next.forkDisabled &&
         prev.ct === next.ct &&
         prev.t === next.t &&
         prev.editorFilePath === next.editorFilePath &&

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { buildRemoteSyncInput, buildMirrorSyncInput } from './presetToSyncRun';
 import { adaptFileComparisons } from './recursiveCompare';
 import { derivePresetPlan } from './syncPresets';
-import type { CompareResultEntry } from './compareEndpoints';
+import { compareEntries, type CompareResultEntry } from './compareEndpoints';
 import type { BucketAction, BucketPlan, PresetPlan } from './syncPresets';
 import type { FileComparison, FileInfo } from '../types';
 
@@ -349,5 +349,114 @@ describe('AeroSync EC P3 — Backup profile default (handoff §4)', () => {
             const ec = p === 'backup' ? { enabled: true, pct: 15 } : undefined;
             expect(ec).toBeUndefined();
         }
+    });
+});
+
+describe('buildRemoteSyncInput: what the compare saw where a file is written', () => {
+    it('takes the size and the time of the destination side, not of the source', () => {
+        const sides = { leftSize: 10, leftMtimeMs: 1000, rightSize: 20, rightMtimeMs: 2000.4 };
+        const plan = planOf([
+            { entry: entry('up.txt', sides), action: 'copy-to-right' },
+            { entry: entry('down.txt', sides), action: 'copy-to-left' },
+        ]);
+        const { files } = buildRemoteSyncInput(plan, true);
+        expect(files[0].seenDestination).toEqual({ size: 20, modifiedMs: 2000 });
+        expect(files[1].seenDestination).toEqual({ size: 10, modifiedMs: 1000 });
+    });
+
+    /** What the run states for one local file, 30 bytes, where the server holds 10. */
+    const stated = (over: Partial<FileComparison>, options: Parameters<typeof derivePresetPlan>[1], leftIsLocal = true) => {
+        const info = (size: number, modified: string): FileInfo => ({ name: 'a.txt', path: '/a.txt', size, modified, is_dir: false, checksum_alg: null, checksum: null });
+        const row: FileComparison = {
+            relative_path: 'a.txt', status: 'remote_newer', is_dir: false, sync_reason: '',
+            local_info: info(30, '2026-05-22T10:00:00Z'), remote_info: info(10, '2026-05-22T11:00:00Z'), ...over,
+        };
+        const { files } = buildRemoteSyncInput(derivePresetPlan(adaptFileComparisons([row], leftIsLocal), options), leftIsLocal);
+        return files.map((f) => [f.action, f.seenDestination?.size, f.seenDestination?.serverNewer]);
+    };
+
+    it('says when a two-way sync takes the server copy only because it is newer, on either side', () => {
+        for (const leftIsLocal of [true, false]) {
+            expect(stated({}, { preset: 'bisync' }, leftIsLocal)).toEqual([['download', 30, true]]);
+            expect(stated({ status: 'conflict' }, { preset: 'bisync', conflictPolicy: 'newer-wins' }, leftIsLocal)).toEqual([['download', 30, true]]);
+        }
+        // A backup to the server whose conflicts the newer copy wins.
+        expect(stated({ status: 'conflict' }, { preset: 'backup', direction: 'left-to-right', conflictPolicy: 'newer-wins' })).toEqual([['download', 30, true]]);
+    });
+
+    it('does not say it when something else chose the server copy, nor of an upload', () => {
+        expect(stated({ previously_synced: true }, { preset: 'bisync' })).toEqual([['download', 30, undefined]]);
+        expect(stated({}, { preset: 'mirror', direction: 'right-to-left' })).toEqual([['download', 30, undefined]]);
+        expect(stated({ status: 'conflict' }, { preset: 'backup', direction: 'right-to-left', conflictPolicy: 'newer-wins' })).toEqual([['download', 30, undefined]]);
+        expect(stated({ status: 'conflict' }, { preset: 'bisync', conflictPolicy: 'smaller-wins' })).toEqual([['download', 30, undefined]]);
+        expect(stated({ status: 'local_newer' }, { preset: 'bisync' })).toEqual([['upload', 10, undefined]]);
+    });
+
+    it('takes the side a file is deleted from, and says nothing of a folder', () => {
+        const plan = planOf([
+            { entry: entry('here.txt', { leftSize: 10, leftMtimeMs: 1000 }), action: 'delete-left' },
+            { entry: entry('there.txt', { rightSize: 20, rightMtimeMs: 2000.4 }), action: 'delete-right' },
+            { entry: entry('dir', { leftSize: 0, leftIsDir: true }), action: 'delete-left' },
+        ]);
+        const { files } = buildRemoteSyncInput(plan, true);
+        expect(files.map((f) => [f.action, f.seenDestination])).toEqual([
+            ['delete-local', { size: 10, modifiedMs: 1000 }],
+            ['delete-remote', { size: 20, modifiedMs: 2000 }],
+            ['delete-local', undefined],
+        ]);
+    });
+
+    it('says that there was no file for a new one and for a keep-both copy', () => {
+        const plan = planOf([
+            { entry: entry('new.txt', { rightSize: 5, rightMtimeMs: 1000 }), action: 'copy-to-left' },
+            { entry: entry('both.txt', { leftSize: 7, leftMtimeMs: 900, rightSize: 5 }), action: 'rename-to-left' },
+        ]);
+        const { files } = buildRemoteSyncInput(plan, true, '20260522T143012');
+        const none = { size: null, modifiedMs: null };
+        expect(files.map((f) => f.seenDestination)).toEqual([none, none]);
+    });
+
+    it('takes the file spelled in another way, one place on Windows and on a Mac', () => {
+        const plan = planOf([
+            { entry: entry('Docs/Foo.txt', { leftSize: 10, leftMtimeMs: 1000 }), action: 'skip' },
+            { entry: entry('docs/foo.txt', { rightSize: 5 }), action: 'copy-to-left' },
+            { entry: entry('caff\u00e8.txt', { leftSize: 11, leftMtimeMs: 1100 }), action: 'skip' },
+            { entry: entry('Caffe\u0300.txt', { rightSize: 5 }), action: 'copy-to-left' },
+            // Two files here differ only in case: neither is at the third name.
+            { entry: entry('two.txt', { leftSize: 12 }), action: 'skip' },
+            { entry: entry('Two.txt', { leftSize: 13 }), action: 'skip' },
+            { entry: entry('TWO.txt', { rightSize: 5 }), action: 'copy-to-left' },
+            { entry: entry('Name', { leftSize: 0, leftIsDir: true }), action: 'skip' },
+            { entry: entry('name', { rightSize: 5 }), action: 'copy-to-left' },
+        ]);
+        const { files } = buildRemoteSyncInput(plan, true);
+        const none = { size: null, modifiedMs: null };
+        expect(files.map((f) => [f.relativePath, f.seenDestination])).toEqual([
+            // Under which name, for the disk to say whether that is the same place.
+            ['docs/foo.txt', { size: 10, modifiedMs: 1000, foundAs: 'Docs/Foo.txt' }],
+            ['Caffe\u0300.txt', { size: 11, modifiedMs: 1100, foundAs: 'caff\u00e8.txt' }],
+            ['TWO.txt', none],
+            ['name', none],
+        ]);
+    });
+
+    // The compare pairs names by NFC, not by case: `Foo.txt` and `foo.txt` are two rows, and
+    // Mirror is handed only the one to copy.
+    it('Mirror takes the file spelled in another way too, from the rows it is not handed', () => {
+        const at = (size: number, mtimeMs: number) => ({ size, mtimeMs, isDir: false });
+        const result = compareEntries(
+            [{ name: 'Foo.txt', ...at(10, 1000) }, { name: 'both.txt', ...at(4, 900000) }],
+            [{ name: 'foo.txt', ...at(5, 2000) }, { name: 'both.txt', ...at(6, 1000) }, { name: 'new.txt', ...at(7, 3000) }],
+        );
+        const toCopy = [...result.buckets['only-right'], ...result.buckets['newer-right']];
+        expect(toCopy.map((row) => row.name).sort(), 'setup: Foo.txt is another row').toEqual(['foo.txt', 'new.txt']);
+        const saw = (compared?: CompareResultEntry[]) => Object.fromEntries(
+            buildMirrorSyncInput(toCopy, 'right', true, compared).files.map((f) => [f.relativePath, f.seenDestination]),
+        );
+        const none = { size: null, modifiedMs: null };
+        expect(saw(result.entries)).toEqual({ 'foo.txt': { size: 10, modifiedMs: 1000, foundAs: 'Foo.txt' }, 'new.txt': none });
+        // What each row says of its own destination stays as it was.
+        const older = buildMirrorSyncInput(result.buckets['newer-left'], 'left', false, result.entries).files;
+        expect(older.map((f) => [f.relativePath, f.seenDestination])).toEqual([['both.txt', { size: 6, modifiedMs: 1000 }]]);
     });
 });

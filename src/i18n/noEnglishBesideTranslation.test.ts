@@ -214,10 +214,10 @@ const isJsxProse = (text: string) => !isClassList(text) && !isCode(text) && !isM
 
 /** Text JSX renders as it is, by file. Each entry must still match a hit. */
 const JSX_NEUTRAL: Record<string, string[]> = {
-    // S3 storage-class badges, the PRO tier badge and GitHub product names.
+    // S3 storage-class badges, the PRO tier badge, GitHub product names and the protocol on the shell button.
     'src/App.tsx': [
         'IA', '1Z-IA', 'Glacier', 'Glacier IR', 'Deep', 'IT', 'RR', 'PRO', 'GitHub Pages', 'GitHub Actions',
-        'Zoho Writer', 'Zoho Sheet', 'Zoho Show', '[mega-df]', 'Writer', 'Sheet', 'Show', '(AES-256)',
+        'Zoho Writer', 'Zoho Sheet', 'Zoho Show', '[mega-df]', 'Writer', 'Sheet', 'Show', '(AES-256)', 'SSH',
     ],
     // Log source and test runner tags.
     'src/components/DebugPanel.tsx': ['RUST', 'JS', 'js'],
@@ -227,7 +227,6 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/SiteCommand/SiteCommandDialog.tsx': ['· TLS', 'SITE'],
     // The player badge: its cyber theme and the OpenGL visualizer mode.
     'src/components/Preview/viewers/AudioPlayer.tsx': ['// CYBER', 'GL', '// GL:'],
-    'src/components/DevTools/GeminiCodeBlock.tsx': ['OK'],
     // End of file, where a patch hunk expected more lines.
     'src/components/DevTools/CodingPatchReview.tsx': ['EOF'],
     // Pricing tier badges.
@@ -241,11 +240,10 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/MegaTrashManager.tsx': ['- MEGA'],
     'src/components/OneDriveTrashManager.tsx': ['- OneDrive'],
     'src/components/ZohoTrashManager.tsx': ['- Zoho WorkDrive'],
-    // The font preview sample, the providers of the OAuth app list and a client id sample.
-    'src/components/SettingsPanel.tsx': [
-        '- AaBbCcDd 123', 'Google API', 'Google Drive, Google Photos', 'Dropbox', 'OneDrive', 'Box', 'pCloud Drive',
-        '4shared', 'Zoho WorkDrive', 'Yandex Disk', 'GitHub', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
-    ],
+    // The font preview sample.
+    'src/components/SettingsPanel.tsx': ['- AaBbCcDd 123'],
+    // Providers of the OAuth app list.
+    'src/components/settings/SettingsOAuthApps.tsx': ['Google Drive, Google Photos', 'GitHub'],
     // The Model Context Protocol tab.
     'src/components/AISettings/AISettingsPanel.tsx': ['MCP'],
     // Protocol and provider lists, the license, a team member, the toolchain and a support site.
@@ -315,7 +313,8 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/ProviderLogos.tsx': [
         'Koofr', 'OpenDrive', 'Filebase', 'Tigris', 'Fastly', 'Coritan', 'Neon', 'Puter', 'Yandex Disk', 'Proton Drive', 'Jianguoyun', 'PixelUnion', 'Twake Drive',
         'DriveHQ', 'FileLu', 'Felicloud', 'S3Drive', 'Blomp', 'AWS', 'MinIO', 'Quotaless', 'Hetzner', 'ASPnix',
-        'ImageKit', 'Uploadcare', 'Cloudinary', 'IBM Cloud', 'Mail.ru Cloud', 'LifetimeCloud',
+        'ImageKit', 'Uploadcare', 'Cloudinary', 'IBM Cloud', 'Mail.ru Cloud', 'LifetimeCloud', 'Murena',
+        'Dosya', 'STRG', 'Telnyx', 'Edge Storage', 'Altare', 'Scaleway', 'GMX', 'mail.com',
     ],
     // The PRO tier badge and the S3/Azure badge.
     'src/components/ProvidersDialog.tsx': [
@@ -325,7 +324,8 @@ const JSX_NEUTRAL: Record<string, string[]> = {
         'Uploadcare', 'Cloudinary', 'Amazon Web Services (AWS)', 'Backblaze B2', 'Cloudflare R2', 'Wasabi',
         'IDrive e2', 'Filebase', 'Tigris', 'Fastly Object Storage', 'Coritan Object Storage', 'Neon', 'Storj', 'DigitalOcean Spaces', 'Oracle Cloud', 'Alibaba OSS', 'Tencent COS',
         'FileLu S5', 'MEGA S4 Object Storage', 'MinIO', 'CloudMe', 'Puter', 'DriveHQ', 'Koofr (WebDAV)', 'Jianguoyun',
-        'InfiniCloud', 'Seafile', 'FileLu WebDAV', 'Nextcloud', 'Felicloud', 'LifetimeCloud', 'Hetzner Storage Box', 'Blomp', 'Drime',
+        'InfiniCloud', 'Seafile', 'FileLu WebDAV', 'Nextcloud', 'Felicloud', 'Murena Workspace', 'LifetimeCloud', 'Hetzner Storage Box', 'Blomp', 'Drime',
+        'Dosya', 'Dosya (API)', 'Dosya (WebDAV)', 'Dosya (SFTP)', 'STRG', 'Telnyx Cloud Storage', 'Edge Storage', 'Altare U3', 'Scaleway Object Storage', 'GMX (WebDAV)', 'mail.com (WebDAV)',
     ],
     // The protocol id shown when a session has no provider.
     'src/components/SessionTabs.tsx': ['FTP'],
@@ -358,12 +358,12 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     'src/components/common/ManualStorageField.tsx': ['PB'],
     // Product, protocol and format names.
     'src/components/providerModeGroups.tsx': [
-        'API', 'WebDAV', 'FTP', 'CLI', 'WebDAV (MEGAcmd)', 'FileLu', 'Filen', 'Proton Drive', 'OpenDrive', 'Koofr', 'MEGA',
+        'API', 'WebDAV', 'FTP', 'CLI', 'WebDAV (MEGAcmd)', 'FileLu', 'Filen', 'Proton Drive', 'OpenDrive', 'Koofr', 'MEGA', 'Dosya', 'SFTP',
     ],
     // The provider a new connection tab is named after.
     'src/components/IntroHub/IntroHub.tsx': ['PixelUnion'],
     // Protocol class names.
-    'src/types.ts': ['WebDAV', 'FTPS', 'FTP', 'SFTP', 'SCP', 'Azure', 'MTP', 'API', 'OAuth'],
+    'src/types.ts': ['WebDAV', 'FTPS', 'FTP', 'SFTP', 'SCP', 'Azure', 'MTP', 'API', 'OAuth', 'Swift'],
     // Cipher names.
     'src/utils/archiveCipher.ts': ['AES', 'ZipCrypto'],
     // Font family names.

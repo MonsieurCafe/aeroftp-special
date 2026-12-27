@@ -7,16 +7,17 @@
  */
 
 import { presetConnectionOptions, connectionProfileDefaults } from '../providers/connectionManifest';
-import React, { useState, useEffect, useRef, useMemo, useId, useLayoutEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo, useId, useLayoutEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { connectionSecurity } from '../utils/connectionSecurity';
 import { countedOAuthLogin, oauthLoginKey } from '../utils/oauthLogins';
 import { latestSettledBackendSwapToken, swapBackend } from '../hooks/useOAuth2';
 import { ProtonModeSwitchDialog } from './ProtonModeSwitchDialog';
 import { protonModeOf, runProtonModeSwitch, type ProtonSwitchPlan } from '../utils/protonModeSwitch';
 import { pickFile, pickSave } from '../utils/pickPath';
 import { gitlabInstanceOf, gitlabOptionsForServer, namesSelfHostedGitLab } from '../utils/gitlabWeb';
-import { FolderOpen, ChevronDown, Save, Copy, Cloud, Check, Settings, Clock, Folder, X, Lock, Eye, EyeOff, ExternalLink, Shield, ShieldCheck, KeyRound, Loader2, Image, Info, Pencil, Link2, ArrowRightLeft, RefreshCw, Usb } from 'lucide-react';
-import { ConnectionParams, ProviderType, ProviderOptions, DeviceFingerprint, isOAuthProvider, isAeroCloudProvider, isFourSharedProvider, isNativeApiProtocol, isSshProtocol, providerServesQuota, providerSupportsCryptOverlay, ServerProfile } from '../types';
+import { FolderOpen, ChevronDown, Save, Copy, Cloud, Check, Settings, Clock, Folder, X, Lock, Eye, EyeOff, ExternalLink, Shield, ShieldCheck, HandHeart, KeyRound, Loader2, Image, Info, Pencil, Link2, ArrowRightLeft, RefreshCw, Usb } from 'lucide-react';
+import { ConnectionParams, ProviderType, ProviderOptions, DeviceFingerprint, isOAuthProvider, isAeroCloudProvider, isFourSharedProvider, isNativeApiProtocol, isSshProtocol, providerServesQuota, providerSupportsCryptOverlay, ServerProfile, telnyxFormCredentials } from '../types';
 import type { CryptSecretForm } from '../types';
 import { cryptSecretForms, hydratedSecretForms, secretFormsHalfRecorded } from '../utils/cryptSecretForm';
 import { expandUsernameInPath, hasUnresolvedUsernameTemplate, USERNAME_TEMPLATE_UNRESOLVED } from '../utils/usernameTemplate';
@@ -25,6 +26,7 @@ import type { MtpDeviceInfo } from '../types/aerofile';
 import { deviceFingerprintFromMtpInfo, matchLiveDevice } from '../utils/mtpFingerprint';
 import { listMtpDevices } from '../utils/mtpListDevices';
 import { PROVIDER_LOGOS } from './ProviderLogos';
+import { hasPresetLogoRestriction, resolveProfileIconKey } from './profileIconKey';
 import { PasswordStrengthBar } from './vault/PasswordStrengthBar';
 import { PasswordMatchHint } from './common/PasswordMatchHint';
 import { useTranslation } from '../i18n';
@@ -41,6 +43,8 @@ import { DiscoverableTargetField, type ConnectionTarget } from './common/Discove
 import { discoveryRequestParams, discoveryRequestResetKey, type DiscoveryEditContext, type DiscoveryProtocol } from './common/discoveryRequest';
 import { findActiveMode, findActiveModeGroup, modeGroupProviderIds, modeLabel, resolveModeHeader, resolveModeSwitchCredentials } from './providerModeGroups';
 import { getDiscoverCardDescription } from './IntroHub/discoverData';
+import type { FormDraft } from './IntroHub/formDraft';
+import type { GuardKind } from '../hooks/useGuardedClose';
 import { loadModeCredentials, storeModeCredentials, deleteModeCredentials, type ModeCredentialMap } from '../utils/modeCredentialStore';
 import { openUrl } from '../utils/openUrl';
 import { safePickerStartDir } from '../utils/safePickerDir';
@@ -48,6 +52,7 @@ import { isValidOverlayScope, loginRelativeForm, normalizeOverlayAnchor, resolve
 import { overlayEditDiffers } from '../utils/overlayEditDiff';
 import { DefaultSaltDisclosure } from './common/DefaultSaltDisclosure';
 import { CopyLinkButton } from './common/CopyLinkButton';
+import { ResetEndpointLink } from './common/ResetEndpointLink';
 import { CopySecretButton } from './common/CopySecretButton';
 import { CopyableFormFields } from './common/CopyableFormFields';
 import { loadFourSharedCredentials } from '../utils/fourSharedCredentials';
@@ -56,26 +61,31 @@ import { AlertDialog } from './Dialogs';
 import { IconPickerDialog } from './IconPickerDialog';
 import { optionsAcrossSshSwitch, presetFitsProtocol, storedPresetForSave, SWITCHABLE_PROTOCOLS } from '../utils/protocolSwitch';
 import { applyParsedConnectionUrl, parseConnectionUrl } from '../utils/connectionUrlParser';
-import { getProviderById, resolveS3Endpoint, resolveProfileS3Location, presetDefaultS3Region, parseS3EndpointParams, ProviderConfig } from '../providers';
+import { getProviderById, resolveS3Endpoint, resolveProfileS3Location, presetDefaultS3Region, parseS3EndpointParams, s3PresetCredentialLabel, ProviderConfig } from '../providers';
 import { isBlompAuthUrl, swiftOptionsForAuthUrl } from './swiftAuthUrl';
+import { credentialShapePresetId } from './credentialShapePreset';
 import { getProviderDocsUrl, PROVIDER_DOCS_INDEX } from '../providers/docsLinks';
 import { resolvePresetText } from '../providers/presetText';
+import { supportedServerVersion } from '../providers/serverVersions';
+import { fieldPatternIssue } from '../providers/fieldValidation';
 import { getMegaConnectionMode, normalizeMegaOptions } from '../utils/providerConnectionMeta';
 import { canonicalOptionsForEdit } from '../utils/profileSecurity';
 import { createProfileCredentialJournal, type ProfileCredentialJournal, type ProfileCredentialWriter } from '../utils/profileCredentialJournal';
 import { loadSavedServerProfiles, readSavedServerProfilesForWrite, revertConvertedProfile, storeSavedServerProfiles, type SavedProfilesRead } from '../utils/serverProfileStore';
 import { carryFavoriteServer } from '../utils/favoriteServers';
 import { carryServerGroups } from '../utils/serverGroups';
-import { getStorageDedupKey } from '../utils/storageDedup';
+import { legacyPuterProfileForEdit } from '../utils/puterProfile';
 import { warnIfSavedByOtherAccount } from '../utils/crossUserDedupWarning';
 import { useActivityLog } from '../hooks/useActivityLog';
 import { logger } from '../utils/logger';
 import { Checkbox } from './ui/Checkbox';
-import { FILEN_BRIDGE_MAX_LENGTH, FILEN_BRIDGE_REJECTED_CHARACTERS, filenBridgeCredentialError } from '../utils/passwordForge';
+import { FILEN_BRIDGE_MAX_LENGTH, FILEN_BRIDGE_REJECTED_CHARACTERS, FILEN_S3_ACCESS_KEY_REJECTED_CHARACTERS, FILEN_S3_REJECTED_CHARACTERS, filenBridgeCredentialError } from '../utils/passwordForge';
 import { isFilenDesktopBridge as isFilenDesktopBridgeProvider } from '../utils/filenDesktopBridge';
 import { isProtonNative, useProtonNativeAvailable } from '../utils/protonNative';
 import { useProtonSignIn } from '../hooks/useProtonSignIn';
 import { protocolDisplayName } from '../utils/protocolDisplayName';
+import { dosyaWorkspace, withDosyaWorkspace } from '../utils/storageDedup';
+import { webdavConnectUrl } from '../utils/legacyStartFolder';
 
 const PROTOCOL_COLORS: Record<string, string> = {
     ftp: 'from-blue-500 to-cyan-400',
@@ -97,6 +107,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
     opendrive: 'from-cyan-500 to-sky-400',
     immich: 'from-indigo-500 to-violet-400',
     twake: 'from-sky-500 to-indigo-400',
+    dosya: 'from-green-600 to-emerald-400',
 };
 
 // AeroCloud config interface (matching Rust struct)
@@ -129,12 +140,15 @@ interface ConnectionScreenProps {
     serversRefreshKey?: number;  // Change this to force refresh of saved servers list
     editingProfile?: ServerProfile;  // IntroHub: auto-enter edit mode on mount for this profile
     onFormSaved?: () => void;  // IntroHub: callback after save/edit completes (to close form tab)
+    draft?: FormDraft;  // IntroHub: told the form's values, so closing the tab can warn about unsaved ones
     onEditSessionEnd?: () => void;  // IntroHub: the form left edit mode, so Edit must not reuse its tab
     onTabLabelChange?: (label: string) => void;  // IntroHub: update tab label when connection name changes
 }
 
 // --- FourSharedConnect: OAuth 1.0 authentication for 4shared ---
 interface FourSharedConnectProps {
+    /** Whether a consumer key or secret was typed and is not stored yet. */
+    onFieldsEdited?: (edited: boolean) => void;
     rightColumn: React.ReactNode;
     onConnected: (displayName: string) => void | Promise<void>;
     /** The sign-in cannot start: it would swap the backend for a connect the form then refuses. */
@@ -146,7 +160,7 @@ interface FourSharedConnectProps {
     tokenProfileId: string;
 }
 
-const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onConnected, disabled, tokenProfileId }) => {
+const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onConnected, disabled, tokenProfileId, onFieldsEdited }) => {
     const t = useTranslation();
     const [hasExistingTokens, setHasExistingTokens] = useState(false);
     const [isChecking, setIsChecking] = useState(true);
@@ -156,6 +170,10 @@ const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onCo
     const [consumerKey, setConsumerKey] = useState('');
     const [consumerSecret, setConsumerSecret] = useState('');
     const credentialEdits = useRef({ key: false, secret: false });
+    const [stored, setStored] = useState({ key: '', secret: '' });
+    const edited = consumerKey !== stored.key || consumerSecret !== stored.secret;
+    useEffect(() => { onFieldsEdited?.(edited); }, [edited, onFieldsEdited]);
+    useEffect(() => () => onFieldsEdited?.(false), [onFieldsEdited]);
     const [wantsNewAccount, setWantsNewAccount] = useState(false);
     const [showSecret, setShowSecret] = useState(false);
     const ProviderLogo = PROVIDER_LOGOS.fourshared;
@@ -176,6 +194,7 @@ const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onCo
                 if (cancelled) return;
                 setHasExistingTokens(tokens.status === 'fulfilled' && !!tokens.value);
                 if (credentials.status === 'fulfilled') {
+                    setStored({ key: credentials.value.consumerKey, secret: credentials.value.consumerSecret });
                     if (!credentialEdits.current.key) setConsumerKey(credentials.value.consumerKey);
                     if (!credentialEdits.current.secret) setConsumerSecret(credentials.value.consumerSecret);
                 } else {
@@ -214,6 +233,7 @@ const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onCo
         try {
             // One call: an import or another window must not see half of the pair.
             await invoke('store_oauth_app', { provider: 'fourshared', clientId: consumerKey, clientSecret: consumerSecret });
+            setStored({ key: consumerKey, secret: consumerSecret });
             await countedOAuthLogin(oauthLoginKey('fourshared', tokenProfileId), () => invoke<string>('fourshared_full_auth', { params: { consumer_key: consumerKey, consumer_secret: consumerSecret, profile_id: tokenProfileId } }));
             setHasExistingTokens(true);
             setWantsNewAccount(false);
@@ -291,6 +311,53 @@ const FourSharedConnect: React.FC<FourSharedConnectProps> = ({ rightColumn, onCo
     );
 };
 
+/** Whether converting a mode with a password field left empty would drop the
+ *  login. Follows `resolveModeSwitchCredentials` (only non-shared groups have
+ *  their own credential) and the forms that need no password: OAuth, Proton
+ *  (sign-in or external CLI), shared groups, the MEGAcmd WebDAV bridge and an
+ *  SFTP mode that signs in with a private key. */
+export const modeConvertNeedsPassword = (
+    protocol: ProviderType | undefined,
+    providerId: string | undefined,
+    password: string | undefined,
+    privateKeyPath?: string,
+): boolean => {
+    if (protocol === 'sftp' && privateKeyPath) return false;
+    if (password || !protocol || isOAuthProvider(protocol) || protocol === 'proton') return false;
+    if (protocol === 'webdav' && providerId === 'megacmd-webdav') return false;
+    const group = findActiveModeGroup(providerId, protocol);
+    return !!group && !group.sharedCredentials;
+};
+
+/** A workspace id or name that fits `<workspace>` in
+ *  `https://api.dosya.dev/webdav/<workspace>/All/` as one URL segment. */
+const dosyaWebdavUrlForWorkspace = (workspace: string | undefined): string | undefined => {
+    const ws = (workspace || '').trim();
+    if (!ws || ws === '.' || ws === '..' || /[\s\\/%?#]/.test(ws)) return undefined;
+    return `https://api.dosya.dev/webdav/${ws}/All/`;
+};
+
+/** The workspace of a `https://api.dosya.dev/webdav/<workspace>/All/` URL, when it has exactly that shape. */
+const dosyaWorkspaceFromWebdavUrl = (url: string): string | undefined => {
+    const match = /^https:\/\/api\.dosya\.dev\/webdav\/([^/?#]+)\/All\/?$/.exec((url || '').trim());
+    return match && dosyaWebdavUrlForWorkspace(match[1]) ? match[1] : undefined;
+};
+
+/** The workspace id another mode takes from a Dosya WebDAV connection that
+ *  opens in `start`: `undefined` when its address names no workspace, `null`
+ *  when it names one without its id. WebDAV also accepts the name, the other
+ *  modes do not, and a profile left without its workspace opens the only one
+ *  its new key reaches. The address is the one the connect opens: an rclone
+ *  import saves its path apart, as `basePath`. Mirrors the CLI's
+ *  `dosya_workspace_from_webdav`. */
+const dosyaWorkspaceFromWebdav = (params: ConnectionParams, start: string): string | null | undefined => {
+    const url = webdavConnectUrl({ ...params, protocol: 'webdav' }) ?? '';
+    const workspace = dosyaWorkspaceFromWebdavUrl(url);
+    if (workspace && /^ws_[A-Za-z0-9_-]+$/.test(workspace)) return workspace;
+    const namesNone = /^(https?:\/\/[^/]*(\/webdav(\/mount)?)?\/?)?$/.test(url) && /^\/*$/.test(start);
+    return namesNone ? undefined : null;
+};
+
 export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     active = true,
     connectionParams,
@@ -305,6 +372,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     onFormSaved,
     onEditSessionEnd,
     onTabLabelChange,
+    draft,
 }) => {
     const t = useTranslation();
     const { log: logActivity } = useActivityLog();
@@ -374,6 +442,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     const [pendingFourSharedProfileId, setPendingFourSharedProfileId] = useState(newFourSharedProfileId);
     const fourSharedTokenProfileId = editingProfileId || pendingFourSharedProfileId;
     const editingProfileIdRef = useRef<string | null>(null);
+    // True while an edit still loads the stored secrets into the form.
+    const [editHydrating, setEditHydrating] = useState(false);
     // Snapshot of the (protocol, providerId) pair captured when the user
     // entered edit mode. Used by `modeChanged` to detect when the operator
     // has switched to a different mode of the SAME provider group (issue
@@ -434,9 +504,21 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     const isMegaCmdMode = megaMode === 'megacmd';
     const activeProviderId = connectionParams.providerId || selectedProviderId || undefined;
     const isFilenDesktopBridge = isFilenDesktopBridgeProvider(activeProviderId);
-    const filenBridgeCredentialIssue = isFilenDesktopBridge
-        ? filenBridgeCredentialError(connectionParams.username) || filenBridgeCredentialError(connectionParams.password)
+    const isFilenDesktopS3 = activeProviderId === 'filen-desktop-s3';
+    const filenRejectedCharacters = isFilenDesktopS3 ? FILEN_S3_REJECTED_CHARACTERS : FILEN_BRIDGE_REJECTED_CHARACTERS;
+    const filenUsernameIssue = isFilenDesktopBridge
+        ? filenBridgeCredentialError(connectionParams.username, isFilenDesktopS3 ? FILEN_S3_ACCESS_KEY_REJECTED_CHARACTERS : undefined)
         : null;
+    const filenPasswordIssue = isFilenDesktopBridge
+        ? filenBridgeCredentialError(connectionParams.password, filenRejectedCharacters)
+        : null;
+    const filenBridgeCredentialIssue = filenUsernameIssue || filenPasswordIssue;
+    const filenCredentialRules = (issue: string | null, rejected: string) => (
+        <p className={`mt-1.5 text-xs ${issue ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}`}>
+            {issue ? `${t('connection.filenBridgeCredentialRejected')} ` : ''}
+            {t('connection.filenBridgeCredentialRules', { max: FILEN_BRIDGE_MAX_LENGTH, rejected })}
+        </p>
+    );
     // Resolve the provider currently targeted by the form so we can warn when
     // it is flagged stable:false. The dev-only protocol grid hides these, but
     // the Add Service list view leaks them into production (#308); swift with no
@@ -445,8 +527,36 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         || (activeProviderId ? getProviderById(activeProviderId) : null)
         || (protocol === 'swift' ? getProviderById('blomp') : null);
 
-    const usernameField = formProvider?.fields?.find(f => f.key === 'username');
-    const passwordField = formProvider?.fields?.find(f => f.key === 'password');
+    // The preset whose credential shape applies: a native tile reads the
+    // preset of the same account, and Swift follows the auth URL (Blomp only
+    // while the URL is Blomp's), see credentialShapePresetId.
+    const credentialPresetId = credentialShapePresetId(protocol, connectionParams.server, formProvider?.id);
+    const credentialProvider = credentialPresetId ? getProviderById(credentialPresetId) : null;
+    const usernameField = credentialProvider?.fields?.find(f => f.key === 'username');
+    const passwordField = credentialProvider?.fields?.find(f => f.key === 'password');
+
+    // Telnyx asks only the API key: the form has no username field, and the
+    // profile's `username` is the label derived from the key, written as the
+    // key changes. The latest params are read again when the digest arrives,
+    // so an edit made meanwhile is kept and a key changed since is not labelled.
+    const telnyxKeyOnly = protocol === 's3' && credentialProvider?.id === 'telnyx';
+    const latestParamsRef = useRef(connectionParams);
+    useLayoutEffect(() => { latestParamsRef.current = connectionParams; }, [connectionParams]);
+    useEffect(() => {
+        if (!telnyxKeyOnly) return;
+        const { username, password } = connectionParams;
+        let live = true;
+        void telnyxFormCredentials(username, password).then((credentials) => {
+            const latest = latestParamsRef.current;
+            if (!live || !credentials || latest.password !== password || latest.username !== username) return;
+            if (credentials.username === username && credentials.password === password) return;
+            onConnectionParamsChange({ ...latest, ...credentials });
+        });
+        return () => { live = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- relabel only when the credentials or the preset change
+    }, [telnyxKeyOnly, connectionParams.username, connectionParams.password]);
+    const usernamePatternIssue = fieldPatternIssue(usernameField, connectionParams.username);
+    const passwordPatternIssue = fieldPatternIssue(passwordField, connectionParams.password);
     // A preset's own text names a control of this form by reference, resolved
     // to the label the form shows in the current language.
     const presetText = (text: string) => resolvePresetText(text, formProvider, t);
@@ -673,6 +783,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     const [gitHubPemLoading, setGitHubPemLoading] = useState(false);
     const [gitHubPemInVault, setGitHubPemInVault] = useState(false);
     const [gitHubAppFieldsLocked, setGitHubAppFieldsLocked] = useState(false);
+    const [gitHubAppIdsLoading, setGitHubAppIdsLoading] = useState(false);
 
     // Auto-populate App ID + Installation ID from vault when switching to App (.pem) mode
     useEffect(() => {
@@ -695,6 +806,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 })
                 .catch(() => { if (!cancelled) { setGitHubPemInVault(false); setGitHubAppFieldsLocked(false); } });
         } else {
+            setGitHubAppIdsLoading(true);
             invoke('github_get_app_credentials')
                 .then((result) => {
                     if (cancelled) return;
@@ -720,7 +832,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                         setGitHubAppFieldsLocked(false);
                     }
                 })
-                .catch(() => { if (!cancelled) { setGitHubPemInVault(false); setGitHubAppFieldsLocked(false); } });
+                .catch(() => { if (!cancelled) { setGitHubPemInVault(false); setGitHubAppFieldsLocked(false); } })
+                .finally(() => setGitHubAppIdsLoading(false));
         }
         return () => { cancelled = true; };
     }, [connectionParams.options?.githubAuthMode]);
@@ -751,10 +864,40 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         }
     }, [protocol]);
 
+    // IntroHub: what closing this tab would lose. Everything a save writes.
+    useEffect(() => {
+        draft?.update({
+            protocol,
+            providerId: connectionParams.providerId,
+            server: connectionParams.server,
+            port: connectionParams.port,
+            username: connectionParams.username,
+            quickConnectDirs,
+            connectionName,
+            customIconForSave,
+            persistModeCredentials,
+            loaded: { password: connectionParams.password, options: connectionParams.options, aeroCryptKeyfilePath, mtpFingerprint },
+            overlay: {
+                aeroCryptEnabled, aeroCryptKind, aeroCryptPassword, aeroCryptSalt, aeroCryptPasswordForm, aeroCryptSaltForm,
+                aeroCryptWithHeader, aeroCryptDefaultSalt, aeroCryptFilenameEnc, aeroCryptDirNameEnc, overlaysRemotePath,
+            },
+        }, { settled: !editHydrating && !mtpDetecting && !gitHubAppIdsLoading, editing: !!editingProfileId });
+    });
+
+    // The AeroShare body keeps its own fields and tells whether they changed.
+    const reportOwnFields = useCallback((guard: GuardKind | null) => draft?.setOwnFields(guard), [draft]);
+    // So does a sign-in panel: only the sign-in stores its fields, not Save.
+    const [signInEdited, setSignInEdited] = useState(false);
+    const reportSignInFields = useCallback((edited: boolean) => {
+        setSignInEdited(edited);
+        reportOwnFields(edited ? 'dirty' : null);
+    }, [reportOwnFields]);
+
     // IntroHub: auto-enter edit mode when editingProfile prop is provided
     useEffect(() => {
         if (editingProfile && editingProfile.id !== editingProfileId) {
-            handleEdit(editingProfile);
+            setEditHydrating(true);
+            void handleEdit(editingProfile).finally(() => setEditHydrating(false));
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [editingProfile?.id]);
@@ -1057,6 +1200,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     // runtime context-menu entries in App.tsx). Media-only and repo APIs are
     // excluded: an encrypted overlay there is confusing and corrupts uploads.
     const overlayEligible = providerSupportsCryptOverlay(protocol);
+    // What `aeroCryptOverlayFields` saves: without a kind there is no overlay yet.
+    const overlayChosen = aeroCryptEnabled && overlayEligible && !!aeroCryptKind;
+    // The Swift form says that the files travel in clear before a connect does.
+    const swiftSecurity = protocol === 'swift'
+        ? connectionSecurity({ ...connectionParams, protocol, providerId: selectedProviderId ?? connectionParams.providerId }, overlayChosen)
+        : undefined;
     // C-EDIT-GUARD: kind + credential fields are read-only when editing a profile
     // that already carries an overlay binding (its remote holds keyed blobs).
     const overlayFieldsLocked = overlayBindingLocked && !!editingProfileId;
@@ -1271,6 +1420,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         try {
             const picked = await pickFile({ multiple: false });
             if (typeof picked === 'string' && picked) {
+                draft?.choose({ aeroCryptKeyfilePath: picked });
                 setAeroCryptKeyfilePath(picked);
                 setKeyfileJustGenerated(false);
                 setKeyfileError(null);
@@ -1284,6 +1434,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             const target = await pickSave({ defaultPath: 'aeroftp.keyfile' });
             if (!target) return;
             await invoke('crypt_generate_keyfile', { path: target });
+            draft?.choose({ aeroCryptKeyfilePath: target });
             setAeroCryptKeyfilePath(target);
             setKeyfileJustGenerated(true);
             setKeyfileError(null);
@@ -1397,6 +1548,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         // same for a manual connect, #128 item E).
         window.dispatchEvent(new CustomEvent('aeroftp-cancel-totp-autoretry'));
 
+        // The effect above labels the key when its digest arrives, which can be
+        // after this click: the label and the key saved are the ones of the key
+        // in the form now.
+        const telnyxCredentials = protocol === 's3' && telnyxKeyOnly
+            ? await telnyxFormCredentials(connectionParams.username, connectionParams.password)
+            : null;
+        const passwordToSave = telnyxCredentials?.password ?? connectionParams.password;
         const normalizedParams = protocol === 'mtp'
             ? {
                 ...connectionParams,
@@ -1411,7 +1569,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 ...connectionParams,
                 server: connectionParams.server || connectionProfileDefaults(protocol, connectionParams.providerId).server,
                 port: connectionParams.port || connectionProfileDefaults(protocol, connectionParams.providerId).port,
-                username: connectionParams.username || connectionProfileDefaults(protocol, connectionParams.providerId).username,
+                username: telnyxCredentials?.username || connectionParams.username || connectionProfileDefaults(protocol, connectionParams.providerId).username,
                 providerId: connectionParams.providerId || connectionProfileDefaults(protocol, connectionParams.providerId).providerId,
             };
 
@@ -1476,7 +1634,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 }
                 if (switched.kind === 'switched') protonInitialPath = switched.initialPath;
             }
-            const credentialStored = await tryStoreCredential(`server_${editingProfileId}`, connectionParams.password, credentials.write);
+            const credentialStored = await tryStoreCredential(`server_${editingProfileId}`, passwordToSave, credentials.write);
             const prevProfile = existingServers.find((s) => s.id === editingProfileId);
             const filenKeyStored = await stashFilenApiKey(editingProfileId, optionsToSave, prevProfile?.hasStoredFilenApiKey, credentials.write);
             // #389: `server_<id>` holds the password of the profile's active mode
@@ -1519,7 +1677,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                         username: protocol === 'mtp' ? '' : normalizedParams.username,
                         hasStoredCredential: protocol === 'mtp'
                             ? false
-                            : (credentialStored || (s.hasStoredCredential && !connectionParams.password && !passwordExplicitlyCleared)),
+                            : (credentialStored || (s.hasStoredCredential && !passwordToSave && !passwordExplicitlyCleared)),
                         hasStoredFilenApiKey: filenKeyStored,
                         protocol: protocol as ProviderType,
                         options: protocol === 'mtp' ? undefined : optionsToSave,
@@ -1552,20 +1710,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 // The duplicate is recorded in the Activity Log only. A blocking/
                 // flashing alert on save was pure friction (it appeared for a flash
                 // during a legitimate save, e.g. duplicating + re-pathing a profile).
-                const dedupKey = getStorageDedupKey({
-                    id: editingProfileId,
-                    name: editedName,
-                    host: normalizedParams.server,
-                    port: normalizedParams.port || getDefaultPort(protocol),
-                    username: normalizedParams.username,
-                    protocol: protocol as ProviderType,
-                    providerId: selectedProviderId,
-                } as ServerProfile);
+                // The profile ids, never the storage key: it can carry digits
+                // read from a query of the host, which may be a credential.
                 logActivity(
                     'PROFILE_DUPLICATE',
                     `Duplicate profile detected: "${editedName}" overlaps with "${duplicate.name}"`,
                     'success',
-                    `dedupKey=${dedupKey}`,
+                    `profileId=${editingProfileId} duplicateOf=${duplicate.id}`,
                 );
             }
             // The caller keeps the editor open: a retry updates this same profile.
@@ -1577,14 +1728,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                     'PROFILE_SAVE',
                     `Profile updated: "${savedServer.name}"`,
                     'success',
-                    `dedupKey=${getStorageDedupKey(savedServer)}`,
+                    `profileId=${savedServer.id}`,
                 );
                 // MU-7: not awaited, the warning never holds up the save.
                 void warnIfSavedByOtherAccount(savedServer, prevProfile, t, logActivity);
             }
         } else if (saveConnection) {
             const newId = `srv_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-            const credentialStored = await tryStoreCredential(`server_${newId}`, connectionParams.password, credentials.write);
+            const credentialStored = await tryStoreCredential(`server_${newId}`, passwordToSave, credentials.write);
             const filenKeyStored = await stashFilenApiKey(newId, optionsToSave, undefined, credentials.write);
             const newName = connectionName || normalizedParams.server || protocol;
             const duplicate = findDuplicateProfile(
@@ -1625,20 +1776,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             if (!storedServers) return;
             if (duplicate) {
                 // Activity-Log only (no flashing alert on save); see the edit path.
-                const dedupKey = getStorageDedupKey({
-                    id: newId,
-                    name: newName,
-                    host: normalizedParams.server,
-                    port: normalizedParams.port || getDefaultPort(protocol),
-                    username: normalizedParams.username,
-                    protocol: protocol as ProviderType,
-                    providerId: selectedProviderId,
-                } as ServerProfile);
+                // The profile ids, never the storage key: it can carry digits
+                // read from a query of the host, which may be a credential.
                 logActivity(
                     'PROFILE_DUPLICATE',
                     `Duplicate profile detected: "${newName}" overlaps with "${duplicate.name}"`,
                     'success',
-                    `dedupKey=${dedupKey}`,
+                    `profileId=${newId} duplicateOf=${duplicate.id}`,
                 );
             }
             await syncPersistedModeCredentials(newId);
@@ -1648,7 +1792,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 'PROFILE_SAVE',
                 `Profile saved: "${savedServer.name}"`,
                 'success',
-                `dedupKey=${getStorageDedupKey(savedServer)}`,
+                `profileId=${savedServer.id}`,
             );
             void warnIfSavedByOtherAccount(savedServer, undefined, t, logActivity);
         }
@@ -1658,11 +1802,11 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     // True when this provider/protocol ships a built-in preset logo (Filen,
     // OneDrive, ...). The icon picker is shown for every Quick Connect page now,
     // but preset providers are restricted to the custom-icons library so they
-    // cannot be assigned a *different* provider's logo (#270).
-    const profileIconProviderKey = protocol === 'swift'
-        ? (isBlompAuthUrl(connectionParams.server) ? 'blomp' : 'swift')
-        : (selectedProviderId || protocol || '');
-    const hasProviderLogoForSave = !!PROVIDER_LOGOS[profileIconProviderKey];
+    // cannot be assigned a *different* provider's logo (#270). The protocol
+    // keys in PROVIDER_LOGOS (s3/webdav/swift) are display glyphs, not presets:
+    // generic profiles keep the Shipped catalog in the picker.
+    const profileIconProviderKey = resolveProfileIconKey(protocol, selectedProviderId, connectionParams.server);
+    const hasProviderLogoForSave = hasPresetLogoRestriction(protocol, selectedProviderId, connectionParams.server);
 
     const renderIconPicker = () => {
         const proto = connectionParams.protocol || 'ftp';
@@ -1740,6 +1884,28 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         );
     };
 
+    // While a save runs, the form takes no key and no click: it writes the
+    // values it started with, and what was typed meanwhile would be lost. The
+    // questions a save asks are drawn outside of it. One save at a time: a
+    // second one, which `inert` does not stop when the click is ours, does nothing.
+    const formBodyRef = useRef<HTMLDivElement>(null);
+    const savingRef = useRef(false);
+    const whileSaving = async <T,>(save: () => Promise<T>): Promise<T | undefined> => {
+        if (savingRef.current) return undefined;
+        savingRef.current = true;
+        const body = formBodyRef.current;
+        body?.setAttribute('inert', '');
+        try {
+            return await save();
+        } finally {
+            savingRef.current = false;
+            body?.removeAttribute('inert');
+        }
+    };
+
+    // The main action button saves a profile; otherwise it only connects.
+    const savesProfile = !!editingProfileId || saveConnection;
+
     // Handle the main action button
     const handleConnectAndSave = async () => {
         // #215 follow-up: a local-bridge mode whose helper app is confidently
@@ -1753,7 +1919,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
         if (editingProfileId) {
             // Edit mode: save changes and reset form
-            if (!(await saveToServers())) return;
+            if (!(await whileSaving(saveToServers))) return;
             endEditSession();
             setConnectionName('');
             setSaveConnection(false);
@@ -1768,7 +1934,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             onFormSaved?.();
         } else if (saveConnection) {
             // Save mode: only save, user connects from saved servers list
-            if (!(await saveToServers())) return;
+            if (!(await whileSaving(saveToServers))) return;
             setConnectionName('');
             setSaveConnection(false);
             setPersistModeCredentials(false);
@@ -1879,7 +2045,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 'PROFILE_SAVE',
                 `Profile updated: "${savedServer.name}"`,
                 'success',
-                `dedupKey=${getStorageDedupKey(savedServer)}`,
+                `profileId=${savedServer.id}`,
             );
         }
         // Close the IntroHub form tab after saving (the renamed profile shows in My
@@ -1999,6 +2165,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             ? { ...connectionParams, server: connectionParams.server || 'api.cloudinary.com', port: connectionParams.port || 443, providerId: connectionParams.providerId || 'cloudinary' }
             : protocol === 'filelu'
             ? { ...connectionParams, server: connectionParams.server || 'filelu.com', username: connectionParams.username || 'api-key', port: connectionParams.port || 443 }
+            : protocol === 'dosya'
+            ? { ...connectionParams, server: 'api.dosya.dev', username: connectionParams.username || 'api-key', port: 443, providerId: connectionParams.providerId || 'dosya' }
             : protocol === 'opendrive'
                 ? { ...connectionParams, server: connectionParams.server || 'dev.opendrive.com', port: connectionParams.port || 443 }
             : protocol === 'github' || protocol === 'gitlab'
@@ -2135,6 +2303,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         // Defense-in-depth behind the disabled button.
         if (remotePathEscapesOverlay) return;
         if (overlaySaveBlocked) return;
+        // Same guard as the disabled Convert button: a mode that needs its own
+        // key never replaces a working profile with an empty credential.
+        if (!connectionParams.password && modeConvertNeedsPassword(protocol, activeProviderId, connectionParams.password, connectionParams.options?.private_key_path)) {
+            setGitHubAlert({ title: t('toast.saveFailed'), message: t('settings.passwordRequired'), type: 'error' });
+            return;
+        }
 
         const profilesRead = await readProfilesForSave();
         if (!profilesRead) return;
@@ -2164,6 +2338,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             ? { ...connectionParams, server: connectionParams.server || 'api.cloudinary.com', port: connectionParams.port || 443, providerId: connectionParams.providerId || 'cloudinary' }
             : protocol === 'filelu'
             ? { ...connectionParams, server: connectionParams.server || 'filelu.com', username: connectionParams.username || 'api-key', port: connectionParams.port || 443 }
+            : protocol === 'dosya'
+            ? { ...connectionParams, server: 'api.dosya.dev', username: connectionParams.username || 'api-key', port: 443, providerId: connectionParams.providerId || 'dosya' }
             : protocol === 'opendrive'
                 ? { ...connectionParams, server: connectionParams.server || 'dev.opendrive.com', port: connectionParams.port || 443 }
             : protocol === 'github' || protocol === 'gitlab'
@@ -2189,6 +2365,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
         const newId = `srv_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
         const credentialStored = await tryStoreCredential(`server_${newId}`, connectionParams.password, credentials.write);
+        if (connectionParams.password && !credentialStored) {
+            // Why the vault refused it, as the journal recorded it.
+            let reason = '';
+            try { credentials.assertReady(); } catch (err) { reason = String(err); }
+            setGitHubAlert({ title: t('toast.saveFailed'), message: reason, type: 'error' });
+            await credentials.rollback().catch((e: unknown) => logger.warn('Saved profile credential restoration failed', e));
+            return;
+        }
         const filenKeyStored = await stashFilenApiKey(newId, optionsToSave, undefined, credentials.write);
         // #385: carry the crypt overlay secrets from the edited profile to the
         // new id so the converted/duplicated profile can auto-unlock its overlay.
@@ -2375,11 +2559,19 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             providerId: profile.providerId,
         });
 
+        // A Puter profile saved in the old token form shows the account in the
+        // username field and saves back in the new form (owner, 2026-11-27).
+        // Both form updates below (now and after the vaulted secret hydrates)
+        // use this identity, so the conversion survives the hydration.
+        const puterLegacy = legacyPuterProfileForEdit(profile.providerId, profile.host, profile.username);
+        const editServer = puterLegacy?.server ?? profile.host;
+        const editUsername = puterLegacy?.username ?? profile.username;
+
         // Immediately update form with new profile data (password empty initially)
         onConnectionParamsChange({
-            server: profile.host,
+            server: editServer,
             port: profile.port,
-            username: profile.username,
+            username: editUsername,
             password: profile.password || '', // Set immediately, will be updated if stored
             protocol: effectiveProtocol,
             providerId: profile.providerId,
@@ -2493,9 +2685,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         if (editingProfileIdRef.current === targetProfileId
             && (hydratedPassword !== (profile.password || '') || hydratedOptions !== profileOptions)) {
             onConnectionParamsChange({
-                server: profile.host,
+                server: editServer,
                 port: profile.port,
-                username: profile.username,
+                username: editUsername,
                 password: hydratedPassword,
                 protocol: effectiveProtocol,
                 providerId: profile.providerId,
@@ -2576,6 +2768,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 ]
             });
             if (selected && typeof selected === 'string') {
+                draft?.choose({ options: { private_key_path: selected } });
                 onConnectionParamsChange({
                     ...connectionParams,
                     options: { ...connectionParams.options, private_key_path: selected }
@@ -2639,6 +2832,23 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 };
                 const newKey = modeStashKey(providerId, newProtocol);
                 const restored = modeCredentialSnapshotsRef.current[newKey];
+                // Dosya's workspace is the WebDAV URL segment and the S3/native bucket.
+                const dosyaWorkspaceFound = oldGroup.id === 'dosya'
+                    ? dosyaWorkspace(connectionParams.options)
+                        || (protocol === 'webdav' ? dosyaWorkspaceFromWebdav(connectionParams, quickConnectDirs.remoteDir) : undefined)
+                    : undefined;
+                if (dosyaWorkspaceFound === null && !restored && (newProtocol === 'dosya' || newProtocol === 's3')) {
+                    setGitHubAlert({
+                        title: t('toast.missingFields'),
+                        message: [
+                            t('connection.convertToMode', { mode: newProtocol === 's3' ? 'S3' : t('provider.modes.nativeApi') }),
+                            dosyaWebdavUrlForWorkspace(t('connection.forms.dosyaWorkspacePlaceholder')),
+                        ].join(': '),
+                        type: 'error',
+                    });
+                    return;
+                }
+                const dosyaWorkspaceToCarry = dosyaWorkspaceFound ?? undefined;
                 // Issue #215 (Ehud, security): the S3 "Secret Access Key" field
                 // is the shared `password` slot relabeled, and the API "password"
                 // is the same slot. Carrying it across modes leaked the Filen/
@@ -2676,7 +2886,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             // An S3 mode takes its endpoint from the preset, never
                             // from the host of the mode being left (MEGA native ->
                             // MEGA S4 kept `mega.nz` with no region or endpoint).
-                            server: restored ? restored.server : (provider.defaults?.server || (newProtocol === 's3' ? '' : connectionParams.server) || ''),
+                            server: restored ? restored.server : (dosyaWebdavUrlForWorkspace(providerId === 'dosya-webdav' ? dosyaWorkspaceToCarry : undefined) || provider.defaults?.server || (newProtocol === 's3' ? '' : connectionParams.server) || ''),
                             username: switchCreds.username,
                             password: switchCreds.password,
                             options: restored ? (restored.options ?? {}) : {
@@ -2687,6 +2897,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                 webdavScheme: provider.defaults?.webdavScheme,
                                 verifyCert: provider.defaults?.verifyCert,
                                 allowCleartextStorage: provider.defaults?.allowCleartextStorage,
+                                ...(dosyaWorkspaceToCarry && oldGroup.id === 'dosya' && newProtocol === 's3' ? { bucket: dosyaWorkspaceToCarry } : {}),
                             },
                         });
                         return;
@@ -2708,12 +2919,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                     // wins; other protocols keep the current server as before.
                     server: restored
                         ? restored.server
-                        : newProtocol === 'opendrive'
-                            ? 'dev.opendrive.com'
-                            : connectionParams.server,
+                        : oldGroup.id === 'dosya' && newProtocol === 'dosya'
+                            ? 'api.dosya.dev'
+                            : newProtocol === 'opendrive'
+                                ? 'dev.opendrive.com'
+                                : connectionParams.server,
                     username: switchCreds.username,
                     password: switchCreds.password,
-                    options: restored ? (restored.options ?? {}) : {},
+                    options: restored ? (restored.options ?? {}) : (oldGroup.id === 'dosya' && newProtocol === 'dosya' && dosyaWorkspaceToCarry ? withDosyaWorkspace({}, dosyaWorkspaceToCarry) : {}),
                 });
                 return;
             }
@@ -2830,7 +3043,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
     // Dynamic username label based on protocol
     const getUsernameLabel = () => {
         if (protocol === 'peer') return t('aeroShare.dialog.aliasLabel');
-        if (protocol === 's3') return t('connection.accessKeyId');
+        // An S3 preset may name its own credential (Telnyx: a profile label, never
+        // the API key); only a preset without one reads the generic label.
+        if (protocol === 's3') return s3PresetCredentialLabel(credentialProvider, 'username') ?? t('connection.accessKeyId');
         if (protocol === 'azure') return t('connection.azureAccountName');
         if (protocol === 'github') return t('github.ownerRepo');
         if (protocol === 'gitlab') return t('gitlab.projectPath');
@@ -2901,7 +3116,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
     // Dynamic password label based on protocol
     const getPasswordLabel = () => {
-        if (protocol === 's3') return t('connection.secretAccessKey');
+        if (protocol === 's3') return s3PresetCredentialLabel(credentialProvider, 'password') ?? t('connection.secretAccessKey');
         if (protocol === 'azure') return t('connection.azureAccessKey');
         if (protocol === 'github') return t('github.personalAccessToken');
         if (protocol === 'gitlab') return t('gitlab.accessToken');
@@ -3023,7 +3238,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
      * original is preserved), Convert (the original is replaced in slot
      * with a 10s Undo toast).
      */
-    const renderModeChangedFooter = () => (
+    const renderModeChangedFooter = () => {
+        const convertMissingPassword = modeConvertNeedsPassword(protocol, activeProviderId, connectionParams.password, connectionParams.options?.private_key_path);
+        return (
         <>
             <div className="flex flex-wrap gap-2 pt-2">
                 <button
@@ -3034,7 +3251,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                     <X size={20} />
                 </button>
                 <button
-                    onClick={handleSaveAsNew}
+                    onClick={() => whileSaving(handleSaveAsNew)}
                     disabled={loading || remotePathEscapesOverlay || overlaySaveBlocked}
                     className="flex-1 min-w-[140px] py-3 px-4 rounded-lg font-medium text-white bg-green-600 hover:bg-green-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     title={t('connection.saveAsNewProfileTitle')}
@@ -3043,8 +3260,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                     <span className="truncate">{t('connection.saveAsNewProfile')}</span>
                 </button>
                 <button
-                    onClick={handleConvertMode}
-                    disabled={loading || remotePathEscapesOverlay || overlaySaveBlocked}
+                    onClick={() => whileSaving(handleConvertMode)}
+                    disabled={loading || remotePathEscapesOverlay || overlaySaveBlocked || convertMissingPassword}
                     className="flex-1 min-w-[140px] py-3 px-4 rounded-lg font-medium text-white bg-orange-600 hover:bg-orange-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     title={t('connection.convertReplacesOriginal')}
                 >
@@ -3056,7 +3273,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 {t('connection.convertReplacesOriginal')}
             </p>
         </>
-    );
+        );
+    };
 
     /**
      * Renders the right column (paths + save + button) for the 2-column layout.
@@ -3730,7 +3948,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             </button>
                         )}
                         {showCancelSaveAsNew && editingProfileId && (
-                            <button onClick={handleSaveAsNew} disabled={remotePathEscapesOverlay || overlaySaveBlocked} className="px-4 py-3 bg-green-600 hover:bg-green-700 text-white font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" title={t('connection.saveAsNew')}>
+                            <button onClick={() => whileSaving(handleSaveAsNew)} disabled={remotePathEscapesOverlay || overlaySaveBlocked} className="px-4 py-3 bg-green-600 hover:bg-green-700 text-white font-medium rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" title={t('connection.saveAsNew')}>
                                 <Copy size={18} />
                             </button>
                         )}
@@ -3740,6 +3958,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             </button>
                         )}
                         <button
+                            data-form-save={savesProfile && !signInEdited ? true : undefined}
                             onClick={saveOverride || handleConnectAndSave}
                             disabled={saveOverride ? (loading || btnDisabled) : (loading || btnDisabled || overlaySaveBlocked || remotePathEscapesOverlay)}
                             className={`${(showCancelSaveAsNew || cancelOverride) ? 'flex-1' : 'w-full'} py-3 rounded-lg font-medium text-white cursor-pointer active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3)] disabled:opacity-50 ${loading ? 'bg-gray-400 !cursor-not-allowed' : buttonColorClass}`}
@@ -3790,12 +4009,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         setSavedServersUpdate(Date.now());
         const saved = stored.find((s) => s.id === id);
         if (saved) {
-            logActivity('PROFILE_SAVE', `Profile updated: "${saved.name}"`, 'success', `dedupKey=${getStorageDedupKey(saved)}`);
+            logActivity('PROFILE_SAVE', `Profile updated: "${saved.name}"`, 'success', `profileId=${saved.id}`);
         }
     };
 
     // Card width: wider for 2-column protocols, narrower for single-column providers
-    const twoColProtocols = ['ftp', 'ftps', 'sftp', 'scp', 's3', 'webdav', 'azure', 'filen', 'internxt', 'koofr', 'opendrive', 'kdrive', 'immich', 'twake', 'imagekit', 'uploadcare', 'cloudinary', 'filelu', 'drime', 'jottacloud', 'backblaze',
+    const twoColProtocols = ['ftp', 'ftps', 'sftp', 'scp', 's3', 'webdav', 'azure', 'filen', 'internxt', 'koofr', 'opendrive', 'kdrive', 'immich', 'twake', 'imagekit', 'uploadcare', 'cloudinary', 'filelu', 'drime', 'dosya', 'jottacloud', 'backblaze',
         // #215 harmonization: OAuth clouds are now two-column too, so they get the
         // same wide card (max-w-4xl) as the rest instead of the narrow single-column one.
         'googledrive', 'googlephotos', 'dropbox', 'onedrive', 'box', 'pcloud', 'zohoworkdrive', 'yandexdisk', 'fourshared', 'swift',
@@ -3869,13 +4088,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         const docsUrl = getProviderDocsUrl(modeHeader?.providerId || selectedProviderId || pid, protocol)
             || headerProv?.helpUrl
             || PROVIDER_DOCS_INDEX;
-        return { LogoComponent, providerName, shortDesc, cardDesc, showCardBadge, docsUrl };
+        return { LogoComponent, providerName, shortDesc, cardDesc, showCardBadge, docsUrl, serverVersion: supportedServerVersion(logoId) };
     })();
 
     return (
         <>
         <CopyableFormFields enabled={active && !!editingProfileId} className={`w-full mx-auto relative z-10 ${cardMaxW}`}>
-            <div>
+            <div ref={formBodyRef}>
                 {/* Quick Connect */}
                 <div className="min-w-0 w-full overflow-hidden bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700/50 shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3)] p-6">
                     {/* Header: title and the "Connect to X" subtitle */}
@@ -3921,6 +4140,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                             </span>
                                             {LogoComponent && <LogoComponent size={20} />}
                                             <span className="font-medium">{providerName}</span>
+                                            {qcHeader.serverVersion && (
+                                                <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-900/40 dark:text-green-300">
+                                                    <Check size={10} />
+                                                    {t('connection.supportsServerVersion', { version: qcHeader.serverVersion })}
+                                                </span>
+                                            )}
                                         </div>
                                         {qcHeader.shortDesc && (
                                             <span className="text-[11px] text-gray-400 dark:text-gray-500 max-w-md text-right leading-tight">{qcHeader.shortDesc}</span>
@@ -3961,7 +4186,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             value={protocol}
                             onChange={handleProtocolChange}
                             disabled={loading}
-                            ftpTlsMode={connectionParams.options?.tlsMode}
+                            transportInsecure={['insecure', 'local'].includes(connectionSecurity({ ...connectionParams, protocol })?.level ?? '')}
                             allowedProtocols={editingProfileId && SWITCHABLE_PROTOCOLS.includes(protocol as ProviderType) ? SWITCHABLE_PROTOCOLS : undefined}
                         />
                         )}
@@ -4122,6 +4347,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             </div>
                         ) : isFourSharedProvider(protocol) ? (
                             <FourSharedConnect
+                                onFieldsEdited={reportSignInFields}
                                 tokenProfileId={fourSharedTokenProfileId}
                                 disabled={remotePathEscapesOverlay || overlaySaveBlocked}
                                 rightColumn={renderRightColumn(
@@ -4130,7 +4356,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                             disabled: !oauthEditHasChanges() || remotePathEscapesOverlay || overlaySaveBlocked,
                                             buttonColorClass: 'bg-green-600 hover:bg-green-700',
                                             hideSaveButton: false,
-                                            saveOverride: handleOAuthMetadataSave,
+                                            saveOverride: () => whileSaving(handleOAuthMetadataSave),
                                             cancelOverride: handleCancelEditAndClose,
                                             buttonText: (<><Save size={18} /> {t('common.save')}</>),
                                         }
@@ -4197,6 +4423,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                             />
                         ) : isOAuthProvider(protocol) ? (
                             <OAuthConnect
+                                onFieldsEdited={reportSignInFields}
                                 disabled={remotePathEscapesOverlay || overlaySaveBlocked}
                                 provider={protocol as 'googledrive' | 'googlephotos' | 'dropbox' | 'onedrive' | 'box' | 'pcloud' | 'zohoworkdrive' | 'yandexdisk'}
                                 initialLocalPath={quickConnectDirs.localDir}
@@ -4207,7 +4434,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                             disabled: !oauthEditHasChanges() || remotePathEscapesOverlay || overlaySaveBlocked,
                                             buttonColorClass: 'bg-green-600 hover:bg-green-700',
                                             hideSaveButton: false,
-                                            saveOverride: handleOAuthMetadataSave,
+                                            saveOverride: () => whileSaving(handleOAuthMetadataSave),
                                             cancelOverride: handleCancelEditAndClose,
                                             buttonText: (<><Save size={18} /> {t('common.save')}</>),
                                         }
@@ -4306,6 +4533,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                     variant="page"
                                     initialMode="receive"
                                     receiveOnly
+                                    onCloseGuardChange={reportOwnFields}
                                     onClose={() => { onFormSaved?.(); }}
                                 />
                             </div>
@@ -4323,11 +4551,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                     variant="page"
                                     editConnection={{
                                         afid: connectionParams.server || editingProfile?.host || '',
-                                        alias: connectionName || connectionParams.username || editingProfile?.name || '',
+                                        alias: connectionName || editingProfile?.name || connectionParams.username || '',
                                         localFolder: connectionParams.options?.peerLocalFolder ?? editingProfile?.options?.peerLocalFolder ?? '',
                                         customIconUrl: customIconForSave ?? editingProfile?.customIconUrl,
                                     }}
-                                    onSaveEdit={savePeerEditedProfile}
+                                    onSaveEdit={(values) => whileSaving(() => savePeerEditedProfile(values))}
+                                    onCloseGuardChange={reportOwnFields}
                                     onClose={() => { onFormSaved?.(); }}
                                 />
                             </div>
@@ -4709,6 +4938,63 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                             buttonColorClass: 'bg-purple-600 hover:bg-purple-700'
                                         })}
                                     </div>
+                                ) : protocol === 'dosya' ? (
+                                    /* Dosya native API: the dos_ key, and the workspace when the key reaches several */
+                                    <div className="grid grid-cols-2 gap-6 items-start">
+                                        <div className="space-y-4">
+                                            <div>
+                                                {renderPasswordLabel(t('connection.forms.dosyaApiKey'))}
+                                                <div className="relative">
+                                                    <input
+                                                        type={showPassword ? 'text' : 'password'}
+                                                        value={connectionParams.password}
+                                                        onChange={(e) => onConnectionParamsChange({
+                                                            ...connectionParams,
+                                                            password: e.target.value,
+                                                            server: 'api.dosya.dev',
+                                                            port: 443,
+                                                            username: 'api-key',
+                                                            providerId: connectionParams.providerId || 'dosya',
+                                                        })}
+                                                        className="w-full px-4 py-2.5 pr-12 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-sky-500 focus:border-sky-500"
+                                                        placeholder="dos_..."
+                                                        autoFocus
+                                                    />
+                                                    <button data-agent="deny" tabIndex={-1} type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+                                                        {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                                    </button>
+                                                </div>
+                                                <p className="text-xs text-gray-500 mt-1">
+                                                    {t('connection.forms.dosyaApiKeyHint')}
+                                                </p>
+                                            </div>
+                                            <div>
+                                                <label className="block text-sm font-medium mb-1.5">{t('connection.forms.dosyaWorkspace')}</label>
+                                                <input
+                                                    type="text"
+                                                    value={dosyaWorkspace(connectionParams.options) ?? ''}
+                                                    onChange={(e) => onConnectionParamsChange({
+                                                        ...connectionParams,
+                                                        server: 'api.dosya.dev',
+                                                        port: 443,
+                                                        username: 'api-key',
+                                                        providerId: connectionParams.providerId || 'dosya',
+                                                        options: withDosyaWorkspace(connectionParams.options, e.target.value),
+                                                    })}
+                                                    className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-sky-500 focus:border-sky-500"
+                                                    placeholder={t('connection.forms.dosyaWorkspacePlaceholder')}
+                                                />
+                                                <p className="text-xs text-gray-500 mt-1">
+                                                    {t('connection.forms.dosyaWorkspaceHint')}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        {renderRightColumn({
+                                            disabled: !connectionParams.password,
+                                            buttonColorClass: 'bg-sky-600 hover:bg-sky-700'
+                                        })}
+                                    </div>
                                 ) : protocol === 'drime' ? (
                                     /* Drime Cloud Specific Form: API Token only */
                                     <div className="grid grid-cols-2 gap-6 items-start">
@@ -4761,10 +5047,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     server: 'app.koofr.net',
                                                     port: 443,
                                                 })}
-                                                className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:border-green-500"
+                                                className={`w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border ${usernamePatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'} rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:border-green-500`}
                                                 placeholder={t('connection.koofrEmailPlaceholder')}
+                                                aria-invalid={!!usernamePatternIssue}
                                                 autoFocus
                                             />
+                                            {usernamePatternIssue && (
+                                                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(usernamePatternIssue)}</p>
+                                            )}
                                         </div>
                                         <div>
                                             {renderPasswordLabel(t('connection.koofrAppPassword'))}
@@ -5178,6 +5468,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
                                         <div className="pt-3">
                                             <button
+                                                data-form-save={savesProfile ? true : undefined}
                                                 onClick={handleConnectAndSave}
                                                 disabled={loading || !connectionParams.server || (!connectionParams.password && !gitHubPemInVault && connectionParams.options?.githubAuthMode !== 'authorize')}
                                                 className={`w-full py-3.5 rounded-lg font-medium text-white cursor-pointer shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3)] active:scale-[0.98] transition-all flex items-center justify-center gap-2
@@ -5733,10 +6024,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     server: 'mega.nz', // Force dummy server for internal logic
                                                     port: 443
                                                 })}
-                                                className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-red-500 focus:border-red-500"
+                                                className={`w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border ${usernamePatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'} rounded-lg text-sm focus:ring-2 focus:ring-red-500 focus:border-red-500`}
                                                 placeholder={t('connection.megaEmailPlaceholder')}
+                                                aria-invalid={!!usernamePatternIssue}
                                                 autoFocus
                                             />
+                                            {usernamePatternIssue && (
+                                                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(usernamePatternIssue)}</p>
+                                            )}
                                         </div>
                                         <div>
                                             {renderPasswordLabel()}
@@ -6026,6 +6321,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                         {/* Connect Button */}
                                         <div className="pt-2">
                                             <button
+                                                data-form-save={savesProfile ? true : undefined}
                                                 onClick={handleConnectAndSave}
                                                 disabled={loading || bridgeSaveBlocked || !connectionParams.server || !connectionParams.password}
                                                 className={`w-full py-3.5 rounded-lg font-medium text-white cursor-pointer shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3)] active:scale-[0.98] transition-all flex items-center justify-center gap-2
@@ -6052,10 +6348,14 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     ...connectionParams,
                                                     username: e.target.value,
                                                 })}
-                                                className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                                                className={`w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border ${usernamePatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'} rounded-lg text-sm focus:ring-2 focus:ring-purple-500 focus:border-purple-500`}
                                                 placeholder="your@blomp.com"
+                                                aria-invalid={!!usernamePatternIssue}
                                                 autoFocus
                                             />
+                                            {usernamePatternIssue && (
+                                                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(usernamePatternIssue)}</p>
+                                            )}
                                         </div>
                                         <div>
                                             {renderPasswordLabel()}
@@ -6116,6 +6416,28 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     className={`w-full px-3 py-2 border rounded-lg text-sm ${advancedUnlocked ? 'bg-gray-50 dark:bg-gray-700 border-gray-300 dark:border-gray-600' : 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 cursor-not-allowed'}`}
                                                     placeholder={t('connection.swiftAuthUrl')}
                                                 />
+                                                <ResetEndpointLink
+                                                    provider={selectedProvider}
+                                                    params={connectionParams}
+                                                    fallbackPort={443}
+                                                    // The Swift auth URL input stays empty while blank.
+                                                    blankShowsDefault={false}
+                                                    onReset={(def) => onConnectionParamsChange({
+                                                        ...connectionParams,
+                                                        server: def.server,
+                                                        // A preset without its own port resets to the
+                                                        // fallback, not to the custom one being edited.
+                                                        port: def.port ?? 443,
+                                                        // Resetting the auth URL crosses the Blomp
+                                                        // boundary exactly like editing it, so the
+                                                        // opt-in follows the preset again.
+                                                        options: swiftOptionsForAuthUrl(
+                                                            connectionParams.server,
+                                                            def.server,
+                                                            connectionParams.options,
+                                                        ),
+                                                    })}
+                                                />
                                                 {!advancedUnlocked && (
                                                     <button type="button" onClick={() => setShowAdvancedWarning(true)} className="inline-flex items-center gap-1 text-xs text-blue-500 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300">
                                                         <Pencil size={10} />{t('common.edit')}
@@ -6154,6 +6476,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     </label>
                                                 )}
                                             </div>}
+                                            {swiftSecurity?.level === 'warning' && swiftSecurity.titleKey === 'statusBar.filesInClear' && (
+                                                <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                                                    <swiftSecurity.icon size={14} className="mt-0.5 shrink-0" />
+                                                    <span>{t(swiftSecurity.titleKey)}</span>
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
                                     {renderRightColumn({
@@ -6267,7 +6595,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                         )}
                                         {(() => {
                                             const isNonGenericS3 = protocol === 's3' && selectedProviderId && !getProviderById(selectedProviderId)?.isGeneric;
-                                            const hasPresetServer = selectedProvider && selectedProvider.defaults?.server && !selectedProvider.isGeneric;
+                                            // An address the user completes is no managed endpoint: it is
+                                            // shown here, with its help, and not in Advanced Options.
+                                            const serverHelp = selectedProvider?.serverCompletedByUser
+                                                ? selectedProvider.fields?.find(f => f.key === 'server')?.helpText : undefined;
+                                            const hasPresetServer = selectedProvider && selectedProvider.defaults?.server && !selectedProvider.isGeneric
+                                                && !selectedProvider.serverCompletedByUser;
                                             // Reinforce the preset: a preset endpoint stays hidden from the
                                             // main form in EVERY mode (add and edit), so switching modes in
                                             // edit behaves like add and the managed endpoint is never shown
@@ -6317,6 +6650,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                 return true;
                                             };
                                             return (
+                                                <div>
                                                 <div className="flex gap-2">
                                                     <div className="flex-1 min-w-0">
                                                         <div className="flex items-center gap-2 mb-1.5">
@@ -6360,6 +6694,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                             readOnly={!!hasPresetServer}
                                                         />
                                                     </div>
+                                                </div>
+                                                {serverHelp && <p className="text-xs text-gray-500 mt-1">{presetText(serverHelp)}</p>}
                                                 </div>
                                             );
                                         })()}
@@ -6411,6 +6747,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                 </div>
                                             </div>
                                         )}
+                                        {!telnyxKeyOnly && (
                                         <div>
                                             {renderUsernameLabel()}
                                             <div className="relative">
@@ -6418,10 +6755,10 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     type="text"
                                                     value={connectionParams.username}
                                                     onChange={(e) => onConnectionParamsChange({ ...connectionParams, username: e.target.value })}
-                                                    className={`w-full px-4 py-2.5 ${isFilenDesktopBridge ? 'pr-12' : ''} bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm`}
+                                                    className={`w-full px-4 py-2.5 ${isFilenDesktopBridge ? 'pr-12' : ''} bg-gray-50 dark:bg-gray-700 border ${usernamePatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'} rounded-lg text-sm`}
                                                     placeholder={getUsernamePlaceholder()}
                                                     maxLength={isFilenDesktopBridge ? FILEN_BRIDGE_MAX_LENGTH : undefined}
-                                                    aria-invalid={!!filenBridgeCredentialIssue}
+                                                    aria-invalid={!!filenBridgeCredentialIssue || !!usernamePatternIssue}
                                                 />
                                                 {isFilenDesktopBridge && (
                                                     <InlinePasswordGenerator
@@ -6431,10 +6768,15 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     />
                                                 )}
                                             </div>
-                                            {!isFilenDesktopBridge && usernameField?.helpText && (
+                                            {!isFilenDesktopBridge && usernamePatternIssue ? (
+                                                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(usernamePatternIssue)}</p>
+                                            ) : !isFilenDesktopBridge && usernameField?.helpText && (
                                                 <p className="text-xs text-gray-500 mt-1">{presetText(usernameField.helpText)}</p>
                                             )}
+                                            {/* The S3 server takes fewer characters in the access key than in the secret. */}
+                                            {isFilenDesktopS3 && filenCredentialRules(filenUsernameIssue, FILEN_S3_ACCESS_KEY_REJECTED_CHARACTERS)}
                                         </div>
+                                        )}
                                         {/* Password: not applicable to an AeroShare friend (peer carries
                                             no password; the binding rides in options.peer*). */}
                                         {!isPeer && (
@@ -6445,10 +6787,10 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     type={showPassword ? 'text' : 'password'}
                                                     value={connectionParams.password}
                                                     onChange={(e) => onConnectionParamsChange({ ...connectionParams, password: e.target.value })}
-                                                    className={`w-full px-4 py-2.5 ${isFilenDesktopBridge ? 'pr-20' : 'pr-12'} bg-gray-50 dark:bg-gray-700 border rounded-lg text-sm ${filenBridgeCredentialIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'}`}
-                                                    placeholder={t('connection.passwordPlaceholder')}
+                                                    className={`w-full px-4 py-2.5 ${isFilenDesktopBridge ? 'pr-20' : 'pr-12'} bg-gray-50 dark:bg-gray-700 border rounded-lg text-sm ${filenBridgeCredentialIssue ? 'border-amber-500' : passwordPatternIssue ? 'border-amber-500' : 'border-gray-300 dark:border-gray-600'}`}
+                                                    placeholder={protocol === 's3' && passwordField?.placeholder ? presetText(passwordField.placeholder) : t('connection.passwordPlaceholder')}
                                                     maxLength={isFilenDesktopBridge ? FILEN_BRIDGE_MAX_LENGTH : undefined}
-                                                    aria-invalid={!!filenBridgeCredentialIssue}
+                                                    aria-invalid={!!filenBridgeCredentialIssue || !!passwordPatternIssue}
                                                 />
                                                 {isFilenDesktopBridge && (
                                                     <InlinePasswordGenerator
@@ -6461,16 +6803,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                                                 </button>
                                             </div>
-                                            {!isFilenDesktopBridge && passwordField?.helpText && (
+                                            {!isFilenDesktopBridge && passwordPatternIssue ? (
+                                                <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400" role="alert">{t(passwordPatternIssue)}</p>
+                                            ) : !isFilenDesktopBridge && passwordField?.helpText && (
                                                 <p className="text-xs text-gray-500 mt-1">{presetText(passwordField.helpText)}</p>
                                             )}
-                                            {isFilenDesktopBridge && (
-                                                <p className={`mt-1.5 text-xs ${filenBridgeCredentialIssue ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}`}>
-                                                    {filenBridgeCredentialIssue
-                                                        ? t('connection.filenBridgeCredentialRejected')
-                                                        : t('connection.filenBridgeCredentialRules', { max: FILEN_BRIDGE_MAX_LENGTH, rejected: FILEN_BRIDGE_REJECTED_CHARACTERS })}
-                                                </p>
-                                            )}
+                                            {isFilenDesktopBridge && filenCredentialRules(isFilenDesktopS3 ? filenPasswordIssue : filenBridgeCredentialIssue, filenRejectedCharacters)}
                                         </div>
                                         )}
 
@@ -6498,28 +6836,44 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                     </div>
                                                 </div>
                                             ) : (
-                                                <div className="flex gap-2">
-                                                    <div className="flex-1 min-w-0">
-                                                        <label className="block text-sm font-medium mb-1.5">{getServerLabel()}</label>
-                                                        <input
-                                                            type="text"
-                                                            value={connectionParams.server}
-                                                            onChange={(e) => onConnectionParamsChange({ ...connectionParams, server: e.target.value })}
-                                                            className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm"
-                                                            placeholder="https://davXXX.teracloud.jp/dav/"
-                                                        />
+                                                <div>
+                                                    <div className="flex gap-2">
+                                                        <div className="flex-1 min-w-0">
+                                                            <label className="block text-sm font-medium mb-1.5">{getServerLabel()}</label>
+                                                            <input
+                                                                type="text"
+                                                                value={connectionParams.server}
+                                                                onChange={(e) => onConnectionParamsChange({ ...connectionParams, server: e.target.value })}
+                                                                className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm"
+                                                                placeholder="https://davXXX.teracloud.jp/dav/"
+                                                            />
+                                                        </div>
+                                                        <div className="w-24">
+                                                            <label className="block text-sm font-medium mb-1.5">{t('connection.port')}</label>
+                                                            <input
+                                                                type="number"
+                                                                value={connectionParams.port || 443}
+                                                                onChange={(e) => onConnectionParamsChange({ ...connectionParams, port: parseInt(e.target.value) || 443 })}
+                                                                className="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-center"
+                                                                min={1}
+                                                                max={65535}
+                                                            />
+                                                        </div>
                                                     </div>
-                                                    <div className="w-24">
-                                                        <label className="block text-sm font-medium mb-1.5">{t('connection.port')}</label>
-                                                        <input
-                                                            type="number"
-                                                            value={connectionParams.port || 443}
-                                                            onChange={(e) => onConnectionParamsChange({ ...connectionParams, port: parseInt(e.target.value) || 443 })}
-                                                            className="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-center"
-                                                            min={1}
-                                                            max={65535}
-                                                        />
-                                                    </div>
+                                                    <ResetEndpointLink
+                                                        provider={selectedProvider}
+                                                        params={connectionParams}
+                                                        fallbackPort={443}
+                                                        // This server input stays empty while blank.
+                                                        blankShowsDefault={false}
+                                                        onReset={(def) => onConnectionParamsChange({
+                                                            ...connectionParams,
+                                                            server: def.server,
+                                                            // A preset without its own port resets to the
+                                                            // fallback, not to the custom one being edited.
+                                                            port: def.port ?? 443,
+                                                        })}
+                                                    />
                                                 </div>
                                             )
                                         )}
@@ -6528,6 +6882,10 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                         <ProtocolFields
                                             protocol={protocol || 'ftp'}
                                             options={connectionParams.options || {}}
+                                            server={connectionParams.server}
+                                            port={connectionParams.port}
+                                            onEndpointReset={(options, port) => onConnectionParamsChange({ ...connectionParams, options, port })}
+                                            onEndpointCleared={(options) => onConnectionParamsChange({ ...connectionParams, server: '', options })}
                                             onChange={(options) => onConnectionParamsChange({ ...connectionParams, options })}
                                             disabled={loading}
                                             onBrowseKeyFile={isSshProtocol(protocol) ? handleBrowseSshKey : undefined}
@@ -6545,7 +6903,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                             // Server/Port row is hidden for a preset provider in both, so edit
                                             // must expose the managed endpoint here too (collapsed, unlock-
                                             // gated), matching add mode and keeping it overridable.
-                                            const hasPresetServer = selectedProvider && selectedProvider.defaults?.server && !selectedProvider.isGeneric;
+                                            const hasPresetServer = selectedProvider && selectedProvider.defaults?.server && !selectedProvider.isGeneric
+                                                && !selectedProvider.serverCompletedByUser;
                                             // Z.4.5 R1: providers marked `serverLocked` ALWAYS surface the
                                             // accordion (even in edit mode) because the main Server/Port
                                             // row is unconditionally hidden for them. Without this branch
@@ -6592,6 +6951,20 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                                                                     />
                                                                 </div>
                                                             </div>
+                                                            <ResetEndpointLink
+                                                                provider={selectedProvider}
+                                                                params={connectionParams}
+                                                                fallbackPort={getDefaultPort(protocol)}
+                                                                // The input above shows the default while blank.
+                                                                blankShowsDefault
+                                                                onReset={(def) => onConnectionParamsChange({
+                                                                    ...connectionParams,
+                                                                    server: def.server,
+                                                                    // A preset without its own port resets to the
+                                                                    // protocol's default, not to the custom one.
+                                                                    port: def.port ?? getDefaultPort(protocol),
+                                                                })}
+                                                            />
                                                             {!advancedUnlocked && (
                                                                 <button
                                                                     type="button"
@@ -6818,6 +7191,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                         <Info size={12} className="shrink-0" />
                         <span>{t('protocol.independentProject', { provider: providerName })}</span>
                     </p>
+                    {disclaimerProvider?.sponsorProgram && (
+                        <p className="text-center text-xs text-gray-400 dark:text-gray-500 flex items-center justify-center gap-1.5">
+                            <HandHeart size={12} className="shrink-0" />
+                            <span>{t('protocol.sponsorProgram', { provider: providerName, program: disclaimerProvider.sponsorProgram })}</span>
+                        </p>
+                    )}
                     {isContact && (
                         <p className="text-center text-xs text-gray-400 dark:text-gray-500 flex items-center justify-center gap-1.5">
                             <ShieldCheck size={12} className="shrink-0 text-emerald-500" />

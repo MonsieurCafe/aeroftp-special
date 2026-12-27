@@ -46,7 +46,7 @@ const CLOUD_SERVICES: DiscoverItem[] = [
     { id: 'onedrive', name: 'OneDrive', description: 'Microsoft cloud storage (5 GB free)', protocol: 'onedrive', badge: 'OAuth', signupUrl: 'https://onedrive.live.com', healthCheckUrl: 'https://graph.microsoft.com', source: 'protocol' },
     { id: 'dropbox', name: 'Dropbox', description: 'File sync and sharing (2 GB free)', protocol: 'dropbox', badge: 'OAuth', signupUrl: 'https://www.dropbox.com', healthCheckUrl: 'https://api.dropboxapi.com', source: 'protocol' },
     { id: 'mega', name: 'MEGA', description: 'Secure cloud with client-side encryption (20 GB free)', protocol: 'mega', badge: 'E2E 128-bit', signupUrl: 'https://mega.nz/register', healthCheckUrl: 'https://g.api.mega.co.nz', source: 'protocol' },
-    { id: 'proton', name: 'Proton Drive', description: 'E2E encrypted cloud, with AeroFTP\'s own client or the Proton Drive CLI', protocol: 'proton', badge: 'API / CLI', signupUrl: 'https://proton.me/drive', healthCheckUrl: 'https://drive-api.proton.me', source: 'protocol' },
+    { id: 'proton', name: 'Proton Drive', description: 'E2E encrypted cloud, with AeroFTP\'s own client or the Proton Drive CLI', protocol: 'proton', badge: 'E2E 256-bit', signupUrl: 'https://proton.me/drive', healthCheckUrl: 'https://drive-api.proton.me', source: 'protocol' },
     { id: 'box', name: 'Box', description: 'Enterprise cloud content management (10 GB free)', protocol: 'box', badge: 'OAuth', signupUrl: 'https://www.box.com/pricing/individual', healthCheckUrl: 'https://api.box.com', source: 'protocol' },
     { id: 'pcloud', name: 'pCloud Drive', description: 'Swiss cloud storage (10 GB free)', protocol: 'pcloud', badge: 'OAuth', signupUrl: 'https://www.pcloud.com', healthCheckUrl: 'https://api.pcloud.com', source: 'protocol' },
     { id: 'filen', name: 'Filen', description: 'Zero-knowledge encrypted cloud (10 GB free)', protocol: 'filen', badge: 'E2E 256-bit', signupUrl: 'https://filen.io', healthCheckUrl: 'https://gateway.filen.io', source: 'protocol' },
@@ -56,6 +56,7 @@ const CLOUD_SERVICES: DiscoverItem[] = [
     { id: 'filelu', name: 'FileLu', description: 'Multi-protocol cloud storage with API, FTP, WebDAV, S3 and Rsync (1 GB free)', protocol: 'filelu', badge: 'API', signupUrl: 'https://filelu.com', healthCheckUrl: 'https://filelu.com/api/', source: 'protocol' },
     { id: 'zohoworkdrive', name: 'Zoho WorkDrive', description: 'Team collaboration and storage (5 GB free)', protocol: 'zohoworkdrive', badge: 'OAuth', signupUrl: 'https://www.zoho.com/workdrive/', healthCheckUrl: 'https://www.zohoapis.com', source: 'protocol' },
     { id: 'drime', name: 'Drime', description: 'Cloud storage with API access (20 GB free)', protocol: 'drime', badge: 'API', signupUrl: 'https://drime.cloud', healthCheckUrl: 'https://app.drime.cloud', source: 'protocol' },
+    { id: 'dosya', name: 'Dosya', description: 'Cloud storage over its REST API, with trash, versions and share links (5 GB free)', protocol: 'dosya', badge: 'API', signupUrl: 'https://dosya.dev', healthCheckUrl: 'https://api.dosya.dev', helpUrl: 'https://dosya.dev/developer/api/', source: 'protocol', searchAliases: ['dosya', 'dosya.dev'] },
     { id: 'blomp', name: 'Blomp', description: 'Blomp (40 GB free, OpenStack Swift)', protocol: 'swift', providerId: 'blomp', badge: 'Swift', signupUrl: 'https://dashboard.blomp.com/register', healthCheckUrl: 'https://authenticate.blomp.com', helpUrl: 'https://support.blomp.com/viewforum.php?f=8', source: 'registry', searchAliases: ['swift', 'openstack', 'blomp'] },
     { id: 'twake', name: 'Twake Drive', description: 'Linagora Twake Workplace drive, now home of Cozy Cloud (5 GB free, EU)', protocol: 'twake', badge: 'OAuth', signupUrl: 'https://twake.app', source: 'protocol' },
     { id: 'jottacloud', name: 'Jottacloud', description: 'Norwegian cloud storage (5 GB free)', protocol: 'jottacloud', badge: 'API', signupUrl: 'https://www.jottacloud.com', healthCheckUrl: 'https://jottacloud.com', source: 'protocol' },
@@ -105,6 +106,12 @@ const PROTOCOL_ITEMS: DiscoverItem[] = [
 /** Object storage items defined at protocol level (not in provider registry) */
 const OBJECT_STORAGE_ITEMS: DiscoverItem[] = [
     { id: 'azure-generic', name: 'Azure Blob', description: 'Azure Blob Storage', protocol: 'azure', badge: 'HMAC', isGeneric: true, healthCheckUrl: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', source: 'protocol' },
+    // Generic OpenStack Swift: self-hosted, over the auth flows the connector
+    // actually speaks (Keystone v2 / TempAuth, not Keystone v3). No
+    // providerId, so the Quick Connect Swift form opens blank and the auth URL
+    // must be filled in explicitly (the Blomp default belongs to the Blomp
+    // preset alone).
+    { id: 'swift-generic', name: 'OpenStack Swift', description: 'Self-hosted OpenStack Swift object storage (Keystone v2 or TempAuth)', protocol: 'swift', badge: 'Swift', isGeneric: true, source: 'protocol', searchAliases: ['openstack', 'swift', 'keystone', 'object storage'] },
 ];
 
 const DEVELOPER_ITEMS: DiscoverItem[] = [
@@ -141,6 +148,7 @@ export const PROVIDER_HEALTH_URLS: Partial<Record<ProviderType, string>> = {
     imagekit: 'https://api.imagekit.io',
     uploadcare: 'https://api.uploadcare.com',
     cloudinary: 'https://api.cloudinary.com',
+    dosya: 'https://api.dosya.dev',
 };
 
 /** Maps provider/item IDs to i18n keys for translated descriptions */
@@ -163,6 +171,12 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
     'fastly': 'protocol.discoverFastly',
     'neon-s3': 'protocol.discoverNeon',
     'coritan': 'protocol.discoverCoritan',
+    'dosya-s3': 'protocol.discoverDosya',
+    'strg': 'protocol.discoverStrg',
+    'telnyx': 'protocol.discoverTelnyx',
+    'edge-storage': 'protocol.discoverEdgeStorage',
+    'altare-u3': 'protocol.discoverAltareU3',
+    'scaleway': 'protocol.discoverScaleway',
     'yandex-storage': 'protocol.discoverYandexStorage',
     'digitalocean-spaces': 'protocol.discoverDigitalOceanSpaces',
     'oracle-cloud': 'protocol.discoverOracleCloud',
@@ -175,6 +189,7 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
     'drivehq': 'protocol.discoverDriveHQ',
     'felicloud': 'protocol.discoverFelicloud',
     'tabdigital': 'protocol.discoverTabDigital',
+    'murena': 'protocol.discoverMurena',
     'jianguoyun': 'protocol.discoverJianguoyun',
     'infinicloud': 'protocol.discoverInfiniCloud',
     'seafile': 'protocol.discoverSeafile',
@@ -186,6 +201,7 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
     'lifetimecloud': 'protocol.discoverLifetimeCloud',
     // FTP registry providers
     'hetzner-storage-box': 'protocol.discoverHetzner',
+    'dosya-sftp': 'protocol.discoverDosyaSftp',
     'sourceforge': 'protocol.discoverSourceForge',
     'filelu-ftp': 'protocol.discoverFileLuFtp',
     'filelu-ftps': 'protocol.discoverFileLuFtps',
@@ -205,7 +221,22 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
     'kdrive': 'protocol.discoverKDrive',
     'filelu': 'protocol.discoverFileLuCloud',
     'koofr-cloud': 'protocol.discoverKoofr',
+    'koofr': 'protocol.discoverKoofr',
+    'proton': 'protocol.protonDesc',
+    '4shared-webdav': 'protocol.discover4sharedWebdav',
+    'filen-desktop-s3': 'protocol.discoverFilenDesktopS3',
+    'filen-desktop-webdav': 'protocol.discoverFilenDesktopWebdav',
+    'ibm-cos': 'protocol.discoverIbmCos',
+    'mailru-cloud': 'protocol.discoverMailruCloud',
+    'dosya-webdav': 'protocol.discoverDosyaWebdav',
+    'gmx-webdav': 'protocol.discoverGmxWebdav',
+    'mailcom-webdav': 'protocol.discoverMailcomWebdav',
+    'megacmd-webdav': 'protocol.discoverMegacmdWebdav',
+    'opendrive-webdav': 'protocol.discoverOpenDriveWebdav',
+    's3drive': 'protocol.discoverS3Drive',
+    'yandexdisk-webdav': 'protocol.discoverYandexDiskWebdav',
     'drime': 'protocol.discoverDrimeCloud',
+    'dosya': 'protocol.discoverDosyaApi',
     'jottacloud': 'protocol.discoverJottacloud',
     'fourshared': 'protocol.discoverFourShared',
     'opendrive': 'protocol.discoverOpenDrive',
@@ -227,6 +258,8 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
     'imagekit': 'protocol.discoverImageKit',
     'uploadcare': 'protocol.discoverUploadcare',
     'cloudinary': 'protocol.discoverCloudinary',
+    // Generic protocol tiles
+    'swift-generic': 'protocol.discoverSwiftGeneric',
     // Devices (APPENDIX-DEVICE-PROFILES)
     'mtp-portable': 'protocol.discoverMtpPortable',
 };
@@ -235,6 +268,7 @@ export const DISCOVER_DESC_KEYS: Record<string, string> = {
 const BADGE_OVERRIDES: Record<string, string> = {
     'felicloud': 'API OCS',   // Nextcloud-based, OCS REST API for sharing
     'tabdigital': 'API OCS',  // TAB.DIGITAL is also Nextcloud-as-a-service
+    'murena': 'API OCS',      // Murena Workspace too
     'megacmd-webdav': 'LOCAL',
     'filen-desktop-webdav': 'LOCAL',
     'filen-desktop-s3': 'LOCAL',
@@ -282,7 +316,7 @@ export function buildDiscoverCategories(): DiscoverCategory[] {
         .sort((a, b) => {
             const priority: Record<string, number> = {
                 // Row 1: generic + self-hosted + decentralized
-                'custom-s3': 0, 'minio': 1, 'storj': 2,
+                'custom-s3': 0, 'swift-generic': 0, 'minio': 1, 'storj': 2,
                 // Row 2: major cloud providers
                 'amazon-s3': 3, 'google-cloud-storage': 4, 'cloudflare-r2': 5, 'azure-generic': 6,
                 // Row 3: mid-tier providers
@@ -291,10 +325,11 @@ export function buildDiscoverCategories(): DiscoverCategory[] {
                 'digitalocean-spaces': 10, 'filelu-s3': 11, 'wasabi': 12,
                 'oracle-cloud': 13, 's3drive': 14, 'filen-desktop-s3': 15,
                 'filebase': 16, 'tigris': 17, 'fastly': 18, 'coritan': 19,
+                'dosya-s3': 20, 'strg': 21, 'telnyx': 22, 'edge-storage': 23, 'altare-u3': 24,
                 // Asian providers
-                'alibaba-oss': 20, 'tencent-cos': 21, 'yandex-storage': 22,
+                'alibaba-oss': 25, 'tencent-cos': 26, 'yandex-storage': 27,
                 // Trial-only / restricted signup: kept at the end
-                'quotaless-s3': 99,
+                'quotaless-s3': 99, 'scaleway': 99,
             };
             const pa = priority[a.id] ?? 15;
             const pb = priority[b.id] ?? 15;
@@ -313,6 +348,9 @@ export function buildDiscoverCategories(): DiscoverCategory[] {
                 'koofr': 4,
                 'megacmd-webdav': 5,
                 'filen-desktop-webdav': 6,
+                'dosya-webdav': 7,
+                'gmx-webdav': 8,
+                'mailcom-webdav': 9,
                 'quotaless-webdav': 99,
             };
             const pa = priority[a.id] ?? 10;
@@ -336,9 +374,12 @@ export function buildDiscoverCategories(): DiscoverCategory[] {
     // FileLu FTP surfaced in the Protocols grid (EF-13): FileLu already appears in
     // Cloud / S3 / WebDAV, so FTP was the only method missing from Add Service.
     const fileluFtp = ftpProviders.find(p => p.id === 'filelu-ftp');
+    // Dosya SFTP: Dosya's S3 and WebDAV presets sit in their own grids.
+    const dosyaSftp = ftpProviders.find(p => p.id === 'dosya-sftp');
     const protoItems = [
         ...PROTOCOL_ITEMS.filter(p => !p.demo),
         ...(hetzner ? [hetzner] : []),
+        ...(dosyaSftp ? [dosyaSftp] : []),
         ...(fileluFtp ? [fileluFtp] : []),
         ...PROTOCOL_ITEMS.filter(p => !!p.demo),
     ];

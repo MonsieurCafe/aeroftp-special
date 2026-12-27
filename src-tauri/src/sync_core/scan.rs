@@ -41,6 +41,13 @@ pub struct LocalEntry {
     pub sha256: Option<String>,
 }
 
+impl LocalEntry {
+    /// This file as a later step compares it with what is on disk by then.
+    pub(crate) fn seen(&self) -> crate::providers::seen_local::SeenLocal {
+        crate::providers::seen_local::SeenLocal::from_scan(Some((self.size, self.mtime.as_deref())))
+    }
+}
+
 /// A remote file captured by `scan_remote_tree`.
 #[derive(Debug, Clone)]
 pub struct RemoteEntry {
@@ -302,14 +309,21 @@ fn adapt_fastpath_entries(
 /// GAP-9f: attempt the provider-native single-shot recursive listing for the
 /// compare scan. Returns `Some(rows)` only for S3, whose flat
 /// `ListObjectsV2` carries full object keys; WebDAV's `Depth: infinity`
-/// flattens nested paths (`structured_paths = false`) so it is left to the
-/// BFS. `None` means "no fast-path, use the BFS".
+/// flattens nested paths (`structured_paths = false`), so it is left to the
+/// BFS and never asked: a server that does not answer it would hold every
+/// scan for the whole header wait. `None` means "no fast-path, use the BFS".
 async fn try_recursive_fastpath(
     provider: &mut Box<dyn StorageProvider>,
     remote_root: &str,
     opts: &ScanOptions,
     directory_rows: Option<&mut Vec<RemoteDirectoryEntry>>,
 ) -> Option<(Vec<RemoteEntry>, Vec<SkippedLink>, Vec<UnseenPath>, bool)> {
+    if provider
+        .as_any_mut()
+        .is::<crate::providers::webdav::WebDavProvider>()
+    {
+        return None;
+    }
     let listing = crate::used_scan::provider_list_recursive_fastpath(provider, remote_root).await?;
     if !listing.structured_paths {
         return None;
@@ -481,6 +495,21 @@ pub struct SkippedLink {
     pub is_dir: Option<bool>,
 }
 
+impl SkippedLink {
+    /// The link at `path` on this disk, named `rel_path` in the scan. Its
+    /// target is not asked what it is: it can sit on a mount that does not
+    /// answer, and the scan would wait for it.
+    pub(crate) fn on_disk(path: &Path, rel_path: String) -> Self {
+        Self {
+            rel_path,
+            link_target: std::fs::read_link(path)
+                .ok()
+                .map(|target| target.to_string_lossy().into_owned()),
+            is_dir: None,
+        }
+    }
+}
+
 /// A path a scan could not see, so what sits at or under it is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct UnseenPath {
@@ -488,7 +517,10 @@ pub struct UnseenPath {
     pub rel_path: String,
     /// Why it was not seen: `depth_limit`, `list_error` or `unreadable`; or,
     /// for a folder a listing named that the walk did not list (see
-    /// [`WalkStep::reason`]), `loops_back`, `outside_root` or `already_listed`.
+    /// [`WalkStep::reason`]), `loops_back`, `outside_root` or `already_listed`;
+    /// or `download_stage`, a remote folder named like a download's private
+    /// stage, which the local scan leaves out; or `duplicate_name`, a name the
+    /// server holds more than once in one folder (see `doubled_names`).
     pub reason: &'static str,
     /// Whether the path stands where a directory does, for the same reason
     /// [`SkippedLink::is_dir`] carries it: only the walk knows, and a consumer
@@ -585,6 +617,8 @@ enum LocalPrefix {
     Present,
     Absent,
     Unreadable,
+    /// A download's private stage folder (`atomic_write::is_download_staging_name`).
+    Stage,
 }
 
 /// The refusal a run gets when a scan missed a part of the tree it cannot
@@ -599,6 +633,49 @@ pub fn unbounded_refusal(side: &str, reason: &str) -> String {
     format!("the {side} scan did not see the whole tree ({reason})")
 }
 
+/// `rel` and every folder above it, the topmost first.
+fn prefixes(rel: &str) -> impl Iterator<Item = &str> {
+    rel.match_indices('/')
+        .map(|(end, _)| end)
+        .chain(std::iter::once(rel.len()))
+        .map(move |end| &rel[..end])
+}
+
+/// The paths of one side that spell a name of `bounded`, which the scan of the
+/// other side recorded, in another Unicode form. A path both sides hold as it is
+/// is a pair of its own, and so is one beside the bounded spelling itself.
+fn other_spellings<'a>(
+    bounded: &HashSet<String>,
+    mut side: impl Iterator<Item = &'a &'a str>,
+    mut other: impl Iterator<Item = &'a &'a str>,
+) -> Vec<String> {
+    use crate::sync::nfc_path;
+    if bounded.is_empty() {
+        return Vec::new();
+    }
+    let forms: HashSet<String> = bounded.iter().map(|path| nfc_path(path)).collect();
+    let spelled = |paths: &mut dyn Iterator<Item = &'a &'a str>| -> HashSet<&'a str> {
+        paths
+            .flat_map(|path| prefixes(path))
+            // An ASCII name is its own form: a large tree is read without copies.
+            .filter(|prefix| match prefix.is_ascii() {
+                true => forms.contains(*prefix),
+                false => forms.contains(&nfc_path(prefix)),
+            })
+            .collect()
+    };
+    let (here, there) = (spelled(&mut side), spelled(&mut other));
+    let held: HashSet<String> = here
+        .iter()
+        .filter(|path| bounded.contains(**path))
+        .map(|path| nfc_path(path))
+        .collect();
+    here.into_iter()
+        .filter(|path| !there.contains(path) && !held.contains(&nfc_path(path)))
+        .map(str::to_string)
+        .collect()
+}
+
 impl ScanBound {
     /// Bound a sync by what its two scans did not see: the remote links and
     /// unseen paths, the local unseen paths, and the local links above any path
@@ -610,6 +687,9 @@ impl ScanBound {
     /// the links that would be misread, whichever walker (or watch cycle)
     /// produced the local list. An ancestor whose metadata cannot be read, for a
     /// reason other than absence, is left out the same way.
+    ///
+    /// The two sides can spell one name in two Unicode forms, which the compare
+    /// pairs: a path one side bounds leaves out the other side's spelling too.
     pub fn for_sync<'a>(
         local_root: &str,
         local_paths: impl IntoIterator<Item = &'a str>,
@@ -623,6 +703,14 @@ impl ScanBound {
         } else if let Some(reason) = local.unbounded {
             bound.refusal = Some(unbounded_refusal("local", reason));
         }
+        let named = |scan: &ScanBoundaries| -> HashSet<String> {
+            let links = scan.links.iter().map(|link| &link.rel_path);
+            links
+                .chain(scan.unseen.iter().map(|path| &path.rel_path))
+                .cloned()
+                .collect()
+        };
+        let (local_named, remote_named) = (named(local), named(&remote));
         for link in remote.links {
             bound.add_link(link);
         }
@@ -634,18 +722,24 @@ impl ScanBound {
             bound.add_unseen(path);
         }
         let local_set: HashSet<&str> = local_paths.into_iter().collect();
+        let remote_set: Vec<&str> = remote_paths.into_iter().collect();
+        for path in other_spellings(&remote_named, local_set.iter(), remote_set.iter())
+            .into_iter()
+            .chain(other_spellings(
+                &local_named,
+                remote_set.iter(),
+                local_set.iter(),
+            ))
+        {
+            bound.insert_path(&path);
+        }
         let root = Path::new(local_root);
         let mut on_disk: HashMap<String, LocalPrefix> = HashMap::new();
-        for rel in remote_paths {
+        for rel in remote_set {
             if local_set.contains(rel) || bound.covers(rel) {
                 continue;
             }
-            let prefix_ends = rel
-                .match_indices('/')
-                .map(|(end, _)| end)
-                .chain(std::iter::once(rel.len()));
-            for end in prefix_ends {
-                let prefix = &rel[..end];
+            for prefix in prefixes(rel) {
                 let state = match on_disk.get(prefix) {
                     Some(state) => *state,
                     None => {
@@ -681,6 +775,27 @@ impl ScanBound {
                                     is_dir,
                                 });
                                 LocalPrefix::Link
+                            }
+                            // A download's private stage folder: every
+                            // local walk leaves it out with what it holds,
+                            // so a remote entry at it or below it has no
+                            // counterpart here and would read as remote
+                            // only, which a mirror or a two-way sync deletes.
+                            // Both sides of it stay out, as they do for a
+                            // remote stage folder. A file of the same name,
+                            // or a stage name on no local stage, is compared.
+                            Ok(meta)
+                                if meta.is_dir()
+                                    && path.file_name().is_some_and(
+                                        crate::providers::atomic_write::is_download_staging_name,
+                                    ) =>
+                            {
+                                bound.add_unseen(UnseenPath {
+                                    rel_path: prefix.to_string(),
+                                    reason: "download_stage",
+                                    is_dir: Some(true),
+                                });
+                                LocalPrefix::Stage
                             }
                             Ok(_) => LocalPrefix::Present,
                             Err(error)
@@ -795,6 +910,43 @@ impl ScanBound {
                 .cloned(),
         );
         links
+    }
+
+    /// What the user is told was not synced: every link and every path a scan
+    /// could not read, once, sorted, with whether it stands for a directory.
+    /// `local` is the walk of the local side, whose links nothing on the remote
+    /// sits under bound nothing and are named here all the same. What sits
+    /// under a named path is not repeated. A download's stage folder is ours,
+    /// not the user's, and is not named.
+    pub fn left_out(&self, local: &ScanBoundaries) -> Vec<(String, Option<bool>)> {
+        let mut paths: Vec<(String, Option<bool>)> = self
+            .links
+            .iter()
+            .map(|link| (link.rel_path.clone(), link.is_dir))
+            .chain(
+                self.unseen
+                    .iter()
+                    .filter(|path| path.reason != "download_stage")
+                    .map(|path| (path.rel_path.clone(), path.is_dir)),
+            )
+            .chain(
+                local
+                    .links
+                    .iter()
+                    .filter(|link| !self.covers(&link.rel_path))
+                    .map(|link| (link.rel_path.clone(), link.is_dir)),
+            )
+            .collect();
+        paths.sort();
+        paths.dedup_by(|a, b| a.0 == b.0);
+        // A folder named by one side can hold a path named by the other.
+        let named: HashSet<String> = paths.iter().map(|(path, _)| path.clone()).collect();
+        paths.retain(|(path, _)| {
+            !path
+                .match_indices('/')
+                .any(|(end, _)| named.contains(&path[..end]))
+        });
+        paths
     }
 
     fn add_link(&mut self, link: SkippedLink) {
@@ -925,10 +1077,10 @@ pub fn scan_local_tree_checked(
         };
         if walk_entry.depth() > 0
             && (excludes.is_excluded(&relative_of(walk_entry.path()))
-                || walk_entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(crate::providers::atomic_write::is_download_staging_dir_name))
+                || (walk_entry.file_type().is_dir()
+                    && crate::providers::atomic_write::is_download_staging_name(
+                        walk_entry.file_name(),
+                    )))
         {
             if walk_entry.file_type().is_dir() {
                 walk.skip_current_dir();
@@ -1437,6 +1589,16 @@ async fn scan_remote_tree_inventory_internal(
                         cap.saturating_sub(cap_spent(files_seen, 0, dirs_seen, count_dirs)),
                     );
                 }
+                for path in batch.doubled {
+                    record_unseen(
+                        &mut boundaries,
+                        &mut completeness,
+                        &path.rel_path,
+                        path.reason,
+                        path.is_dir,
+                        cap.saturating_sub(cap_spent(files_seen, 0, dirs_seen, count_dirs)),
+                    );
+                }
                 for file in batch.files {
                     if cap_spent(files_seen, boundaries.len(), dirs_seen, count_dirs) >= cap {
                         completeness.truncated = true;
@@ -1677,6 +1839,16 @@ async fn scan_remote_tree_locked(
                         cap.saturating_sub(cap_spent(files_seen, 0, dirs_seen, count_dirs)),
                     );
                 }
+                for path in batch.doubled {
+                    record_unseen(
+                        &mut boundaries,
+                        &mut completeness,
+                        &path.rel_path,
+                        path.reason,
+                        path.is_dir,
+                        cap.saturating_sub(cap_spent(files_seen, 0, dirs_seen, count_dirs)),
+                    );
+                }
                 for file in batch.files {
                     if cap_spent(files_seen, boundaries.len(), dirs_seen, count_dirs) >= cap {
                         completeness.truncated = true;
@@ -1829,6 +2001,49 @@ fn learn_root_spellings(scope: &mut WalkScope, spellings: &[String]) {
     }
 }
 
+/// The names one listing gives to more than one object, each with whether they
+/// are all folders (`None` when a file and a folder share the name).
+///
+/// Google Drive and MEGA keep several files or folders of one name in one
+/// folder. Their path is the same, so a request by path reaches one of them,
+/// not necessarily the one compared, and a sync could download, replace or
+/// delete another. No walk makes a row of such a name: it is recorded as
+/// unseen (`duplicate_name`), which leaves it alone on both sides. The scan
+/// stays complete: the name is known, and so is what is around it.
+///
+/// Only the ids the server gives tell two objects from one listed twice, as an
+/// S3 folder marker next to its common prefix is: rows without an id, or with
+/// an empty one, are never named here.
+pub(crate) fn doubled_names(
+    entries: &[crate::providers::RemoteEntry],
+) -> HashMap<String, Option<bool>> {
+    let mut first: HashMap<&str, (&str, bool)> = HashMap::new();
+    let mut doubled: HashMap<String, Option<bool>> = HashMap::new();
+    for entry in entries {
+        let Some(id) = ["id", "handle"]
+            .iter()
+            .filter_map(|key| entry.metadata.get(*key))
+            .map(String::as_str)
+            .find(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let (first_id, first_is_dir) = *first
+            .entry(entry.name.as_str())
+            .or_insert((id, entry.is_dir));
+        if first_id == id {
+            continue;
+        }
+        let kind = doubled
+            .entry(entry.name.clone())
+            .or_insert(Some(first_is_dir));
+        if *kind != Some(entry.is_dir) {
+            *kind = None;
+        }
+    }
+    doubled
+}
+
 /// Whether the walk lists `dir`, a folder the listing of `listed_dir` named
 /// (see [`WalkScope`]). A folder it does not list is a part of the tree it did
 /// not see: the listing named it, so a sync must not read what it holds as
@@ -1907,6 +2122,8 @@ struct RemoteScanBatch {
     links_over_budget: bool,
     policy_denied: Vec<UnseenPath>,
     policy_denied_over_budget: bool,
+    /// The names this directory holds more than once (see [`doubled_names`]).
+    doubled: Vec<UnseenPath>,
 }
 
 /// A directory a scan could not list, and why.
@@ -1984,6 +2201,7 @@ fn spawn_remote_scan_task(
                 links_over_budget: false,
                 policy_denied: Vec::new(),
                 policy_denied_over_budget: false,
+                doubled: Vec::new(),
             });
         }
         let mut worker = match warm_workers.take().await {
@@ -2147,6 +2365,14 @@ async fn scan_remote_dir(
 
     let mut listing_scope = WalkScope::new(&dir.abs_dir);
     listing_scope.learn_root_listing(&entries);
+    // A walk that only counts what the server stores has no path to protect.
+    let mut doubled_here = if opts.remote_totals_only {
+        HashMap::new()
+    } else {
+        doubled_names(&entries)
+    };
+    let mut doubled: Vec<UnseenPath> = Vec::new();
+    let mut doubled_done = HashSet::new();
     for entry in entries {
         if scan_cancelled(cancel) {
             cancelled = true;
@@ -2208,6 +2434,27 @@ async fn scan_remote_dir(
                         policy_denied_over_budget = true;
                     }
                 }
+                continue;
+            }
+        }
+        // A file the caller did not ask for is dropped below, not reported.
+        let asked_for = entry.is_dir
+            || (!opts.skip_filenames.iter().any(|name| name == &entry.name)
+                && opts
+                    .files_from
+                    .as_ref()
+                    .is_none_or(|set| set.contains(entry_rel.as_str())));
+        if asked_for {
+            if let Some(is_dir) = doubled_here.remove(&entry.name) {
+                doubled_done.insert(entry_rel.clone());
+                doubled.push(UnseenPath {
+                    rel_path: entry_rel,
+                    reason: "duplicate_name",
+                    is_dir,
+                });
+                continue;
+            }
+            if doubled_done.contains(&entry_rel) {
                 continue;
             }
         }
@@ -2285,6 +2532,7 @@ async fn scan_remote_dir(
         links_over_budget,
         policy_denied,
         policy_denied_over_budget,
+        doubled,
     })
 }
 
@@ -2603,6 +2851,82 @@ pub(crate) mod tests {
             assert_eq!(events.iter().filter(|(op, _)| op == "checksum").count(), 2);
             assert!(!home.path().join(".ssh").exists());
         }
+    }
+
+    /// The scan cannot use WebDAV's `Depth: infinity` answer, so it does not
+    /// ask for it: the wait for a server that never answers it came back on
+    /// every Compare. The tree is still walked whole.
+    #[tokio::test]
+    async fn a_webdav_scan_walks_without_asking_for_the_whole_tree() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let app = axum::Router::new().fallback(axum::routing::any(
+            move |request: axum::extract::Request| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    let depth = request.headers().get("depth").cloned();
+                    if depth.is_some_and(|depth| depth == "infinity") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        return (axum::http::StatusCode::FORBIDDEN, String::new());
+                    }
+                    let folder = |href: &str| {
+                        format!(
+                            "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        )
+                    };
+                    let file = |href: &str| {
+                        format!(
+                            "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        )
+                    };
+                    let rows = match request.uri().path().trim_end_matches('/') {
+                        "" => folder("/") + &folder("/sub/") + &file("/a.txt"),
+                        "/sub" => folder("/sub/") + &file("/sub/b.txt"),
+                        _ => return (axum::http::StatusCode::NOT_FOUND, String::new()),
+                    };
+                    (
+                        axum::http::StatusCode::MULTI_STATUS,
+                        format!("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{rows}</d:multistatus>"),
+                    )
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut provider =
+            crate::providers::webdav::WebDavProvider::new(crate::providers::WebDavConfig {
+                url,
+                username: "user".to_string(),
+                password: secrecy::SecretString::from("pass".to_string()),
+                initial_path: None,
+                provider_id: None,
+                verify_cert: true,
+                anonymous: false,
+            })
+            .unwrap();
+        provider.connect().await.unwrap();
+        let holder: Arc<Mutex<Option<Box<dyn StorageProvider>>>> =
+            Arc::new(Mutex::new(Some(Box::new(provider))));
+        let model =
+            crate::provider_transfer_executor::resolve_provider_list_session_model(&holder, 1)
+                .await;
+        let (files, completeness, _) = scan_remote_tree_with_provider_lock_checked(
+            holder,
+            "/",
+            &ScanOptions::default(),
+            &model,
+            None,
+            None,
+        )
+        .await;
+        server.abort();
+        assert!(completeness.is_complete(), "{completeness:?}");
+        let mut names: Vec<_> = files.into_iter().map(|file| file.rel_path).collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "sub/b.txt"]);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -3589,6 +3913,166 @@ pub(crate) mod tests {
         assert!(!bound.covers("b/a/link/x.txt"));
     }
 
+    /// Requested 275: what the user is told was not synced is every link and
+    /// every unread path of either side, once, and a local link with nothing
+    /// on the remote under it too, which bounds nothing.
+    #[test]
+    fn left_out_names_the_links_and_unread_paths_of_both_sides_once() {
+        let unread = |rel: &str, reason: &'static str| UnseenPath {
+            rel_path: rel.to_string(),
+            reason,
+            is_dir: Some(true),
+        };
+        let bound = ScanBound::for_sync(
+            "/nonexistent-local-root",
+            std::iter::empty(),
+            std::iter::empty(),
+            &ScanBoundaries::default(),
+            ScanBoundaries {
+                links: vec![link("remote-link"), link("both")],
+                unseen: vec![
+                    unread("locked", "unreadable"),
+                    unread(".aeroftp-fallback-dl-x", "download_stage"),
+                ],
+                ..ScanBoundaries::default()
+            },
+        );
+        let local = ScanBoundaries {
+            links: vec![link("only-local"), link("both"), link("locked/inside")],
+            ..ScanBoundaries::default()
+        };
+        let named = |paths: Vec<(String, Option<bool>)>| -> Vec<String> {
+            paths.into_iter().map(|(path, _)| path).collect()
+        };
+        assert_eq!(
+            named(bound.left_out(&local)),
+            ["both", "locked", "only-local", "remote-link"]
+        );
+        // `album-x` sorts between `album` and what `album` holds.
+        let bound = ScanBound::for_sync(
+            "/nonexistent-local-root",
+            std::iter::empty(),
+            std::iter::empty(),
+            &ScanBoundaries::default(),
+            ScanBoundaries {
+                links: ["album/link", "album/deep/link", "album-x", "album2/link"]
+                    .map(link)
+                    .into(),
+                ..ScanBoundaries::default()
+            },
+        );
+        let local = ScanBoundaries {
+            links: vec![link("album")],
+            ..ScanBoundaries::default()
+        };
+        assert_eq!(
+            named(bound.left_out(&local)),
+            ["album", "album-x", "album2/link"],
+            "the remote links under a local one were named again"
+        );
+        assert!(ScanBound::default()
+            .left_out(&ScanBoundaries::default())
+            .is_empty());
+    }
+
+    /// The compare pairs a name the two sides spell in two Unicode forms, so a
+    /// path one side bounds leaves out the other spelling, from either side. Two
+    /// folders that differ only in the form are two pairs, and the one nobody
+    /// bounded is synced.
+    #[test]
+    fn a_bounded_path_leaves_out_the_other_spelling_of_the_other_side() {
+        let (nfc, nfd) = ("caf\u{e9}", "cafe\u{301}");
+        let (nfc_file, nfd_file) = (format!("{nfc}/a.txt"), format!("{nfd}/a.txt"));
+        let bound = |local_links: Vec<SkippedLink>,
+                     remote_links: Vec<SkippedLink>,
+                     locals: &[&str],
+                     remotes: &[&str]| {
+            let of = |links| ScanBoundaries {
+                links,
+                ..ScanBoundaries::default()
+            };
+            ScanBound::for_sync(
+                "/nonexistent-local-root",
+                locals.iter().copied(),
+                remotes.iter().copied(),
+                &of(local_links),
+                of(remote_links),
+            )
+        };
+        let server = bound(vec![], vec![link(nfd)], &[&nfc_file, "b.txt"], &["b.txt"]);
+        assert!(server.covers(&nfc_file), "it reads as deleted there");
+        assert!(!server.covers("b.txt"));
+        let named = server.left_out(&ScanBoundaries::default());
+        assert_eq!(named.len(), 1, "named once, as the server has it");
+        assert_eq!(named[0].0, nfd);
+
+        let here = bound(vec![link(nfc)], vec![], &["b.txt"], &[&nfd_file, "b.txt"]);
+        assert!(here.covers(&nfd_file), "it reads as deleted here");
+        assert!(!here.covers("b.txt"));
+
+        let pair = bound(vec![], vec![link(nfd)], &[&nfc_file], &[&nfc_file]);
+        assert!(!pair.covers(&nfc_file), "both sides hold this spelling");
+        let twins = bound(vec![], vec![link(nfd)], &[&nfc_file, &nfd_file], &[]);
+        assert!(twins.covers(&nfd_file) && !twins.covers(&nfc_file));
+
+        // CodeRabbit 5059796770 on #1795: the other form of a name can be ASCII.
+        // The Kelvin sign and K are one name to the compare.
+        let (kelvin, kelvin_file) = ("\u{212a}", "\u{212a}/a.txt");
+        let ascii_here = bound(vec![], vec![link(kelvin)], &["K/a.txt"], &["b.txt"]);
+        assert!(ascii_here.covers("K/a.txt"), "it reads as deleted there");
+        let ascii_there = bound(vec![], vec![link("K")], &[kelvin_file], &["b.txt"]);
+        assert!(ascii_there.covers(kelvin_file), "it reads as deleted there");
+        let plain = bound(vec![], vec![link("K")], &["K/a.txt", "b.txt"], &["b.txt"]);
+        assert!(plain.covers("K/a.txt") && !plain.covers("b.txt"));
+    }
+
+    /// CodeRabbit on #1666 (review 6431368305): a local download stage
+    /// folder bounds the remote paths at it and below it, which the local
+    /// walks cannot match: a remote file of the stage's own name and a file
+    /// under it stay out on both sides instead of reading as remote only. A
+    /// local file of a stage-like name, a stage name with no local folder,
+    /// and a remote file merely sharing the prefix are compared as usual.
+    #[test]
+    fn a_local_stage_folder_bounds_the_remote_paths_at_it_and_below() {
+        let local = tempfile::tempdir().expect("tempdir");
+        let stage = ".aeroftp-fallback-dl-active";
+        std::fs::create_dir_all(local.path().join("d").join(stage)).unwrap();
+        std::fs::write(local.path().join(".aeroftp-fallback-dl-notes"), b"n").unwrap();
+        let at_stage = format!("d/{stage}");
+        let under_stage = format!("d/{stage}/partial");
+        let remote = [
+            at_stage.as_str(),
+            under_stage.as_str(),
+            ".aeroftp-fallback-dl-notes",
+            "e/.aeroftp-fallback-dl-elsewhere",
+            "d/.aeroftp-fallback-dl-activex",
+        ];
+        let bound = ScanBound::for_sync(
+            local.path().to_str().unwrap(),
+            std::iter::empty(),
+            remote.iter().copied(),
+            &ScanBoundaries::default(),
+            ScanBoundaries::default(),
+        );
+        assert!(bound.covers(&at_stage));
+        assert!(bound.covers(&under_stage));
+        assert!(!bound.covers(".aeroftp-fallback-dl-notes"), "a local file");
+        assert!(
+            !bound.covers("e/.aeroftp-fallback-dl-elsewhere"),
+            "no local stage"
+        );
+        assert!(!bound.covers("d/.aeroftp-fallback-dl-activex"), "a sibling");
+        assert!(!bound.covers("d"));
+        assert_eq!(
+            bound
+                .unseen()
+                .iter()
+                .map(|path| (path.rel_path.as_str(), path.reason))
+                .collect::<Vec<_>>(),
+            [(at_stage.as_str(), "download_stage")]
+        );
+    }
+
     /// The local side of the bound: a path only the remote holds, sitting under
     /// a local symlink the local walk skipped, reveals that link on disk. A
     /// remote-only path with no link above it adds nothing.
@@ -4017,6 +4501,11 @@ pub(crate) mod tests {
         pub(crate) stat_misses: std::collections::HashSet<String>,
         pub(crate) events: Arc<std::sync::Mutex<Vec<(String, String)>>>,
         pub(crate) record_checksums: bool,
+        /// What the user saves on this computer while the first file is being
+        /// downloaded: a path and its bytes.
+        pub(crate) saved_meanwhile: Vec<(std::path::PathBuf, Vec<u8>)>,
+        /// A download takes its name through `AtomicFile`, as the real ones do.
+        pub(crate) publishes: bool,
     }
 
     impl WalkTreeProvider {
@@ -4038,6 +4527,8 @@ pub(crate) mod tests {
                 stat_misses: std::collections::HashSet::new(),
                 events: Arc::default(),
                 record_checksums: false,
+                saved_meanwhile: Vec::new(),
+                publishes: false,
             }
         }
 
@@ -4112,6 +4603,8 @@ pub(crate) mod tests {
                 stat_misses: self.stat_misses.clone(),
                 events: self.events.clone(),
                 record_checksums: self.record_checksums,
+                saved_meanwhile: self.saved_meanwhile.clone(),
+                publishes: self.publishes,
             }))
         }
         async fn connect(&mut self) -> Result<(), ProviderError> {
@@ -4169,6 +4662,18 @@ pub(crate) mod tests {
                 .unwrap()
                 .push(("download".into(), remote_path.into()));
             let data = self.read(remote_path)?;
+            for (path, bytes) in std::mem::take(&mut self.saved_meanwhile) {
+                std::fs::write(path, bytes).expect("setup: the user's save");
+            }
+            if self.publishes {
+                let mut file = crate::providers::atomic_write::AtomicFile::new(local_path)
+                    .await
+                    .map_err(ProviderError::IoError)?;
+                file.write_all(&data)
+                    .await
+                    .map_err(ProviderError::IoError)?;
+                return file.commit().await.map_err(ProviderError::IoError);
+            }
             std::fs::write(local_path, data).map_err(|e| ProviderError::Other(e.to_string()))
         }
         async fn download_to_bytes(&mut self, remote_path: &str) -> Result<Vec<u8>, ProviderError> {
@@ -4283,6 +4788,24 @@ pub(crate) mod tests {
             paths.sort();
             paths
         }
+    }
+
+    /// `/root` with a real folder and a link to a folder, one file in each.
+    pub(crate) fn folder_link_listing() -> WalkTreeProvider {
+        use crate::providers::RemoteEntry;
+        let file = |path: &str| RemoteEntry::file("f.txt".to_string(), path.to_string(), 4);
+        let dir = |name: &str| RemoteEntry::directory(name.to_string(), format!("/root/{name}"));
+        let mut link = dir("link");
+        link.is_symlink = true;
+        link.link_target = Some("/etc".to_string());
+        WalkTreeProvider::new(
+            std::collections::HashMap::from([
+                ("/root".to_string(), vec![dir("real"), link]),
+                ("/root/real".to_string(), vec![file("/root/real/f.txt")]),
+                ("/root/link".to_string(), vec![file("/root/link/f.txt")]),
+            ]),
+            false,
+        )
     }
 
     /// The six defects: a folder listed inside itself (Swift's old
@@ -4621,6 +5144,24 @@ pub(crate) mod tests {
                 "the root stays a gap with no name (pool={pool})"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_walk_prunes_a_stage_with_a_non_utf8_suffix() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempfile::tempdir().unwrap();
+        let stage = root
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b".aeroftp-fallback-dl-\xff"));
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join("partial"), b"pending").unwrap();
+        std::fs::write(root.path().join(".aeroftp-fallback-dl-note"), b"published").unwrap();
+        let (files, health, _) =
+            scan_local_tree_checked(root.path().to_str().unwrap(), &ScanOptions::default());
+        assert!(health.is_complete());
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].rel_path, ".aeroftp-fallback-dl-note");
     }
 
     /// A root that does not exist prints no "failed to list" warning: the
@@ -5312,6 +5853,150 @@ pub(crate) mod tests {
             rel_path: rel_path.to_string(),
             reason,
             is_dir: Some(true),
+        }
+    }
+
+    /// A listing row the server gives `id` to, under the metadata key `key`.
+    pub(crate) fn listed_with_id(
+        path: &str,
+        is_dir: bool,
+        size: u64,
+        (key, id): (&str, &str),
+    ) -> crate::providers::RemoteEntry {
+        use crate::providers::RemoteEntry as Listed;
+        let name = path.rsplit('/').next().unwrap().to_string();
+        let mut entry = if is_dir {
+            Listed::directory(name, path.to_string())
+        } else {
+            Listed::file(name, path.to_string(), size)
+        };
+        entry.metadata.insert(key.to_string(), id.to_string());
+        entry
+    }
+
+    /// Requested 160: Google Drive and MEGA keep several files, or folders, of
+    /// one name in one folder. One row was kept for them, so a mirror could
+    /// download, replace or delete another copy than the one compared, and
+    /// what the second folder holds was never read. Such a name is no row, it
+    /// is left alone on both sides with what is under it, and the scan stays
+    /// complete, so everything else still syncs, deletes included.
+    #[tokio::test]
+    async fn a_name_the_server_holds_twice_is_left_alone_on_both_sides() {
+        for key in ["id", "handle"] {
+            for pool in [false, true] {
+                let at = |path: &str, is_dir, size, id: &str| {
+                    listed_with_id(path, is_dir, size, (key, id))
+                };
+                let dirs = std::collections::HashMap::from([
+                    (
+                        "/root".to_string(),
+                        vec![
+                            at("/root/twice.txt", false, 1, "f1"),
+                            at("/root/one.txt", false, 1, "f3"),
+                            at("/root/twice.txt", false, 2, "f2"),
+                            at("/root/album", true, 0, "d1"),
+                            at("/root/album", true, 0, "d2"),
+                            at("/root/both", false, 1, "f4"),
+                            at("/root/both", true, 0, "d3"),
+                        ],
+                    ),
+                    (
+                        "/root/album".to_string(),
+                        vec![at("/root/album/photo.jpg", false, 1, "f5")],
+                    ),
+                    ("/root/both".to_string(), Vec::new()),
+                ]);
+                let (mut rows, health, boundaries) =
+                    walk_tree_at(WalkTreeProvider::new(dirs, pool), "/root").await;
+                assert_eq!(sorted_rows(&rows), ["one.txt"], "{key} pool={pool}");
+                assert!(health.is_complete(), "{key} pool={pool}: {health:?}");
+                assert_eq!(boundaries.unbounded, None, "{key} pool={pool}");
+                let mut named: Vec<_> = boundaries
+                    .unseen
+                    .iter()
+                    .map(|path| (path.rel_path.as_str(), path.reason, path.is_dir))
+                    .collect();
+                named.sort_unstable();
+                assert_eq!(
+                    named,
+                    [
+                        ("album", "duplicate_name", Some(true)),
+                        ("both", "duplicate_name", None),
+                        ("twice.txt", "duplicate_name", Some(false)),
+                    ],
+                    "{key} pool={pool}"
+                );
+
+                let local_row = |rel: &str| LocalEntry {
+                    rel_path: rel.to_string(),
+                    size: 1,
+                    mtime: None,
+                    sha256: None,
+                };
+                let mut locals: Vec<LocalEntry> =
+                    ["twice.txt", "album/photo.jpg", "one.txt", "orphan.txt"]
+                        .map(local_row)
+                        .into();
+                let tmp = tempdir().unwrap();
+                let bound = ScanBound::apply(
+                    tmp.path().to_str().unwrap(),
+                    &mut locals,
+                    &mut rows,
+                    &ScanBoundaries::default(),
+                    boundaries,
+                );
+                let kept: Vec<&str> = locals.iter().map(|row| row.rel_path.as_str()).collect();
+                assert_eq!(
+                    kept,
+                    ["one.txt", "orphan.txt"],
+                    "no local copy of a doubled name reads as an orphan"
+                );
+                assert_eq!(bound.refusal(), None);
+                assert_eq!(
+                    bound.left_out(&ScanBoundaries::default()),
+                    [
+                        ("album".to_string(), Some(true)),
+                        ("both".to_string(), None),
+                        ("twice.txt".to_string(), Some(false)),
+                    ],
+                    "the user is told"
+                );
+            }
+        }
+    }
+
+    /// Only different ids make two objects. A server that gives none, or empty
+    /// ones, and one that lists the same object twice, are read as before: one
+    /// row, one walk of the folder, nothing left out.
+    #[tokio::test]
+    async fn a_name_listed_twice_without_two_ids_is_one_row_as_before() {
+        for id in [None, Some(""), Some("same")] {
+            for pool in [false, true] {
+                let at = |path: &str, is_dir| {
+                    let mut entry = listed_with_id(path, is_dir, 1, ("id", id.unwrap_or("")));
+                    if id.is_none() {
+                        entry.metadata.clear();
+                    }
+                    entry
+                };
+                let dirs = std::collections::HashMap::from([
+                    (
+                        "/root".to_string(),
+                        vec![
+                            at("/root/a.txt", false),
+                            at("/root/a.txt", false),
+                            at("/root/d", true),
+                            at("/root/d", true),
+                        ],
+                    ),
+                    ("/root/d".to_string(), vec![at("/root/d/f.txt", false)]),
+                ]);
+                let (rows, health, boundaries) =
+                    walk_tree_at(WalkTreeProvider::new(dirs, pool), "/root").await;
+                assert_eq!(sorted_rows(&rows), ["a.txt", "d/f.txt"], "{id:?} {pool}");
+                assert!(health.is_complete(), "{id:?} {pool}");
+                assert_eq!(boundaries, ScanBoundaries::default(), "{id:?} {pool}");
+            }
         }
     }
 

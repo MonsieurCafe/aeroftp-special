@@ -5,7 +5,7 @@
 // the import that failed or needs a restart must reach the user.
 
 import { describe, expect, it } from 'vitest';
-import { keystoreImportModalResult, keystoreImportSummary } from './keystoreImportSummary';
+import { databasesLeftAsTheyWere, keystoreImportModalResult, keystoreImportSummary } from './keystoreImportSummary';
 
 // Echo the key and its parameters, so the assertions read what was asked for.
 const t = (key: string, params?: Record<string, string | number>) => {
@@ -16,6 +16,20 @@ const t = (key: string, params?: Record<string, string | number>) => {
 };
 
 describe('keystoreImportSummary', () => {
+    it('translates only the partition restore code and keeps the backend detail after its line', () => {
+        const summary = (profileDecisionsError: string) => keystoreImportSummary(
+            { imported: 3, skipped: 0, profileDecisionsError }, null, t, { reviewed: false },
+        );
+        expect(summary('PARTITION_NOT_RESTORED').text).toBe(
+            'settings.keystoreImported(imported=3,skipped=0). settings.keystorePartitionNotRestored',
+        );
+        const warning = summary('PARTITION_NOT_RESTORED: what the translation says\nfailed to restore key_42');
+        expect(warning.type).toBe('info');
+        expect(warning.text).toContain('settings.keystorePartitionNotRestored failed to restore key_42.');
+        expect(warning.text).not.toContain('what the translation says');
+        expect(summary('PARTITION_NOT_RESTORED_OTHER').text).toContain('settings.keystoreListMergeFailed(error=PARTITION_NOT_RESTORED_OTHER.)');
+    });
+
     it('reports a clean import as a success', () => {
         expect(keystoreImportSummary({ imported: 12, skipped: 1 }, null, t)).toEqual({
             type: 'success',
@@ -64,6 +78,21 @@ describe('keystoreImportSummary', () => {
         const summary = keystoreImportSummary({ imported: 12, skipped: 0, sqliteDbsFailed: ['ai_chat.db', 'file_tags.db'] }, null, t);
         expect(summary.type).toBe('info');
         expect(summary.text).toContain('settings.keystoreDatabasesFailed(names=ai_chat.db, file_tags.db)');
+    });
+
+    it('does not say that a database the import could not undo keeps what it held', () => {
+        const result = {
+            imported: 12, skipped: 0,
+            sqliteDbsFailed: ['ai_chat.db', 'user_partitions.db'],
+            sqliteDbsNotKept: [{ name: 'user_partitions.db', detail: 'user_partitions.db still holds the backup' }],
+        };
+        const summary = keystoreImportSummary(result, null, t);
+        expect(summary.type).toBe('info');
+        expect(summary.text).toBe(
+            'settings.keystoreImported(imported=12,skipped=0). settings.keystoreDatabasesFailed(names=ai_chat.db) user_partitions.db still holds the backup.',
+        );
+        expect(databasesLeftAsTheyWere(result)).toEqual(['ai_chat.db']);
+        expect(keystoreImportModalResult(result)).toEqual(result);
     });
 
     it('reports preferences that could not be restored, with the error', () => {

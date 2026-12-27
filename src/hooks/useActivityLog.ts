@@ -54,8 +54,10 @@ export interface ActivityLogContextValue {
     /** Add a new log entry */
     log: (operation: OperationType, message: string, status?: OperationStatus, details?: string) => string;
 
-    /** Update an existing log entry */
-    updateEntry: (id: string, updates: Partial<Pick<LogEntry, 'status' | 'message' | 'details'>>) => void;
+    /** Update an existing log entry. An entry cleared or evicted meanwhile is
+     *  left gone, unless `goneAs` names the operation to write it anew as: for
+     *  an outcome no other entry tells. */
+    updateEntry: (id: string, updates: Partial<Pick<LogEntry, 'status' | 'message' | 'details'>>, goneAs?: OperationType) => void;
 
     /** Clear all log entries */
     clear: () => void;
@@ -144,13 +146,20 @@ function useActivityLogState(): ActivityLogContextValue {
     // Update an existing entry
     const updateEntry = useCallback((
         id: string,
-        updates: Partial<Pick<LogEntry, 'status' | 'message' | 'details'>>
+        updates: Partial<Pick<LogEntry, 'status' | 'message' | 'details'>>,
+        goneAs?: OperationType
     ): void => {
-        setEntries(prev => prev.map(entry =>
-            entry.id === id
-                ? { ...entry, ...updates }
-                : entry
-        ));
+        setEntries(prev => {
+            if (goneAs && !prev.some(entry => entry.id === id)) {
+                const entry: LogEntry = { id, timestamp: new Date(), operation: goneAs, status: 'success', message: '', ...updates };
+                return [...prev, entry].slice(-MAX_ENTRIES);
+            }
+            return prev.map(entry =>
+                entry.id === id
+                    ? { ...entry, ...updates }
+                    : entry
+            );
+        });
     }, []);
 
     // Clear all entries
@@ -228,20 +237,6 @@ export function getOperationIcon(operation: OperationType): string {
         PROFILE_DUPLICATE: 'copy',
     };
     return icons[operation];
-}
-
-/**
- * Get the CSS color class for an operation status
- */
-export function getStatusColorClass(status: OperationStatus): string {
-    const colors: Record<OperationStatus, string> = {
-        pending: 'text-gray-400',
-        cancelled: 'text-gray-400',
-        running: 'text-blue-400',
-        success: 'text-green-400',
-        error: 'text-red-400',
-    };
-    return colors[status];
 }
 
 /**

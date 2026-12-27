@@ -7,6 +7,7 @@ import {
     addItem,
     applyItemProgress,
     clearRestoredFlags,
+    isInterruptibleTransfer,
     computeFooterPercentage,
     createFileBatchDispatcher,
     rearmedOnUserAction,
@@ -476,6 +477,35 @@ describe('createFileBatchDispatcher (#591)', () => {
         expect(runs).toEqual([entries, ['e2']]);
     });
 
+    // #1774 CodeRabbit: the click waits for the file being sent, and an unlock
+    // in between ends it; the row says so and a new Retry sends it.
+    it.each([true, false])('Retry pressed while the batch runs is sent only if the click still counts (%s)', async counts => {
+        const runs: string[][] = [];
+        const expired: string[] = [];
+        let release: () => void = () => {};
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let still = true;
+        const dispatcher = createFileBatchDispatcher({
+            ids, entries, firstStartRunsAll: false, statusOf: () => 'pending',
+            run: async (batch: string[], runIds: string[]) => { runs.push(batch); await gate; return new Set(runIds.length > 1 ? runIds.filter(id => id !== 'q2') : runIds); },
+            gesture: () => () => still,
+            expired: id => { expired.push(id); },
+        });
+        const done = dispatcher.launchAll();
+        dispatcher.callbackFor('q2')();
+        still = counts;
+        release();
+        await done;
+        await flush();
+        expect(runs).toEqual(counts ? [entries, ['e2']] : [entries]);
+        expect(expired).toEqual(counts ? [] : ['q2']);
+        if (!counts) {
+            dispatcher.callbackFor('q2')();
+            await flush();
+            expect(runs).toEqual([entries, ['e2']]);
+        }
+    });
+
     it('a file that landed is never sent twice, even if its row reads pending late', async () => {
         const { dispatcher, runs, status, release } = harness(true);
         for (const id of ids) dispatcher.callbackFor(id)();
@@ -624,7 +654,7 @@ describe('retryAllFailed helper (#139)', () => {
             makeItem('c1', 'completed'),
             makeItem('f2', 'error', { error: 'Timeout' }),
         ];
-        const { next, ids } = retryAllFailed(input);
+        const { next, ids } = retryAllFailed(input, () => true);
         expect(ids).toEqual(['f1', 'f2']);
         expect(next.find(i => i.id === 'f1')?.status).toBe('pending');
         expect(next.find(i => i.id === 'f1')?.error).toBeUndefined();
@@ -638,7 +668,7 @@ describe('retryAllFailed helper (#139)', () => {
             makeItem('stopped', 'error', { error: 'Stopped by user', cancelled: true }),
             makeItem('failed', 'error', { error: 'Connection reset' }),
         ];
-        const { next, ids } = retryAllFailed(input);
+        const { next, ids } = retryAllFailed(input, () => true);
         expect(ids).toEqual(['failed']);
         expect(next.find(i => i.id === 'stopped')?.status).toBe('error');
         expect(next.find(i => i.id === 'stopped')?.cancelled).toBe(true);
@@ -652,7 +682,7 @@ describe('retryAllFailed helper (#139)', () => {
             makeItem('p1', 'pending'),
             makeItem('f1', 'error', { error: 'Disk full' }),
         ];
-        const { next, ids } = retryAllFailed(input);
+        const { next, ids } = retryAllFailed(input, () => true);
         expect(ids).toEqual(['f1']);
         expect(next.find(i => i.id === 's1')?.status).toBe('staged');
         expect(next.find(i => i.id === 't1')?.status).toBe('transferring');
@@ -664,9 +694,26 @@ describe('retryAllFailed helper (#139)', () => {
             makeItem('c1', 'completed'),
             makeItem('p1', 'pending'),
         ];
-        const { next, ids } = retryAllFailed(input);
+        const { next, ids } = retryAllFailed(input, () => true);
         expect(ids).toEqual([]);
         expect(next).toEqual(input);
+    });
+
+    // CodeRabbit #1685 (7AOOvB): a failed row restored from the journal must
+    // be requeued by bulk retry: its id is returned, `restored` is cleared,
+    // and the row counts as active for the quit guard before callbacks run.
+    it('requeues a failed restored row and counts it as interruptible', () => {
+        const input = [
+            makeItem('r1', 'error', { error: 'Connection lost', restored: true }),
+            makeItem('c1', 'completed'),
+        ];
+        expect(isInterruptibleTransfer(input[0])).toBe(false);
+        const { next, ids } = retryAllFailed(input, () => true);
+        expect(ids).toEqual(['r1']);
+        const row = next.find(i => i.id === 'r1');
+        expect(row?.status).toBe('pending');
+        expect(row?.restored).toBe(false);
+        expect(isInterruptibleTransfer(row!)).toBe(true);
     });
 });
 

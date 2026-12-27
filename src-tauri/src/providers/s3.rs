@@ -26,11 +26,14 @@ use tracing::{debug, info, warn};
 
 use super::s3_delta::{DeltaOperation, S3DeltaCompleted, S3DeltaError, S3DeltaOutcome};
 use super::s3_delta_baseline::{BaselineHasher, BaselineKey, BaselineStore};
+use super::s3_vendor_limits::S3VendorLimits;
+use super::server_copy_progress::stop_before_write;
 use super::sts;
 use super::{
-    FileVersion, MultipartHandle, ProviderError, ProviderTransferExecutorKind, ProviderType,
-    RemoteEntry, S3Config, ShareLinkCapabilities, ShareLinkOptions, ShareLinkResult,
-    StorageProvider, TrashEntry, UploadedPart,
+    FileVersion, MultipartHandle, NoopServerCopyObserver, ProviderError,
+    ProviderTransferExecutorKind, ProviderType, RemoteEntry, S3Config, ServerCopyObserver,
+    ShareLinkCapabilities, ShareLinkOptions, ShareLinkResult, StorageProvider, TrashEntry,
+    UploadedPart,
 };
 
 /// What an error may show of a key the server listed: a listed name can
@@ -51,6 +54,338 @@ fn listed_key_cause_text(cause: &dyn std::fmt::Display, sent: &SentSecrets) -> S
 /// can hold a value this session sent, so it goes through the same removal.
 fn shown_path(path: &str, sent: &SentSecrets) -> String {
     text_without_sent_values(path, sent, "a path")
+}
+
+/// [`single_strong_etag`], with the quotes a server left out put back. `stat`
+/// strips them, so a source copied by CopyObject is recorded with quotes
+/// either way: read verbatim, its check before the delete would find no tag
+/// on such a server and keep the source of every rename.
+fn single_etag_quoted(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    single_strong_etag(headers).or_else(|| {
+        let mut fields = headers.get_all(reqwest::header::ETAG).iter();
+        let (first, None) = (fields.next()?, fields.next()) else {
+            return None;
+        };
+        let quoted = format!("\"{}\"", first.to_str().ok()?.trim());
+        is_single_strong_etag(&quoted).then_some(quoted)
+    })
+}
+
+/// The baseline hasher of the PUT attempt that is running, replaced by each
+/// retry.
+type AttemptHasher = Arc<std::sync::Mutex<Option<Arc<std::sync::Mutex<Option<BaselineHasher>>>>>>;
+
+/// The headers of a source object that a copy other than CopyObject must
+/// carry. CopyObject keeps them (`x-amz-metadata-directive: COPY`); a copy in
+/// parts has none of them unless they are sent, and one by download and
+/// upload would get those of the temporary file. A rename deletes the source
+/// afterwards, so a value that cannot be sent again is an error.
+fn carried_object_headers(
+    headers: &reqwest::header::HeaderMap,
+    sent: &SentSecrets,
+) -> Result<HashMap<String, String>, ProviderError> {
+    const STANDARD: [&str; 6] = [
+        "content-type",
+        "cache-control",
+        "content-disposition",
+        "content-encoding",
+        "content-language",
+        "expires",
+    ];
+    let mut carried = HashMap::new();
+    for name in headers.keys() {
+        let name = name.as_str();
+        if !STANDARD.contains(&name) && !name.starts_with("x-amz-meta-") {
+            continue;
+        }
+        let values: Result<Vec<&str>, _> =
+            headers.get_all(name).iter().map(|v| v.to_str()).collect();
+        let values = values.map_err(|_| {
+            // A metadata name is the server's text, as a value is.
+            let shown = shown_header_name(name, sent);
+            ProviderError::NotSupported(format!(
+                "the {shown} header of the source cannot be written again, so the copy would \
+                 lose it: nothing was copied"
+            ))
+        })?;
+        carried.insert(name.to_string(), values.join(", "));
+    }
+    Ok(carried)
+}
+
+/// How many tags a HEAD says its object has; `None` when it does not say,
+/// which on some servers happens with tags too.
+fn tag_count(headers: &reqwest::header::HeaderMap) -> Option<usize> {
+    let count = headers.get("x-amz-tagging-count")?.to_str().ok()?;
+    count.trim().parse().ok()
+}
+
+/// The tags of a `GetObjectTagging` answer.
+fn tag_set(body: &str) -> Result<HashMap<String, String>, ProviderError> {
+    // <Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag>...</TagSet></Tagging>
+    let mut tags = HashMap::new();
+    let mut reader = Reader::from_str(body);
+    // No trim_text, and no trim at the end either: a tag's key and value
+    // are exact, spaces included, and a rename writes them again before
+    // it deletes the source.
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut current_key: Option<String> = None;
+    let mut current_value: Option<String> = None;
+    let mut in_key = false;
+    let mut in_value = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                "Key" => {
+                    in_key = true;
+                    current_key = Some(String::new());
+                }
+                "Value" => {
+                    in_value = true;
+                    current_value = Some(String::new());
+                }
+                _ => {}
+            },
+            // `<Value/>` is an empty value, as `<Value></Value>` is.
+            Ok(Event::Empty(ref e)) if e.name().as_ref() == "Value" => {
+                current_value = Some(String::new());
+            }
+            Ok(Event::Text(ref e)) => {
+                let text = e.as_ref();
+                // Skip indentation-only fragments, but preserve
+                // whitespace while a <Key>/<Value> element is open:
+                // there it is payload (e.g. `a&amp; &amp;b`).
+                if text.trim().is_empty() && !in_key && !in_value {
+                    buf.clear();
+                    continue;
+                }
+                if in_key {
+                    if let Some(ref mut k) = current_key {
+                        k.push_str(text);
+                    }
+                }
+                if in_value {
+                    if let Some(ref mut v) = current_value {
+                        v.push_str(text);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(ref e)) => {
+                if let Some(ch) = super::xml_text::xml_entity_to_str(e.as_ref()) {
+                    if in_key {
+                        if let Some(ref mut k) = current_key {
+                            k.push_str(&ch);
+                        }
+                    }
+                    if in_value {
+                        if let Some(ref mut v) = current_value {
+                            v.push_str(&ch);
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                "Key" => in_key = false,
+                "Value" => in_value = false,
+                "Tag" => {
+                    if let (Some(k), Some(v)) = (current_key.take(), current_value.take()) {
+                        tags.insert(k, v);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(ProviderError::ParseError(format!("xml: {e}"))),
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(tags)
+}
+
+/// Whether a `GetObjectTagging` answer says that the object has tags. `None`
+/// when it says neither: a refused or failed request, or a 200 that is not a
+/// whole tag set, as from a gateway that sends the object instead.
+fn answer_names_tags(status: StatusCode, body: &str) -> Option<bool> {
+    if status == StatusCode::OK {
+        let body = body.trim();
+        let whole = body.ends_with("</Tagging>") || body.ends_with("/>");
+        if !whole || !body.contains("<Tagging") {
+            return None;
+        }
+        return tag_set(body).ok().map(|tags| !tags.is_empty());
+    }
+    // This object has no tag set, or this server has no tags at all.
+    let none = matches!(
+        status,
+        StatusCode::NOT_IMPLEMENTED | StatusCode::METHOD_NOT_ALLOWED
+    ) || matches!(
+        s3_error_code(body),
+        Some("NoSuchTagSet" | "NoSuchTagSetError" | "NotImplemented" | "MethodNotAllowed")
+    );
+    none.then_some(false)
+}
+
+/// `tags` as the `x-amz-tagging` header of an upload, which stores them in the
+/// same step as the object.
+fn tagging_header(tags: &HashMap<String, String>) -> String {
+    let encoded = |text: &str| urlencoding::encode(text).into_owned();
+    let mut pairs: Vec<String> = tags
+        .iter()
+        .map(|(key, value)| format!("{}={}", encoded(key), encoded(value)))
+        .collect();
+    pairs.sort();
+    pairs.join("&")
+}
+
+/// What the answer to the DELETE of a rename source says. Only a 412
+/// confirms the source was kept. A 5xx, a 408 or a 429 that outlived the
+/// retries may come after a gateway passed the DELETE on, so like an
+/// unanswered request it is reported as unconfirmed, never as kept.
+fn rename_source_delete_outcome(
+    status: StatusCode,
+    shown: String,
+    validation: &SourceValidation,
+) -> Result<(), ProviderError> {
+    match status {
+        StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::ACCEPTED => Ok(()),
+        StatusCode::PRECONDITION_FAILED => Err(ProviderError::Other(format!(
+            "rename source {shown} changed {}",
+            validation.changed_after()
+        ))),
+        StatusCode::NOT_FOUND => Err(ProviderError::NotFound(shown)),
+        status
+            if (status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED)
+                || status == StatusCode::REQUEST_TIMEOUT
+                || status == StatusCode::TOO_MANY_REQUESTS =>
+        {
+            Err(ProviderError::Other(format!(
+                "deleting {shown} is unconfirmed: the server answered {status}, so it may \
+                 already have deleted it; inspect both folders before retrying"
+            )))
+        }
+        status => Err(ProviderError::ServerError(format!(
+            "Delete failed with status: {}",
+            status
+        ))),
+    }
+}
+
+const COPY_STAGING_PREFIX: &str = "aeroftp-copy-";
+const COPY_STAGING_LOCK: &str = "in-use.lock";
+
+/// The folder a rename by transfer stages its object in, the user's alone. It
+/// goes when dropped; a killed process leaves it, with nobody holding its lock,
+/// and the next one removes it.
+struct CopyStaging {
+    // Dropped before the folder, which Windows removes only once it is closed.
+    _in_use: std::fs::File,
+    dir: tempfile::TempDir,
+}
+
+impl CopyStaging {
+    fn new(root: &std::path::Path) -> std::io::Result<Self> {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let lock = entry.path().join(COPY_STAGING_LOCK);
+            // Only a real file is opened: the temporary folder can be shared,
+            // and opening a pipe someone left there would never return.
+            if name.to_string_lossy().starts_with(COPY_STAGING_PREFIX)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && lock.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                && std::fs::File::options()
+                    .write(true)
+                    .open(&lock)
+                    .is_ok_and(|lock| lock.try_lock().is_ok())
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(COPY_STAGING_PREFIX);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(root)?;
+        // It takes its name once locked, so nobody finds it free meanwhile.
+        // Where files cannot be locked the folder is never taken for abandoned.
+        let unnamed = dir.path().join("in-use.new");
+        let in_use = std::fs::File::create_new(&unnamed)?;
+        if in_use.lock().is_ok() {
+            std::fs::rename(unnamed, dir.path().join(COPY_STAGING_LOCK))?;
+        }
+        Ok(Self {
+            _in_use: in_use,
+            dir,
+        })
+    }
+}
+
+/// The MD5 of a local file, read in chunks.
+async fn file_md5(path: &str) -> Result<String, ProviderError> {
+    use md5::{Digest, Md5};
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(ProviderError::IoError)?;
+    let mut hasher = Md5::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf).await.map_err(ProviderError::IoError)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// The request headers as the debug log shows them: the credentials
+/// masked, and any other name or value that repeats one this session sent (an
+/// `If-Match` with an ETag a server built from the session token, a metadata
+/// name carried from the source of a copy) withheld.
+fn logged_headers(
+    headers: &HashMap<String, String>,
+    sent: &SentSecrets,
+) -> std::collections::BTreeMap<String, String> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            let lower = k.to_lowercase();
+            if lower == "authorization" || lower == "x-amz-security-token" {
+                (k.clone(), "[REDACTED]".to_string())
+            } else {
+                (
+                    shown_header_name(k, sent),
+                    text_without_sent_values(v, sent, "value"),
+                )
+            }
+        })
+        .collect()
+}
+
+/// A header name as a log or an error shows it. Only a metadata name is text
+/// a server chose (a copy carries it from the source), and HTTP lowercases it,
+/// so a value this session sent is looked for in any case.
+fn shown_header_name(name: &str, sent: &SentSecrets) -> String {
+    let lower = name.to_ascii_lowercase();
+    let Some(chosen) = lower.strip_prefix("x-amz-meta-") else {
+        return name.to_string();
+    };
+    let repeats = sent
+        .values
+        .iter()
+        .any(|value| !value.is_empty() && chosen.contains(value.to_ascii_lowercase().as_str()));
+    if sent.missing_token || repeats {
+        "x-amz-meta-[REDACTED]".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 /// `text` with this session's sent values removed, or `what` withheld when
@@ -98,12 +433,17 @@ fn partial_rename_message(
     } else if moved == 0 {
         format!(
             "rename copied {copied} of {total} objects to {to} before copying {failed_key} \
-             failed; the other originals are all still in {from}, the {copied} copies \
-             stay under {to}, and a retry is refused until they are removed; {unsure}: {cause}"
+             failed, and deleted nothing from {from}; the {copied} copies stay under {to}, and \
+             a retry is refused until they are cleared from there. Another client may have \
+             changed or removed an original since its copy, so delete a copy only where its \
+             original is still in {from} and matches it; {unsure}: {cause}"
         )
     } else {
         let copies = if copied > 0 {
-            format!(" and delete from {to} only the {copied} copies that also exist in {from}")
+            format!(
+                " and delete from {to} only the {copied} copies whose original is still in \
+                 {from} and matches it"
+            )
         } else {
             String::new()
         };
@@ -134,14 +474,16 @@ fn partial_folder_copy_message(
         format!(
             "copy of the folder {from} ({total} objects) to {to} failed on {failed_key} before \
              any copy was confirmed; {from} is unchanged, and {failed_key} may still have been \
-             written under {to}, in which case a retry is refused until it is removed: {cause}"
+             written under {to}, in which case a retry is refused; check {to} before removing \
+             anything or copying again: {cause}"
         )
     } else {
         format!(
             "copy of the folder {from} to {to} confirmed {copied} of {total} objects before \
              {failed_key} failed; {from} is unchanged, the {copied} confirmed copies stay under \
-             {to}, {failed_key} may also have been written there, and a retry is refused until \
-             {to} is removed: {cause}"
+             {to}, possibly beside objects others wrote there, {failed_key} may also have been \
+             written, and a retry is refused while {to} holds anything; check it before \
+             removing anything: {cause}"
         )
     }
 }
@@ -180,7 +522,7 @@ fn encode_s3_key_path(key: &str) -> String {
 /// the operation is refused with the key named instead (#1506 Requested 189).
 /// Batch deletes carry keys in the XML body and copy sources in a header, which
 /// are not rewritten.
-fn refuse_rewritten_path(url: &str, parsed: &url::Url) -> Result<(), ProviderError> {
+pub(crate) fn refuse_rewritten_path(url: &str, parsed: &url::Url) -> Result<(), ProviderError> {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let built = after_scheme.find('/').map_or("/", |i| &after_scheme[i..]);
     let built = built.split(['?', '#']).next().unwrap_or(built);
@@ -196,7 +538,7 @@ fn refuse_rewritten_path(url: &str, parsed: &url::Url) -> Result<(), ProviderErr
         return Ok(());
     }
     Err(ProviderError::InvalidPath(format!(
-        "S3 cannot address '{}': a '.' or '..' segment in an object name is \
+        "Cannot address '{}': a '.' or '..' segment in an object name is \
          rewritten by every HTTP client, so the request would reach '{}' instead. \
          Rename the object with a tool that sends raw paths, or work on its folder.",
         urlencoding::decode(built).unwrap_or(std::borrow::Cow::Borrowed(built)),
@@ -326,6 +668,20 @@ fn is_s3_directory_content_type(content_type: &str) -> bool {
     ct == "application/x-directory" || ct == "httpd/unix-directory"
 }
 
+/// Add every folder above `path` to `folders`, in the form `path` has:
+/// `/a/b/c.txt` adds `/a/b` and `/a`. It stops at one already there, whose
+/// own folders were added with it, so a long listing adds each folder once.
+fn note_folders_above(path: &str, folders: &mut std::collections::HashSet<String>) {
+    let mut rest = path;
+    while let Some((folder, _)) = rest.rsplit_once('/') {
+        if folder.is_empty() || folders.contains(folder) {
+            break;
+        }
+        folders.insert(folder.to_string());
+        rest = folder;
+    }
+}
+
 /// A HEAD that names a directory placeholder and carries no bytes. Callers
 /// still decide what a missing key or another status means.
 fn response_is_zero_byte_directory_marker(headers: &reqwest::header::HeaderMap) -> bool {
@@ -376,6 +732,16 @@ impl MultipartAbortGuard {
         self.armed = false;
     }
 
+    /// The completion failed. An unconfirmed one may have made the object, and
+    /// the server may still be putting it together: that upload is left alone.
+    async fn end_after(&mut self, error: &ProviderError) {
+        if super::was_applied(error) {
+            self.disarm();
+        } else {
+            self.abort_now().await;
+        }
+    }
+
     /// A known failure. Abort now and observe it, so the caller returns only
     /// after the server has been told, and a test can assert the count.
     async fn abort_now(&mut self) {
@@ -399,7 +765,9 @@ impl MultipartAbortGuard {
 
 impl Drop for MultipartAbortGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        // Dropped while the end of the upload is on its way, or is being looked
+        // for: the server may be making the object, so the upload stays.
+        if !self.armed || self.provider.finish_was_in_flight() {
             return;
         }
         let provider = self.provider.clone();
@@ -417,7 +785,7 @@ impl Drop for MultipartAbortGuard {
                 "multipart upload {} for {} was dropped without a Tokio runtime; \
                  its parts stay until the bucket lifecycle rule removes them",
                 upload_id,
-                key
+                provider.in_log(&key)
             ),
         }
     }
@@ -477,21 +845,23 @@ fn response_declares_opaque_etag(headers: &reqwest::header::HeaderMap) -> bool {
 /// dispatched as `x-amz-copy-source-range: bytes=A-B` headers.
 ///
 /// Pure function so the part-planning logic can be unit-tested without
-/// any HTTP mocking. The S3 cap of 10000 parts per upload is enforced
-/// before allocating the plan.
+/// any HTTP mocking. `max_parts` is the provider's cap on parts per upload
+/// (10000 in the S3 specification, fewer on some vendors), enforced before
+/// allocating the plan.
 fn plan_copy_parts(
     source_size: u64,
     part_size: u64,
+    max_parts: u64,
 ) -> Result<Vec<(u32, u64, u64)>, ProviderError> {
     if source_size == 0 || part_size == 0 {
         return Ok(Vec::new());
     }
     let total = source_size.div_ceil(part_size);
-    if total > 10_000 {
+    if total > max_parts {
         return Err(ProviderError::ServerError(format!(
             "Server-side copy of {} bytes would need {} parts at {} bytes each; \
-             exceeds S3 cap of 10000 parts per multipart upload",
-            source_size, total, part_size
+             exceeds the provider's cap of {} parts per multipart upload",
+            source_size, total, part_size, max_parts
         )));
     }
     let mut out = Vec::with_capacity(total as usize);
@@ -504,6 +874,21 @@ fn plan_copy_parts(
         part_number = part_number.saturating_add(1);
     }
     Ok(out)
+}
+
+/// The S3 specification's cap on parts per multipart upload, copies included.
+const S3_SPEC_MAX_COPY_PARTS: u64 = 10_000;
+
+/// The `UploadPartCopy` part size for a source of `source_size` bytes: 100 MiB,
+/// grown to whole MiB when that many parts would exceed `max_parts`, and never
+/// above the 5 GiB part maximum of the S3 specification.
+fn copy_part_size(source_size: u64, max_parts: u64) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    const MAX_PART: u64 = 5 * 1024 * MIB;
+    let needed = source_size.div_ceil(max_parts.max(1)).div_ceil(MIB) * MIB;
+    S3Provider::COPY_MULTIPART_PART_SIZE
+        .max(needed)
+        .min(MAX_PART)
 }
 
 /// Whether an endpoint is a *local bridge*, for the purpose of accepting a
@@ -675,6 +1060,22 @@ struct RetiredTokens {
     lost: bool,
 }
 
+/// Appended to a ListBuckets `AccessDenied`. Credentials limited to some
+/// buckets (a Cloudflare R2 "Object Read & Write" token, an AWS IAM policy on
+/// one bucket) connect to their bucket but may not list the account, so the
+/// refusal reads as wrong credentials when only the discovery is out of scope.
+const LIST_BUCKETS_SCOPE_HINT: &str =
+    ". If these credentials are limited to specific buckets, they cannot list the buckets of \
+     the account: type the bucket name instead of using Fetch";
+
+/// Whether a ListBuckets answer is the `AccessDenied` a bucket-scoped key gets.
+/// Only 403 with that code: a bad signature or an unknown key has its own
+/// code (`SignatureDoesNotMatch`, `InvalidAccessKeyId`) and is a real
+/// credentials error.
+fn list_buckets_denied_by_scope(status: StatusCode, body: &str) -> bool {
+    status == StatusCode::FORBIDDEN && body.contains("<Code>AccessDenied</Code>")
+}
+
 fn format_s3_error(
     prefix: &str,
     status: reqwest::StatusCode,
@@ -787,6 +1188,10 @@ fn s3_error_code_and_message(body: &str) -> Option<String> {
     }
 }
 
+/// The key `stat` keeps an object's `Last-Modified` under in the metadata: the
+/// time a listing gives, where `modified` is the source time sent with it.
+pub(crate) const LISTED_TIME_KEY: &str = "last-modified";
+
 /// S3 Storage Provider
 #[derive(Clone)]
 pub struct S3Provider {
@@ -794,16 +1199,29 @@ pub struct S3Provider {
     /// sessions, retired at completion/abort; no upload payload is retained.
     multipart_baselines:
         Arc<std::sync::Mutex<HashMap<String, super::s3_delta_baseline::MultipartBaseline>>>,
+    /// The size of each open upload in parts and when it began, by upload id:
+    /// what its object is known by when the server takes the end of the upload
+    /// and does not name what it made. Shared like the sessions above, and
+    /// dropped with the upload.
+    multipart_starts: Arc<std::sync::Mutex<HashMap<String, (u64, std::time::Instant)>>>,
+    /// Whether the request that ends an upload in parts has left and its
+    /// outcome is not known. The object may be there already, so a Stop then
+    /// aborts nothing, and the upload is unconfirmed. One per transfer session
+    /// (`clone_for_transfer`), cleared when an upload begins.
+    finish_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    /// The flag of the batch executor, raised with the one above.
+    finish_dispatched: Arc<std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
     /// Keys uploaded this session while directory markers are skipped, and when.
     /// A GET of one of them can 404 until `rclone serve s3` finishes its
     /// write-back. Shared across clones of this provider.
     recent_markerless_uploads: Arc<std::sync::Mutex<HashMap<String, tokio::time::Instant>>>,
-    /// Marker sources whose refused CopyObject fell back to a marker PUT,
-    /// each with the ETag the validating HEAD named. A rename deletes such
-    /// a source only with that ETag as `If-Match`, so content written to the
+    /// Rename sources copied without CopyObject (a marker written as a
+    /// marker, or an object copied by download and upload), each with the
+    /// ETag the validating HEAD named. A rename deletes such a source only
+    /// while it is still that object (`If-Match`), so content written to the
     /// source after the validation is refused (412) and preserved instead
     /// of deleted uncopied.
-    marker_source_validations: HashMap<String, String>,
+    marker_source_validations: HashMap<String, SourceValidation>,
     #[cfg(test)]
     baseline_test_path: Option<PathBuf>,
     config: S3Config,
@@ -909,6 +1327,18 @@ pub struct S3Provider {
     /// Makes a loopback test double answer to the Fastly detector.
     #[cfg(test)]
     force_fastly: bool,
+    /// Makes a loopback test double answer to the Dosya detector.
+    #[cfg(test)]
+    force_dosya: bool,
+    /// Makes a loopback test double use one vendor row of `s3_vendor_limits`.
+    #[cfg(test)]
+    force_vendor_limits: Option<S3VendorLimits>,
+    /// Makes a loopback test double answer to the FileLu detector.
+    #[cfg(test)]
+    force_filelu: bool,
+    /// Where a rename by transfer stages its file, so a test sees it go.
+    #[cfg(test)]
+    transfer_temp_dir: Option<PathBuf>,
     /// Stands in for the region label of a Fastly endpoint host on a loopback
     /// double, whose host has no label.
     #[cfg(test)]
@@ -961,6 +1391,98 @@ fn presigned_host(url: &url::Url) -> String {
     }
 }
 
+/// A SigV4 presigned `GET` URL of `url` (as built, with `parsed` its
+/// parse), valid `expires` seconds from `now`. Shared by the S3 share link
+/// and B2's, which signs the S3-compatible URL of one object: a B2 download
+/// token opens every name it is a prefix of.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sigv4_presigned_get_url(
+    url: &str,
+    parsed: &url::Url,
+    region: &str,
+    access_key_id: &str,
+    secret_access_key: &str,
+    session_token: Option<&str>,
+    now: DateTime<Utc>,
+    expires: u64,
+) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    let date_stamp = now.format("%Y%m%d").to_string();
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let credential_scope = format!("{}/{}/s3/aws4_request", date_stamp, region);
+    let credential = format!("{}/{}", access_key_id, credential_scope);
+
+    // The host a browser sends for the link: with the port when the
+    // endpoint names one that is not its scheme's default (Coritan's
+    // :7337), or the server signs another host and refuses the link.
+    let host = presigned_host(parsed);
+    let raw_path = parsed.path();
+
+    // M-13: the canonical URI is the wire path encoded once. `raw_path` is
+    // already encoded by `build_url`; encoding it again signed `a%2520b`
+    // while the URL carried `a%20b` (SignatureDoesNotMatch on every key
+    // with a space, `+`, `%`, `&` or a non-ASCII character).
+    let canonical_path = sigv4_canonical_uri(raw_path);
+
+    // Build canonical query string. SigV4 requires the query parameters to
+    // appear in alphabetical order in the canonical request; the same string
+    // is reused verbatim for the final presigned URL. With temporary
+    // credentials the session token is carried as `X-Amz-Security-Token`,
+    // which sorts between `X-Amz-Expires` and `X-Amz-SignedHeaders`.
+    let signed_headers = "host";
+    let security_token_param = session_token
+        .map(|t| format!("X-Amz-Security-Token={}&", urlencoding::encode(t)))
+        .unwrap_or_default();
+    let query_params = format!(
+        "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={}&X-Amz-Expires={}&{}X-Amz-SignedHeaders={}",
+        urlencoding::encode(&credential),
+        amz_date,
+        expires,
+        security_token_param,
+        signed_headers
+    );
+
+    // Canonical request
+    let canonical_request = format!(
+        "GET\n{}\n{}\nhost:{}\n\n{}\nUNSIGNED-PAYLOAD",
+        canonical_path, query_params, host, signed_headers
+    );
+
+    let canonical_hash = {
+        let mut hasher = Sha256::new();
+        hasher.update(canonical_request.as_bytes());
+        hex::encode(hasher.finalize())
+    };
+
+    // String to sign
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{}\n{}\n{}",
+        amz_date, credential_scope, canonical_hash
+    );
+
+    // Calculate signature
+    fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
+        mac.update(data);
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_access_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    );
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, b"s3");
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+
+    format!("{}?{}&X-Amz-Signature={}", url, query_params, signature)
+}
+
 /// A single CopyObject that failed, with what the caller needs to tell a
 /// refusal of a request header from every other failure: the HTTP status the
 /// server answered (`None` when no answer came) and its S3 error code.
@@ -968,6 +1490,29 @@ struct CopyFailure {
     error: ProviderError,
     status: Option<StatusCode>,
     code: Option<String>,
+}
+
+/// What the answer to a copy proves.
+#[derive(Debug, PartialEq)]
+enum CopyDone {
+    /// The whole result came: the object is made.
+    Confirmed,
+    /// A 2xx with an empty, cut, unreadable or other body, with what is wrong:
+    /// only the destination can tell whether the object is there.
+    Unconfirmed(String),
+}
+
+/// What the answer to the end of an upload in parts proves.
+#[derive(Debug, PartialEq)]
+enum PartsDone {
+    /// The whole result came: the object is made, with the ETag it names.
+    Confirmed(Option<String>),
+    /// A whole 2xx answer with nothing in it, as some servers send: the
+    /// server took the completion, and did not say what it made.
+    Accepted(String),
+    /// No answer, that of a gateway, or a cut, unreadable or other body, with
+    /// what is wrong: the server may never have made the object.
+    Unconfirmed(String),
 }
 
 impl CopyFailure {
@@ -1111,6 +1656,17 @@ fn names_zero_length(headers: &reqwest::header::HeaderMap) -> bool {
         .is_some_and(|value| value.trim() == "0")
 }
 
+/// What `name/` is on FileLu (see `S3Provider::filelu_name`).
+enum FileluName {
+    Absent,
+    /// The marker of a folder, with its ETag when that names one version.
+    Folder(Option<String>),
+    /// An empty object without the directory content type.
+    EmptyObject,
+    /// An object with bytes.
+    File,
+}
+
 /// A single strong ETag: the value is one quoted string, `"..."`, whose
 /// inner part is non-empty, holds no further quote and no control
 /// characters. `If-Match` compares strong tags only, so a weak tag
@@ -1125,6 +1681,322 @@ fn is_single_strong_etag(value: &str) -> bool {
         return false;
     };
     !inner.is_empty() && !inner.contains('"') && !inner.chars().any(|c| c.is_control())
+}
+
+/// How a rename source was copied, and the ETag its validating HEAD named:
+/// what its delete must still find there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceValidation {
+    /// An empty folder marker, written at the destination as a marker.
+    EmptyMarker(String),
+    /// An object downloaded and uploaded again under the new key, with that
+    /// copy as it was confirmed: it must still be there before the delete.
+    Transferred(TaggedSource, CopyMade),
+    /// An object copied by CopyObject (single or in parts). Its delete is
+    /// checked by a fresh HEAD or listing and sent without `If-Match`, which
+    /// some S3-compatible servers refuse (see `move_objects`).
+    Copied(TaggedSource),
+    /// The same copy on a server that names no single strong ETag: what it
+    /// named instead stands in for the tag, for the source and its copy.
+    CopiedUntagged(ObjectFacts),
+}
+
+/// The ETag a copied source had, and its size when the server names one: what
+/// its copy is checked against before the source is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaggedSource {
+    etag: String,
+    size: Option<u64>,
+}
+
+/// The copy an upload left under the new key of a rename, as the HEAD that
+/// confirmed it named it. Another client can replace it before the source is
+/// deleted, with an object of the same size too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CopyMade {
+    key: String,
+    etag: Option<String>,
+    facts: ObjectFacts,
+    /// How many tags it was stored with.
+    tags: Option<usize>,
+}
+
+impl CopyMade {
+    fn of_head(key: &str, headers: &reqwest::header::HeaderMap) -> Self {
+        Self {
+            key: key.to_string(),
+            etag: single_etag_quoted(headers),
+            facts: ObjectFacts::of_head(headers),
+            tags: tag_count(headers),
+        }
+    }
+
+    /// Whether a later HEAD shows the same copy, `None` when it cannot tell:
+    /// by the ETag, or by the size and the date on a server that names none.
+    fn is_shown_by(&self, headers: &reqwest::header::HeaderMap) -> Option<bool> {
+        let now = Self::of_head(&self.key, headers);
+        match (&self.etag, &now.etag) {
+            (Some(made), Some(now)) => Some(made == now),
+            (Some(_), None) => None,
+            (None, _) if self.facts.differs_from(&now.facts) => Some(false),
+            (None, _) if self.facts.modified.is_some() && self.facts.confirmed_by(&now.facts) => {
+                Some(true)
+            }
+            (None, _) => None,
+        }
+    }
+}
+
+/// Whether the HEAD of a destination shows the copy, asked `elapsed` ago, of
+/// `source`, an object of `size` bytes. The same strong ETag is the same
+/// content, and another MD5 is another content. Any other ETag (a copy made in
+/// parts, or encrypted again) needs a `Last-Modified` no older than the copy,
+/// read against the `Date` of the same answer, so the clock of this computer
+/// does not matter. Both dates are whole seconds, hence the margin.
+fn shows_a_new_copy(
+    destination: &reqwest::header::HeaderMap,
+    size: u64,
+    source: Option<&RemoteEntry>,
+    elapsed: std::time::Duration,
+) -> bool {
+    let facts = ObjectFacts::of_head(destination);
+    if facts.size != Some(size) {
+        return false;
+    }
+    let named = |tag: &str| source.and_then(|source| source.metadata.get(tag));
+    if let Some(now) = single_etag_quoted(destination) {
+        let now = now.trim_matches('"');
+        if named("etag").is_some_and(|etag| etag == now) {
+            return true;
+        }
+        let now_md5 = etag_to_md5(now, response_declares_opaque_etag(destination));
+        if now_md5.is_some() && named("md5").is_some() && now_md5.as_ref() != named("md5") {
+            return false;
+        }
+    }
+    let now = destination
+        .get(reqwest::header::DATE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| DateTime::parse_from_rfc2822(v.trim()).ok())
+        .map(|at| at.timestamp());
+    let (Some(now), Some(modified)) = (now, facts.modified) else {
+        return false;
+    };
+    let longest = i64::try_from(elapsed.as_secs())
+        .unwrap_or(i64::MAX)
+        .saturating_add(2);
+    (-1..=longest).contains(&now.saturating_sub(modified))
+}
+
+/// The ETag S3 gives an object made of `parts`: the MD5 of their MD5s, then
+/// how many they are. `None` when a part has an ETag that is not an MD5 (an
+/// encrypted upload, or a server with tags of its own).
+fn etag_of_parts(parts: &[(u32, String)]) -> Option<String> {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    for (_, etag) in parts {
+        hasher.update(hex::decode(etag_to_md5(etag, false)?).ok()?);
+    }
+    (!parts.is_empty()).then(|| format!("{}-{}", hex::encode(hasher.finalize()), parts.len()))
+}
+
+/// Whether `etag` (without quotes) has the form [`etag_of_parts`] gives.
+fn names_parts(etag: &str) -> bool {
+    etag.split_once('-').is_some_and(|(md5, parts)| {
+        md5.len() == 32
+            && md5.bytes().all(|b| b.is_ascii_hexdigit())
+            && parts.parse::<u32>().is_ok()
+    })
+}
+
+/// Whether the HEAD of a destination shows the object the upload of `parts`
+/// made. The ETag S3 makes of these parts says so, and that of other parts
+/// says it is another object. Any other ETag, or that of an encrypted object
+/// whose ETag is not made of MD5s, proves nothing: the size and the
+/// date then count only with `accepted`, the size of the object and when its
+/// upload was opened, given when the server took the completion. Without that,
+/// another client may have written an object of the same size meanwhile.
+fn shows_the_parts(
+    destination: &reqwest::header::HeaderMap,
+    parts: &[(u32, String)],
+    accepted: Option<(u64, std::time::Instant)>,
+) -> bool {
+    if let (Some(made), Some(now)) = (etag_of_parts(parts), single_etag_quoted(destination)) {
+        let now = now.trim_matches('"');
+        if now.eq_ignore_ascii_case(&made) {
+            return true;
+        }
+        if names_parts(now) && !response_declares_opaque_etag(destination) {
+            return false;
+        }
+    }
+    accepted
+        .is_some_and(|(size, opened)| shows_a_new_copy(destination, size, None, opened.elapsed()))
+}
+
+/// The source of a copy made by an upload, as [`shows_a_new_copy`] compares
+/// it: its size, its ETag, and its MD5 when the ETag is one.
+fn uploaded_source(key: &str, size: u64, etag: &str, opaque: bool) -> RemoteEntry {
+    let mut source = RemoteEntry::file(key.to_string(), format!("/{key}"), size);
+    if let Some(md5) = etag_to_md5(etag, opaque) {
+        source.metadata.insert("md5".to_string(), md5);
+    }
+    source
+        .metadata
+        .insert("etag".to_string(), etag.trim_matches('"').to_string());
+    source
+}
+
+/// What a HEAD or a listing names of an object besides its ETag. A fact the
+/// server leaves out is `None` and is not compared.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ObjectFacts {
+    size: Option<u64>,
+    /// `Last-Modified` in seconds, which HEAD and a listing write in
+    /// different forms.
+    modified: Option<i64>,
+}
+
+impl ObjectFacts {
+    fn of_head(headers: &reqwest::header::HeaderMap) -> Self {
+        let text =
+            |name: reqwest::header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+        Self {
+            size: text(reqwest::header::CONTENT_LENGTH).and_then(|v| v.trim().parse().ok()),
+            modified: text(reqwest::header::LAST_MODIFIED).and_then(crate::parse_remote_mtime),
+        }
+    }
+
+    fn of_listing(size: &str, modified: &str) -> Self {
+        Self {
+            size: size.trim().parse().ok(),
+            modified: crate::parse_remote_mtime(modified),
+        }
+    }
+
+    /// `now` names every fact this one names, with the same value.
+    fn confirmed_by(&self, now: &Self) -> bool {
+        (self.size.is_none() || self.size == now.size)
+            && (self.modified.is_none() || self.modified == now.modified)
+    }
+
+    /// A fact both name has another value: this is not the same object.
+    fn differs_from(&self, now: &Self) -> bool {
+        matches!((self.size, now.size), (Some(before), Some(now)) if before != now)
+            || matches!((self.modified, now.modified), (Some(before), Some(now)) if before != now)
+    }
+}
+
+/// What a listing names of one key besides the key.
+#[derive(Debug, Clone, Default)]
+struct ListedState {
+    etag: Option<String>,
+    facts: ObjectFacts,
+}
+
+impl ListedState {
+    /// `now` is this object, or an older copy of it: the same ETag and size,
+    /// and no later date. FileLu can hold two copies of one name, and a delete
+    /// then takes the newer one and shows the other, dated before it (measured
+    /// live, 2026-12-26). A missing answer says nothing, so it is a no.
+    fn is_copy_or_older(&self, now: &Self) -> bool {
+        let (Some(tag), Some(tag_now)) = (&self.etag, &now.etag) else {
+            return false;
+        };
+        let (Some(then), Some(date_now)) = (self.facts.modified, now.facts.modified) else {
+            return false;
+        };
+        let tag = tag.trim_matches('"');
+        !tag.is_empty()
+            && tag == tag_now.trim_matches('"')
+            && self.facts.size.is_some()
+            && self.facts.size == now.facts.size
+            && date_now <= then
+    }
+}
+
+/// When a request reached the server at the latest, on the server's own clock:
+/// the `Date` of its answer less the time the request took, rounded up.
+fn sent_on_server_clock(
+    headers: &reqwest::header::HeaderMap,
+    took: std::time::Duration,
+) -> Option<i64> {
+    let answered = headers.get(reqwest::header::DATE)?.to_str().ok()?;
+    let took = i64::try_from(took.as_secs()).ok()?;
+    Some(crate::parse_remote_mtime(answered)? - took - 1)
+}
+
+impl SourceValidation {
+    /// The validation of a source copied by CopyObject, from the HEAD that
+    /// came before the copy. The date of a folder marker is left out: a
+    /// server that keeps folders as directories moves it whenever anything
+    /// inside changes.
+    fn of_copied(key: &str, headers: &reqwest::header::HeaderMap) -> Self {
+        let mut facts = ObjectFacts::of_head(headers);
+        if let Some(etag) = single_etag_quoted(headers) {
+            return Self::Copied(TaggedSource {
+                etag,
+                size: facts.size,
+            });
+        }
+        if key.ends_with('/') {
+            facts.modified = None;
+        }
+        Self::CopiedUntagged(facts)
+    }
+
+    fn etag(&self) -> Option<&str> {
+        match self {
+            Self::EmptyMarker(etag) => Some(etag),
+            Self::Transferred(source, _) | Self::Copied(source) => Some(&source.etag),
+            Self::CopiedUntagged(_) => None,
+        }
+    }
+
+    /// The size the source had, when the server named one.
+    fn size(&self) -> Option<u64> {
+        match self {
+            Self::EmptyMarker(_) => Some(0),
+            Self::Transferred(source, _) | Self::Copied(source) => source.size,
+            Self::CopiedUntagged(facts) => facts.size,
+        }
+    }
+
+    /// Whether a listing shows the source as it was before the copy. A `no`
+    /// proves nothing by itself: the key is then read again by HEAD.
+    fn confirmed_by_listing(&self, now: &ListedState) -> bool {
+        match (self, &now.etag) {
+            (Self::CopiedUntagged(before), _) => before.confirmed_by(&now.facts),
+            (tagged, Some(now)) => tagged
+                .etag()
+                .is_some_and(|etag| etag.trim_matches('"') == now.trim_matches('"')),
+            (_, None) => false,
+        }
+    }
+
+    /// A copied object, whose source is read again before its delete.
+    fn is_copy(&self) -> bool {
+        !matches!(self, Self::EmptyMarker(_))
+    }
+
+    /// What the destination holds when the source changed after the HEAD.
+    fn changed_after(&self) -> &'static str {
+        match self {
+            Self::EmptyMarker(_) => {
+                "after it was validated as an empty marker; the conditional delete was refused \
+                 (412), so it was not deleted and the destination holds only the marker copy"
+            }
+            Self::Transferred(..) => {
+                "after it was copied; it was not deleted, and the destination holds the copy \
+                 of the version read before the change"
+            }
+            Self::Copied(_) | Self::CopiedUntagged(_) => {
+                "after it was copied; it was not deleted, and the copy under the new name holds \
+                 the version read before the change, or a mix of both when it was copied in \
+                 parts: compare the two before deleting either"
+            }
+        }
+    }
 }
 
 /// The one strong ETag the headers name, verbatim (quotes included), or
@@ -1217,7 +2089,10 @@ impl S3Provider {
         match result {
             Ok(()) => true,
             Err(error) => {
-                warn!("S3 baseline cache invalidate after complete failed: {error}");
+                warn!(
+                    "S3 baseline cache invalidate after complete failed: {}",
+                    self.in_log(&error)
+                );
                 false
             }
         }
@@ -1440,6 +2315,9 @@ impl S3Provider {
             current_prefix: String::new(),
             connected: false,
             multipart_baselines: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            multipart_starts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            finish_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            finish_dispatched: Arc::new(std::sync::Mutex::new(None)),
             recent_markerless_uploads: Arc::new(std::sync::Mutex::new(HashMap::new())),
             marker_source_validations: HashMap::new(),
             #[cfg(test)]
@@ -1469,6 +2347,14 @@ impl S3Provider {
             force_tigris: false,
             #[cfg(test)]
             force_fastly: false,
+            #[cfg(test)]
+            force_dosya: false,
+            #[cfg(test)]
+            force_vendor_limits: None,
+            #[cfg(test)]
+            force_filelu: false,
+            #[cfg(test)]
+            transfer_temp_dir: None,
             #[cfg(test)]
             force_fastly_label: None,
         })
@@ -1514,6 +2400,15 @@ impl S3Provider {
         // aborted and fell back, and the in-process memory of the refusal does
         // not outlive one CLI invocation.
         if self.is_filebase_endpoint() {
+            return Ok(S3DeltaOutcome::Refused("range_copy_unsupported"));
+        }
+        // The vendor table: no multipart at all (Telnyx eu-central-1), or no
+        // server-side copy of any kind (Telnyx, Altare), so no UploadPartCopy.
+        let limits = self.vendor_limits();
+        if !limits.multipart {
+            return Ok(S3DeltaOutcome::Refused("multipart_unsupported"));
+        }
+        if !limits.server_copy {
             return Ok(S3DeltaOutcome::Refused("range_copy_unsupported"));
         }
         let identity = self.endpoint_identity();
@@ -1716,7 +2611,7 @@ impl S3Provider {
         // Also invalidate when an eligible object is replaced with a small one.
         let cache_key = self.delta_baseline_key(key);
         if let Err(error) = store.invalidate(cache_key.clone()).await {
-            warn!("S3 baseline cache unavailable: {error}");
+            warn!("S3 baseline cache unavailable: {}", self.in_log(&error));
             return None;
         }
         self.note_delta_baseline_settled(&cache_key);
@@ -1736,7 +2631,7 @@ impl S3Provider {
                 .await
             {
                 // Cache failure never turns a successful upload into a retry.
-                warn!("S3 baseline cache write failed: {error}");
+                warn!("S3 baseline cache write failed: {}", self.in_log(&error));
             } else {
                 self.note_delta_baseline_settled(&cache_key);
             }
@@ -1894,6 +2789,11 @@ impl S3Provider {
         let missing_token = retired.lost;
         drop(retired);
         drop(temporary);
+        // Where the access key id is itself a secret (Telnyx: the account API
+        // key), an error that echoes it (`InvalidAccessKeyId`) must not.
+        if self.vendor_limits().access_key_is_secret && !self.config.access_key_id.is_empty() {
+            sent.push(self.config.access_key_id.clone());
+        }
         SentSecrets {
             values: sent,
             missing_token,
@@ -2104,6 +3004,34 @@ impl S3Provider {
         }
     }
 
+    /// Refuses a profile with no endpoint whose region is `auto` or empty.
+    /// `endpoint()` then builds `https://s3.{region}.amazonaws.com`, which is
+    /// only a host for real AWS regions: every S3-compatible service (R2,
+    /// Backblaze B2, MinIO, Storj, ...) needs its endpoint, and the fallback
+    /// surfaced as an opaque DNS error on `s3.auto.amazonaws.com`. Called by
+    /// `connect` and by `discover_buckets`, which runs before any connect
+    /// (the Quick Connect Fetch on an R2 form whose Account ID was empty).
+    fn require_endpoint_for_placeholder_region(&self) -> Result<(), ProviderError> {
+        let endpoint_missing = self
+            .config
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty();
+        let region = self.config.region.trim();
+        if endpoint_missing && (region.is_empty() || region.eq_ignore_ascii_case("auto")) {
+            return Err(ProviderError::InvalidConfig(
+                "S3 endpoint required: this profile has no endpoint and the region is \
+                 'auto'/empty (which has no AWS endpoint). Set the Endpoint field (for \
+                 Cloudflare R2, fill in the Account ID; for Backblaze B2, e.g. \
+                 s3.<region>.backblazeb2.com), or use the native provider preset."
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The bucket as URL path data, for path-style URLs and
     /// `x-amz-copy-source`. S3-compatible gateways accept names AWS refuses
     /// (#1461: "KDE's Kate Settings"), and there a raw `#` would cut the path,
@@ -2166,6 +3094,10 @@ impl S3Provider {
     /// keys double-UTF-8-encoded while storing and serving them correctly, so
     /// listings from this endpoint go through `repair_double_utf8_key`.
     fn is_filelu_s3_endpoint(&self) -> bool {
+        #[cfg(test)]
+        if self.force_filelu {
+            return true;
+        }
         self.config
             .endpoint
             .as_deref()
@@ -2463,6 +3395,42 @@ impl S3Provider {
         self.config.endpoint.as_deref().is_some_and(is_tigris_host)
     }
 
+    /// What a Tigris session says at connect when the profile carries a
+    /// server-side encryption setting. Tigris encrypts every object at rest
+    /// and takes no SSE request header, so `append_upload_headers` sends
+    /// none there: an upload or a copy that succeeds did not apply the
+    /// setting, and the user is told so instead of finding out from the
+    /// object. `None` on every other endpoint, and with no SSE setting.
+    fn ignored_sse_notice(&self) -> Option<String> {
+        if !self.is_tigris_endpoint() {
+            return None;
+        }
+        match self.config.sse_mode.as_deref() {
+            Some("aws:kms") => Some(
+                "Tigris: this profile asks for SSE-KMS, which Tigris does not apply. Uploads \
+                 and copies are stored with Tigris' own encryption at rest, not with the \
+                 chosen KMS key."
+                    .to_string(),
+            ),
+            Some("AES256") => Some(
+                "Tigris: this profile asks for SSE-S3 (AES256), a setting Tigris does not \
+                 take. Every object is stored with Tigris' own encryption at rest."
+                    .to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Report [`Self::ignored_sse_notice`] for a session that just connected:
+    /// the GUI shows it as a toast and a log line, the CLI on stderr, MCP in
+    /// the tool result.
+    fn report_ignored_sse_setting(&self) {
+        if let Some(message) = self.ignored_sse_notice() {
+            warn!("[S3] {message}");
+            crate::providers::report_warning(message);
+        }
+    }
+
     /// Detect Fastly Object Storage: a host that ends in
     /// `.object.fastlystorage.app` on a domain boundary, never a substring.
     /// Host-parsed so a profile saved from the "Custom S3" form gets the same
@@ -2473,6 +3441,36 @@ impl S3Provider {
             return true;
         }
         self.config.endpoint.as_deref().is_some_and(is_fastly_host)
+    }
+
+    /// Detect the S3 gateway of Dosya, by exact host.
+    fn is_dosya_endpoint(&self) -> bool {
+        #[cfg(test)]
+        if self.force_dosya {
+            return true;
+        }
+        self.config.endpoint.as_deref().is_some_and(is_dosya_host)
+    }
+
+    /// Whether `prefix` (with its slash) is a folder of a Dosya workspace.
+    /// Its listings show no folder that holds no file, and its HEAD does.
+    /// Always false on another endpoint.
+    async fn is_dosya_folder(&self, prefix: &str) -> Result<bool, ProviderError> {
+        if !self.is_dosya_endpoint() {
+            return Ok(false);
+        }
+        let response = self.s3_request(Method::HEAD, prefix, None, None).await?;
+        match response.status() {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            // Read as "no folder", a refused or failed check would let a
+            // move or a delete go on and report the folder as gone.
+            status => Err(ProviderError::ServerError(format!(
+                "checking whether {} is a Dosya folder failed (HTTP {status}): nothing more was \
+                 changed",
+                shown_path(prefix, &self.sent_secrets())
+            ))),
+        }
     }
 
     /// The Fastly region label of the endpoint when it differs from the
@@ -2539,18 +3537,53 @@ impl S3Provider {
             .map_err(|error| ProviderError::ServerError(error.to_string()))
     }
 
-    /// Fastly Object Storage answers 501 NotImplemented to `GetBucketVersioning`
-    /// (Tier 0, 2026-11-06), so every version call is refused here as "not
-    /// supported", the same answer the capability flag gives, instead of
-    /// surfacing the 501 as a server error. The GUI, CLI and MCP already check
-    /// `supports_versions` first; this covers a direct trait call.
-    fn reject_fastly_versioning(&self) -> Result<(), ProviderError> {
-        if self.is_fastly_endpoint() {
-            return Err(ProviderError::NotSupported(
-                "Fastly Object Storage does not support object versioning".to_string(),
-            ));
+    /// Detect Neon Object Storage (`<branch>.storage.<cell>.<region>.aws.neon.tech`)
+    /// through the shared host table, so a profile saved from the "Custom S3"
+    /// form gets the same behaviour as the preset and a lookalike host does not.
+    fn is_neon_endpoint(&self) -> bool {
+        self.config.endpoint.as_deref().is_some_and(|endpoint| {
+            crate::bridge_shared::map_s3_provider_from_endpoint(endpoint.trim()) == "neon-s3"
+        })
+    }
+
+    /// The service behind the endpoint when it keeps no object versions, `None`
+    /// for every other endpoint. [`Self::reject_missing_versioning`] and
+    /// `supports_versions` both read this, so a service cannot lose its
+    /// version functions in one place and keep them in the other.
+    ///
+    /// - MEGA S4 marks `versionId` as not supported on object reads and
+    ///   deletes, and documents no versioning operation (s4-specs, 2026-12-23).
+    /// - Filebase answers `GetBucketVersioning` only: `ListObjectVersions` is
+    ///   not supported (compatibility matrix, 2026-12-23).
+    /// - Fastly Object Storage sends 501 NotImplemented to
+    ///   `GetBucketVersioning` (Tier 0, 2026-11-06).
+    /// - Neon lists one `null` version for every object, also after an
+    ///   overwrite (2026-12-22), which reads as a history.
+    fn service_without_versions(&self) -> Option<&'static str> {
+        if self.is_mega_s4_endpoint() {
+            Some("MEGA S4")
+        } else if self.is_filebase_endpoint() {
+            Some("Filebase")
+        } else if self.is_fastly_endpoint() {
+            Some("Fastly Object Storage")
+        } else if self.is_neon_endpoint() {
+            Some("Neon Object Storage")
+        } else {
+            None
         }
-        Ok(())
+    }
+
+    /// Refuse a version call as "not supported", the answer the capability flag
+    /// gives, on a service that keeps no versions. The file menu and the CLI
+    /// `versions` commands check `supports_versions` first; this covers the
+    /// trash views and the agent tools, which call the provider directly.
+    fn reject_missing_versioning(&self) -> Result<(), ProviderError> {
+        match self.service_without_versions() {
+            Some(service) => Err(ProviderError::NotSupported(format!(
+                "{service} does not support object versioning"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Whether a server-side copy of `source_size` bytes is composed as a
@@ -2587,18 +3620,42 @@ impl S3Provider {
 
         match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
-            status => Err(ProviderError::ServerError(format!(
-                "mkdir marker PUT failed with status: {}",
-                status
-            ))),
+            // Edge Storage cannot hold a key and keys under it, so it answers
+            // 400 to the marker of a folder that holds something. That folder
+            // exists, and the marker says nothing more: every other service
+            // answers 200 to the same request. A name taken by a file is
+            // named as such, and any other 400 stays the error it is.
+            StatusCode::BAD_REQUEST
+                if matches!(
+                    self.list_keys_with_prefix_up_to(marker, Some(1)).await,
+                    Ok(keys) if !keys.is_empty()
+                ) =>
+            {
+                Ok(())
+            }
+            status => {
+                if status == StatusCode::BAD_REQUEST {
+                    if let Err(taken @ ProviderError::InvalidPath(_)) = self
+                        .reject_file_blocking_folder(marker.trim_end_matches('/'))
+                        .await
+                    {
+                        return Err(taken);
+                    }
+                }
+                Err(ProviderError::ServerError(format!(
+                    "mkdir marker PUT failed with status: {}",
+                    status
+                )))
+            }
         }
     }
 
     /// The fallback marker PUT for a refused CopyObject: the same zero-byte
     /// body as [`Self::put_folder_marker`], but signed with the copy
-    /// operation's configured upload headers (SSE-KMS and key id, storage
-    /// class, ACL), so a bucket policy that requires them accepts the
-    /// marker too. `mkdir` keeps the plain marker PUT.
+    /// operation's configured upload headers (SSE-KMS and key id where the
+    /// endpoint takes them, storage class, ACL), so a bucket policy that
+    /// requires them accepts the marker too. `mkdir` keeps the plain marker
+    /// PUT.
     async fn put_folder_marker_as_copy(&mut self, marker: &str) -> Result<(), ProviderError> {
         let mut headers = HashMap::new();
         self.append_upload_headers(&mut headers);
@@ -2659,14 +3716,25 @@ impl S3Provider {
     /// and the object is preserved with an incomplete-rename error instead
     /// of being deleted uncopied. Only the 412 confirms preservation: an
     /// unanswered DELETE may still have deleted server-side, so a transport
-    /// failure is reported as unconfirmed, never as "kept".
-    async fn delete_if_match(&mut self, key: &str, etag: &str) -> Result<(), ProviderError> {
+    /// failure is reported as unconfirmed, never as "kept". Without
+    /// `conditional` the DELETE is plain: the caller has just read the key.
+    async fn delete_if_match(
+        &mut self,
+        key: &str,
+        validation: &SourceValidation,
+        conditional: bool,
+    ) -> Result<StatusCode, ProviderError> {
         // A rename deletes listed keys, whose names can repeat this
         // session's token: the errors name the key without it.
         let sent = self.sent_secrets();
         let shown = listed_key_text(key, &sent);
+        let condition = validation
+            .etag()
+            .filter(|_| conditional)
+            .map(|etag| ("if-match", etag));
+        let headers: &[(&str, &str)] = condition.as_slice();
         let response = self
-            .s3_request_ext(Method::DELETE, key, None, None, &[("if-match", etag)])
+            .s3_request_ext(Method::DELETE, key, None, None, headers)
             .await
             .map_err(|e| {
                 let e = listed_key_cause_text(&e, &sent);
@@ -2677,36 +3745,193 @@ impl S3Provider {
                 ))
             })?;
 
-        match response.status() {
-            StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::ACCEPTED => Ok(()),
-            StatusCode::PRECONDITION_FAILED => Err(ProviderError::Other(format!(
-                "rename source {shown} changed after it was validated as an empty marker; \
-                 the conditional delete was refused (412), so it was not deleted and \
-                 the destination holds only the marker copy"
+        Ok(response.status())
+    }
+
+    /// The delete a rename runs on its source: bound to what the HEAD before
+    /// the copy named of it, plain when nothing was recorded.
+    async fn delete_rename_source(&mut self, path: &str) -> Result<(), ProviderError> {
+        let key = path.trim_start_matches('/');
+        match self.marker_source_validations.remove(key) {
+            Some(validation) => self.delete_validated_source(key, &validation).await,
+            None => self.delete(path).await,
+        }
+    }
+
+    /// Read the copy of a transferred object right before its source is
+    /// deleted: another client may have replaced or removed it since it was
+    /// confirmed, and then the source is the only one left. No request makes
+    /// the delete of one key depend on another, so a write between this read
+    /// and the delete is not seen.
+    async fn check_copy_still_there(
+        &self,
+        key: &str,
+        copy: &CopyMade,
+    ) -> Result<(), ProviderError> {
+        let sent = self.sent_secrets();
+        let kept = |what: String| {
+            ProviderError::Other(format!(
+                "{} was copied to {}, but {what}, so the source was not deleted: compare the two \
+                 before deleting either",
+                listed_key_text(key, &sent),
+                listed_key_text(&copy.key, &sent)
+            ))
+        };
+        match self.s3_request(Method::HEAD, &copy.key, None, None).await {
+            Ok(response) if response.status() == StatusCode::OK => {
+                match copy.is_shown_by(response.headers()) {
+                    Some(true) => Ok(()),
+                    Some(false) => Err(kept("another object has taken its place there".into())),
+                    None => Err(kept(
+                        "the answer to a new check does not say whether the copy is still there"
+                            .into(),
+                    )),
+                }
+            }
+            Ok(response) if response.status() == StatusCode::NOT_FOUND => {
+                Err(kept("the copy is no longer there".into()))
+            }
+            Ok(response) => Err(kept(format!(
+                "a new check of the copy answered HTTP {}",
+                response.status()
             ))),
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(shown)),
-            // Like an unanswered request, a 5xx may already have deleted the
-            // object server-side: only the 412 confirms preservation, so a
-            // server error is reported as unconfirmed, never as "kept".
-            status if status.is_server_error() => Err(ProviderError::Other(format!(
-                "deleting {shown} is unconfirmed: the server answered {status}, so it may \
-                 already have deleted it; inspect both folders before retrying"
-            ))),
-            status => Err(ProviderError::ServerError(format!(
-                "Delete failed with status: {}",
-                status
+            Err(e) => Err(kept(format!(
+                "the copy could not be checked again ({})",
+                listed_key_cause_text(&e, &sent)
             ))),
         }
     }
 
-    /// The delete a rename runs on its source: bound to the validated marker
-    /// ETag when the copy fell back to a marker PUT, plain otherwise.
-    async fn delete_rename_source(&mut self, path: &str) -> Result<(), ProviderError> {
-        let key = path.trim_start_matches('/');
-        match self.marker_source_validations.remove(key) {
-            Some(etag) => self.delete_if_match(key, &etag).await,
-            None => self.delete(path).await,
+    /// Delete a rename source, only while it is still the object its
+    /// validating HEAD named, and for a transferred one only while its copy is
+    /// still there. It is read again first, so a server that
+    /// ignores `If-Match` still keeps a version written during the copy; the
+    /// DELETE then carries the ETag, so one that honors it refuses a write
+    /// landing after that read too. One that answers 501, for a condition it
+    /// does not implement, deleted nothing, and the source stays: a delete
+    /// without the condition could remove a version written after the read.
+    /// A copy by CopyObject goes without `If-Match`, which some servers
+    /// refuse.
+    async fn delete_validated_source(
+        &mut self,
+        key: &str,
+        validation: &SourceValidation,
+    ) -> Result<(), ProviderError> {
+        if let SourceValidation::Transferred(_, copy) = validation {
+            self.check_copy_still_there(key, copy).await?;
         }
+        if !self.rename_source_is_unchanged(key, validation).await? {
+            return Ok(());
+        }
+        let conditional = matches!(
+            validation,
+            SourceValidation::EmptyMarker(_) | SourceValidation::Transferred(..)
+        );
+        let status = self.delete_if_match(key, validation, conditional).await?;
+        let sent = self.sent_secrets();
+        let shown = listed_key_text(key, &sent);
+        if conditional && status == StatusCode::NOT_IMPLEMENTED {
+            let copy = match validation {
+                SourceValidation::Transferred(_, copy) => listed_key_text(&copy.key, &sent),
+                _ => "the new folder".to_string(),
+            };
+            return Err(ProviderError::Other(format!(
+                "{shown} was copied to {copy}, but the original was not deleted: this server \
+                 cannot delete an object only while it is unchanged (HTTP 501). If the copy is \
+                 good, delete the original yourself"
+            )));
+        }
+        match rename_source_delete_outcome(status, shown, validation) {
+            // Removed between that HEAD and the DELETE: the destination holds
+            // the copy and the source is gone, which is the rename done.
+            Err(ProviderError::NotFound(_)) if validation.is_copy() => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Read a rename source right before its delete: `true` while it is the
+    /// object that was copied, `false` when it is gone, an error when it
+    /// changed or cannot be read.
+    async fn rename_source_is_unchanged(
+        &mut self,
+        key: &str,
+        validation: &SourceValidation,
+    ) -> Result<bool, ProviderError> {
+        let sent = self.sent_secrets();
+        let shown = listed_key_text(key, &sent);
+        // Only an answer that names another object proves a change. One
+        // that cannot be read proves nothing either way: the source is
+        // kept, and the message says the state is unknown.
+        let unverified = |cause: String| {
+            ProviderError::Other(format!(
+                "rename source {shown} could not be checked again before its delete \
+                 ({cause}), so it was not deleted: the destination holds a copy of it, but \
+                 whether the source changed since is unknown; compare the two before \
+                 deleting either"
+            ))
+        };
+        match self.s3_request(Method::HEAD, key, None, None).await {
+            Ok(response) if response.status() == StatusCode::OK => {
+                let changed = || {
+                    ProviderError::Other(format!(
+                        "rename source {shown} changed {}",
+                        match validation {
+                            SourceValidation::EmptyMarker(_) =>
+                                "after it was validated as an empty marker, so it was not deleted \
+                                 and the destination holds only the marker copy",
+                            copied => copied.changed_after(),
+                        }
+                    ))
+                };
+                let now = match validation {
+                    SourceValidation::CopiedUntagged(before) => {
+                        let now = ObjectFacts::of_head(response.headers());
+                        return if before.differs_from(&now) {
+                            Err(changed())
+                        } else if before.confirmed_by(&now) {
+                            Ok(true)
+                        } else {
+                            Err(unverified(
+                                "the answer no longer names its size or its date".into(),
+                            ))
+                        };
+                    }
+                    SourceValidation::Copied(_) => single_etag_quoted(response.headers()),
+                    _ => single_strong_etag(response.headers()),
+                };
+                match now {
+                    Some(now) if Some(now.as_str()) == validation.etag() => Ok(true),
+                    Some(_) => Err(changed()),
+                    None => Err(unverified("the answer has no single strong ETag".into())),
+                }
+            }
+            // Another client removed it after the copy: the destination
+            // holds the copy and the source is gone, which is the rename
+            // done. A folder rename goes on with the other keys.
+            Ok(response) if response.status() == StatusCode::NOT_FOUND => Ok(false),
+            Ok(response) => Err(unverified(format!("HTTP {}", response.status()))),
+            Err(e) => Err(unverified(listed_key_cause_text(&e, &sent))),
+        }
+    }
+
+    /// [`SourceValidation::of_copied`], refused when the HEAD of the source
+    /// named nothing to compare: its delete could not tell the object that
+    /// was copied from one written since, so a rename copies nothing of it.
+    fn rename_source_validation(
+        &self,
+        key: &str,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Result<SourceValidation, ProviderError> {
+        let validation = SourceValidation::of_copied(key, headers);
+        if validation == SourceValidation::CopiedUntagged(ObjectFacts::default()) {
+            return Err(ProviderError::Other(format!(
+                "the server names no usable ETag, size or date for {}, so nothing could show \
+                 whether it changes before its delete: it was left where it is. Copy it, check \
+                 the copy, then delete the original",
+                listed_key_text(key, &self.sent_secrets())
+            )));
+        }
+        Ok(validation)
     }
 
     /// Copy after the caller has prepared the source. Rename also classifies
@@ -2714,11 +3939,13 @@ impl S3Provider {
     /// `record_validation` binds the marker ETag only for rename/move flows,
     /// whose follow-up delete consumes the entry; a plain copy leaves the map
     /// untouched so a later rename is never bound to a stale validation.
+    /// A Stop asked of `observer` during the HEAD starts no copy.
     async fn copy_prepared_source(
         &mut self,
         from: &str,
         to: &str,
         record_validation: bool,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<(), ProviderError> {
         // HEAD source up front so we know whether to take the single-PUT
         // CopyObject path or compose the copy as a multipart sequence of
@@ -2727,30 +3954,931 @@ impl S3Provider {
         // surfaces a `NotFound` immediately on ordinary S3 instead of waiting
         // for the PUT to fail downstream. The caller has already waited for
         // write-back on the Filen Desktop preset. HEAD transfers headers only.
-        let source_meta = self.stat(from).await?;
-        self.copy_with_source_meta(from, to, record_validation, source_meta)
+        let (source_meta, headers) = self.stat_with_headers(from).await?;
+        stop_before_write(observer)?;
+        let copied = if record_validation {
+            Some(self.rename_source_validation(from.trim_start_matches('/'), &headers)?)
+        } else {
+            None
+        };
+        self.copy_with_source_meta(from, to, copied, source_meta, observer)
             .await
     }
 
+    /// Whether the copy of `from` has the size its source had: a shorter copy
+    /// would otherwise become the only one. `copied` is the size named for
+    /// the copy, `None` when the server names none.
+    fn check_copy_size(&self, from: &str, copied: Option<u64>) -> Result<(), ProviderError> {
+        let key = from.trim_start_matches('/');
+        let source = self
+            .marker_source_validations
+            .get(key)
+            .and_then(SourceValidation::size);
+        self.check_size_of_copy(key, source, copied)
+    }
+
+    fn check_size_of_copy(
+        &self,
+        key: &str,
+        source: Option<u64>,
+        copied: Option<u64>,
+    ) -> Result<(), ProviderError> {
+        match (source, copied) {
+            (Some(size), Some(copied)) if size != copied => Err(ProviderError::Other(format!(
+                "the copy of {} does not have the size of its source ({copied} bytes, the source \
+                 {size}), so the source was not deleted: check the copy and remove it before \
+                 trying again",
+                listed_key_text(key, &self.sent_secrets())
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::check_copy_size`] for a folder rename, before any original is
+    /// deleted, and again before a second delete: `sources` are the copied
+    /// keys with the size each had. One listing of the destination answers for
+    /// all of them, and a copy it does not show with the size expected is read
+    /// by HEAD.
+    async fn check_folder_copies(
+        &self,
+        sources: Vec<(String, Option<u64>)>,
+        prefix: &str,
+        to_prefix: &str,
+    ) -> Result<(), ProviderError> {
+        let mut copies = Vec::new();
+        for (key, size) in sources {
+            // An empty marker holds nothing to lose, and some servers never
+            // show the copy of one.
+            if !(key.ends_with('/') && size == Some(0)) {
+                let copy = key.replacen(prefix, to_prefix, 1);
+                copies.push((key, copy, size));
+            }
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let listed: HashMap<String, ListedState> = self
+            .list_tagged_keys_with_prefix(to_prefix)
+            .await?
+            .into_iter()
+            .collect();
+        for (key, copy, size) in copies {
+            let shown = listed.get(&copy).map(|now| now.facts.size);
+            if shown.is_some_and(|now| size.is_none() || now == size) {
+                continue;
+            }
+            let copied = self.verify_copy_target_exists(&copy).await?;
+            self.check_size_of_copy(&key, size, copied)?;
+        }
+        Ok(())
+    }
+
+    /// The download behind `download_with_size_hint`. With `pin` (the ETag a
+    /// rename by transfer read before it) it is one GET bound to that ETag:
+    /// `If-Match`, and the ETag of the answer compared, since a server that
+    /// ignores `If-Match` still names what it sends. Another object sets
+    /// `moved` and fails before a byte is written. The pin is an argument,
+    /// never provider state, so a rename cancelled midway leaves nothing
+    /// behind for the next download.
+    async fn download_bound(
+        &mut self,
+        remote_path: &str,
+        local_path: &str,
+        size_hint: Option<u64>,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+        pin: Option<&str>,
+        moved: &mut bool,
+    ) -> Result<(), ProviderError> {
+        if !self.connected {
+            return Err(ProviderError::NotConnected);
+        }
+
+        self.download_time.begin();
+        let key = remote_path.trim_start_matches('/');
+
+        // U-13 Phase 1: multi-thread chunk-parallel download.
+        // Engaged only when:
+        //   1. user opted in (`set_multi_thread_download(streams >= 2, ...)`),
+        //   2. HEAD succeeds and reports a known content length,
+        //   3. file size meets the configured cutoff,
+        //   4. server advertises Accept-Ranges (or omits it, since S3 supports
+        //      ranges by default: only an explicit "none" disables it).
+        // On any HEAD-side problem we fall through to the single-stream path so
+        // a one-off mismatch never fails an otherwise downloadable transfer.
+        let on_progress = if pin.is_none()
+            && self.multi_thread_streams >= 2
+            && !self.download_time.is_refused()
+            && !super::multi_thread::size_hint_rules_out_ranges(size_hint, self.multi_thread_cutoff)
+        {
+            match self.s3_request(Method::HEAD, key, None, None).await {
+                Ok(head) if head.status() == StatusCode::OK => {
+                    // The Content-Length header, not `content_length()`: on a
+                    // HEAD response that is the body's size hint, always 0, so
+                    // every file fell under the cutoff and went single-stream.
+                    let size = head
+                        .headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .unwrap_or(0);
+                    // Every range GET is pinned to this ETag with `If-Match`:
+                    // the workers issue independent requests, and an object
+                    // replaced between them by one of the same size would
+                    // otherwise pass every byte count and commit a file made
+                    // of two versions. Without a validator the split is not
+                    // attempted at all.
+                    let opaque_etag = response_declares_opaque_etag(head.headers());
+                    let validator = head
+                        .headers()
+                        .get(reqwest::header::ETAG)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|v| v.trim().to_string())
+                        // A weak tag is not usable: `If-Match` compares
+                        // strongly, so it would refuse every window.
+                        .filter(|v| !v.is_empty() && !v.starts_with("W/"));
+                    let accepts_ranges = head
+                        .headers()
+                        .get("accept-ranges")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| !s.eq_ignore_ascii_case("none"))
+                        .unwrap_or(true);
+                    if accepts_ranges {
+                        // R21: the provider gate method (shared planner:
+                        // explicit cutoff + provider floor, 16 clamp, 1 MiB
+                        // minimum window) decides, so the single-file path
+                        // agrees with batch and pget.
+                        let planned = self.planned_download_segments(size);
+                        if planned >= 2 {
+                            if let Some(etag) = validator {
+                                let (attempt_progress, fallback_progress) =
+                                    super::multi_thread::share_progress(on_progress);
+                                let content_md5 = etag_to_md5(&etag, opaque_etag);
+                                let mut outcome = self
+                                    .download_multi_thread(
+                                        key,
+                                        local_path,
+                                        size,
+                                        etag.clone(),
+                                        true,
+                                        None,
+                                        attempt_progress,
+                                    )
+                                    .await;
+                                // A gateway that refuses If-Match on an object
+                                // that did not change: the windows are read once
+                                // more, for this file only and with no pin, and
+                                // the HEAD after them compares entity tag and
+                                // size, as for a gateway that ignores the header.
+                                let fallback_progress = match outcome {
+                                    Err(e @ ProviderError::PinRefused(_)) => {
+                                        warn!(
+                                            "S3: {}; reading the windows again without If-Match",
+                                            self.in_log(&e)
+                                        );
+                                        let (retry_progress, rest) =
+                                            super::multi_thread::share_progress(fallback_progress);
+                                        outcome = self
+                                            .download_multi_thread(
+                                                key,
+                                                local_path,
+                                                size,
+                                                etag,
+                                                false,
+                                                content_md5.as_deref(),
+                                                retry_progress,
+                                            )
+                                            .await;
+                                        rest
+                                    }
+                                    other => {
+                                        outcome = other;
+                                        fallback_progress
+                                    }
+                                };
+                                match outcome {
+                                    Ok(()) => return Ok(()),
+                                    Err(
+                                        e @ (ProviderError::ParallelRefused(_)
+                                        | ProviderError::PinRefused(_)),
+                                    ) => {
+                                        // Refused, not failed: the object moved
+                                        // while the windows were reading it, and a
+                                        // single stream reads one consistent view,
+                                        // reporting through the half of the
+                                        // progress callback that stayed here.
+                                        warn!(
+                                            "S3: {}; downloading on a single stream",
+                                            self.in_log(&e)
+                                        );
+                                        super::multi_thread::report_download_fallback(
+                                            "S3 could not read ranges from one confirmed object version",
+                                        );
+                                        // A copy with the parallel path off, rather
+                                        // than a size hint that lies about the
+                                        // object: the clone shares the HTTP client
+                                        // and the credentials.
+                                        let mut single = self.clone();
+                                        single.multi_thread_streams = 1;
+                                        single.download_time = self.download_time.share();
+                                        let result = single
+                                            .download_with_size_hint(
+                                                remote_path,
+                                                local_path,
+                                                size_hint,
+                                                fallback_progress,
+                                            )
+                                            .await;
+                                        self.download_time.refused();
+                                        return result;
+                                    }
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                            warn!(
+                            "S3 multi-thread download disabled: no strong ETag on the HEAD of {}, so ranges cannot be pinned to one version",
+                            self.in_log(key)
+                        );
+                            super::multi_thread::report_download_fallback(
+                                "S3 did not provide a strong ETag to pin the ranges",
+                            );
+                        }
+                    }
+                    if !accepts_ranges {
+                        warn!(
+                            "S3 multi-thread download disabled: server advertised Accept-Ranges: none for {}",
+                            self.in_log(key)
+                        );
+                        if self.planned_download_segments(size) >= 2 {
+                            super::multi_thread::report_download_fallback(
+                                "S3 advertised Accept-Ranges: none",
+                            );
+                        }
+                    }
+                    on_progress
+                }
+                Ok(other) => {
+                    super::multi_thread::report_download_fallback(&format!(
+                        "the S3 HEAD probe was refused (HTTP {})",
+                        other.status().as_u16()
+                    ));
+                    debug!(
+                        "S3 multi-thread HEAD probe returned {} for {}, falling back to single-stream",
+                        other.status(),
+                        self.in_log(key)
+                    );
+                    on_progress
+                }
+                Err(e) => {
+                    super::multi_thread::report_download_fallback("the S3 HEAD probe failed");
+                    debug!(
+                        "S3 multi-thread HEAD probe failed for {}: {}, falling back to single-stream",
+                        self.in_log(key),
+                        self.in_log(&e)
+                    );
+                    on_progress
+                }
+            }
+        } else {
+            on_progress
+        };
+
+        // DL-01: Retry handled by s3_request → send_with_retry (429, 5xx).
+        // A 404 of a key this session just uploaded is waited out separately:
+        // rclone's write-back hides the object for a few seconds.
+        let response = match pin {
+            Some(etag) => {
+                let response = self
+                    .s3_request_ext(Method::GET, key, None, None, &[("if-match", etag)])
+                    .await?;
+                // A server that ignores `If-Match` still names what it sends.
+                // Only a 412 or another ETag proves a change: an answer with
+                // no single strong ETag proves nothing either way, and is
+                // refused as unverifiable, not reported as a change.
+                let shown = || shown_path(remote_path, &self.sent_secrets());
+                if response.status() == StatusCode::PRECONDITION_FAILED {
+                    *moved = true;
+                    return Err(ProviderError::Other(format!(
+                        "{} is no longer the object its ETag named",
+                        shown()
+                    )));
+                }
+                if response.status() == StatusCode::OK {
+                    match single_strong_etag(response.headers()) {
+                        Some(read) if read == etag => {}
+                        Some(_) => {
+                            *moved = true;
+                            return Err(ProviderError::Other(format!(
+                                "{} is no longer the object its ETag named",
+                                shown()
+                            )));
+                        }
+                        None => {
+                            return Err(ProviderError::NotSupported(format!(
+                                "the download of {} names no single strong ETag, so its bytes \
+                                 cannot be bound to the version the rename read: nothing was \
+                                 copied or deleted",
+                                shown()
+                            )));
+                        }
+                    }
+                }
+                response
+            }
+            None => self.get_after_own_markerless_upload(key).await?,
+        };
+
+        match response.status() {
+            StatusCode::OK => {
+                let total_size = response.content_length().unwrap_or(0);
+
+                // H-01: Streaming download: write chunks as they arrive (atomic)
+                let read_time = Self::object_time(response.headers());
+                let mut stream = response.bytes_stream();
+                let mut atomic = super::atomic_write::AtomicFile::new(local_path)
+                    .await
+                    .map_err(ProviderError::IoError)?;
+                let mut downloaded: u64 = 0;
+
+                while let Some(chunk) = stream.next().await {
+                    let chunk =
+                        chunk.map_http_err(|e| ProviderError::TransferFailed(e.to_string()))?;
+                    crate::transfer_dag::throttle::charge(
+                        crate::transfer_dag::governor::TransferDirection::Download,
+                        chunk.len() as u64,
+                    )
+                    .await;
+                    atomic
+                        .write_all(&chunk)
+                        .await
+                        .map_err(|e| ProviderError::TransferFailed(e.to_string()))?;
+                    downloaded += chunk.len() as u64;
+                    if let Some(ref progress) = on_progress {
+                        progress(downloaded, total_size);
+                    }
+                }
+                atomic.commit().await.map_err(|e| {
+                    ProviderError::TransferFailed(format!("Failed to finalize download: {}", e))
+                })?;
+
+                self.download_time.read(read_time);
+                Ok(())
+            }
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(remote_path.to_string())),
+            status => Err(ProviderError::TransferFailed(format!(
+                "Download failed with status: {}",
+                status
+            ))),
+        }
+    }
+
+    /// The copy for a vendor without server-side copy (Telnyx, Altare), or
+    /// one that answered the copy request with 501: the object comes down to
+    /// a temporary file, by one GET bound to the source ETag and checked
+    /// against it when that ETag is the content MD5 (so a corrupt read fails
+    /// here), and goes up again under the new key with the content type, the
+    /// metadata (the modification time is part of it) and the tags of the
+    /// source. The tags go with the upload: written on their own afterwards,
+    /// they could land on an object another client put there meanwhile. The
+    /// answer to the upload is not the proof that it was stored: the
+    /// destination is read back and must show the new copy
+    /// ([`Self::confirm_copy_made`]), with as many tags as the source, before
+    /// the caller hears that the copy exists, because a rename deletes its
+    /// source right after, and a replace finds an older object there.
+    ///
+    /// Only a rename comes here, and it deletes the source afterwards: the
+    /// source ETag is read before the download and recorded, so that delete
+    /// finds the same object or keeps it (a version written during the copy
+    /// is never deleted uncopied). A source without one strong ETag cannot
+    /// be proven unchanged, so it is not copied at all. A Stop asked of
+    /// `observer` before the download or during it uploads nothing.
+    async fn copy_by_transfer(
+        &mut self,
+        from: &str,
+        to: &str,
+        source_size: u64,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
+        let from_key = from.trim_start_matches('/').to_string();
+        let shown = shown_path(from, &self.sent_secrets());
+        // A request that fails says nothing about the ETag: it fails as it
+        // is, and only an answer without one is the refusal below.
+        let head = self.s3_request(Method::HEAD, &from_key, None, None).await?;
+        let opaque = response_declares_opaque_etag(head.headers());
+        let tagged = tag_count(head.headers());
+        let carried = carried_object_headers(head.headers(), &self.sent_secrets());
+        let etag = match head.status() {
+            StatusCode::OK => single_strong_etag(head.headers()),
+            StatusCode::NOT_FOUND => return Err(ProviderError::NotFound(shown)),
+            status => {
+                return Err(ProviderError::ServerError(format!(
+                    "reading {shown} before the rename failed (HTTP {status}): nothing was copied"
+                )))
+            }
+        };
+        let Some(etag) = etag else {
+            return Err(ProviderError::NotSupported(format!(
+                "{shown} has no single strong ETag, so a rename without server-side copy cannot \
+                 prove the source unchanged before deleting it: nothing was copied"
+            )));
+        };
+        let mut carried = carried?;
+        // Read before anything is written: tags that cannot be read would be
+        // lost with the source.
+        match tagged {
+            Some(0) => {}
+            Some(_) => {
+                let tags = self.get_object_tags(from).await?;
+                carried.insert("x-amz-tagging".to_string(), tagging_header(&tags));
+            }
+            None => self.refuse_uncounted_tags(&from_key).await?,
+        }
+        // Down to a temporary file with the GET bound to that ETag, then up
+        // under the new key, as `copy_fallback::copy_via_download_upload`
+        // does for the other providers.
+        // The guard removes the folder however this ends, a cancelled rename
+        // included. The folder is the user's alone: the download replaces the
+        // file in it, with the permissions of any new file.
+        let temp_root = std::env::temp_dir();
+        #[cfg(test)]
+        let temp_root = self.transfer_temp_dir.clone().unwrap_or(temp_root);
+        let staging = CopyStaging::new(&temp_root).map_err(ProviderError::IoError)?;
+        let temp_str = staging
+            .dir
+            .path()
+            .join("object")
+            .to_string_lossy()
+            .into_owned();
+        let mut moved = false;
+        let mut started = std::time::Instant::now();
+        let transferred = async {
+            stop_before_write(observer)?;
+            self.download_bound(
+                from,
+                &temp_str,
+                Some(source_size),
+                None,
+                Some(&etag),
+                &mut moved,
+            )
+            .await?;
+            if let Some(expected) = etag_to_md5(&etag, opaque) {
+                let read = file_md5(&temp_str).await?;
+                if read != expected {
+                    // The digests stay out: the ETag is the server's text.
+                    return Err(ProviderError::TransferFailed(format!(
+                        "the download of {shown} does not match its ETag: nothing was \
+                         uploaded, and the source is kept"
+                    )));
+                }
+            }
+            stop_before_write(observer)?;
+            started = std::time::Instant::now();
+            self.upload_carrying(&temp_str, to, None, Some(&carried))
+                .await
+        }
+        .await;
+        drop(staging);
+        if moved {
+            return Err(ProviderError::Other(format!(
+                "rename source {shown} changed before it was read: nothing was copied or deleted"
+            )));
+        }
+        transferred?;
+        let copy = self
+            .confirm_copy_made(
+                to.trim_start_matches('/'),
+                source_size,
+                Some(&uploaded_source(&from_key, source_size, &etag, opaque)),
+                started,
+                "the answer to an upload does not prove it",
+            )
+            .await?;
+        // From here the destination exists: a failure says so.
+        self.refuse_a_copy_without_its_tags(from, to, tagged, copy.tags)?;
+        self.marker_source_validations.insert(
+            from_key.clone(),
+            SourceValidation::Transferred(
+                TaggedSource {
+                    etag,
+                    size: Some(source_size),
+                },
+                copy,
+            ),
+        );
+        self.log_copied_key(&from_key, to.trim_start_matches('/'));
+        Ok(())
+    }
+
+    /// Refuse a rename by transfer or in parts that would lose tags unseen: a
+    /// server can keep them and not count them in HEAD, so the copy could not
+    /// be checked before the source is deleted. Only an answer that says there
+    /// are none lets the rename go on. The vendors the table knows to have no
+    /// CopyObject (Telnyx, Altare) have no tags either, and are not asked.
+    async fn refuse_uncounted_tags(&self, from_key: &str) -> Result<(), ProviderError> {
+        if !self.vendor_limits().server_copy {
+            return Ok(());
+        }
+        const MAX_TAG_SET: u64 = 256 * 1024;
+        let shown = listed_key_text(from_key, &self.sent_secrets());
+        let response = self
+            .s3_request(Method::GET, from_key, Some(&[("tagging", "")]), None)
+            .await?;
+        let status = response.status();
+        let body = super::response_bytes_with_limit(response, MAX_TAG_SET).await;
+        let named = match &body {
+            Ok(body) => answer_names_tags(status, &String::from_utf8_lossy(body)),
+            Err(_) => None,
+        };
+        match named {
+            Some(false) => Ok(()),
+            Some(true) => Err(ProviderError::Other(format!(
+                "{shown} has tags, and this server does not show them on a copy: a rename could \
+                 lose them, so this file was not copied, and its original is still there"
+            ))),
+            None => Err(ProviderError::Other(format!(
+                "the server did not say whether {shown} has tags (HTTP {}): a rename could lose \
+                 them, so this file was not copied, and its original is still there",
+                status.as_u16()
+            ))),
+        }
+    }
+
+    /// The upload of a file; with `carried`, as a copy of the object those
+    /// headers were read from (see [`carried_object_headers`]) instead of
+    /// with the type and time of the local file. Passed with the call, never
+    /// kept on the provider, so a cancelled rename leaves nothing behind.
+    async fn upload_carrying(
+        &mut self,
+        local_path: &str,
+        remote_path: &str,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+        carried: Option<&HashMap<String, String>>,
+    ) -> Result<(), ProviderError> {
+        self.set_finish_in_flight(false);
+        if !self.connected {
+            return Err(ProviderError::NotConnected);
+        }
+        self.ensure_fresh_credentials().await?;
+
+        let file_meta = tokio::fs::metadata(local_path)
+            .await
+            .map_err(ProviderError::IoError)?;
+        let total_size = file_meta.len();
+        let key = remote_path.trim_start_matches('/');
+
+        // UPLOAD-02: Use streaming multipart upload for files larger than 5MB.
+        // Reads chunks from disk instead of buffering entire file in RAM.
+        // Filen Desktop S3 (filen-s3) returns 501 Not Implemented for
+        // CreateMultipartUpload, so we route every upload through the
+        // single-PUT path on that dialect (the server buffers the whole
+        // request body in memory by design, per filen-s3 README).
+        let force_single_put = self.is_filen_s3_endpoint();
+        if let Some(refusal) = self.upload_size_refusal(remote_path, total_size) {
+            return Err(refusal);
+        }
+        if total_size > self.multipart_threshold() as u64 && !force_single_put {
+            return self
+                .upload_multipart_streaming(key, local_path, total_size, on_progress, carried)
+                .await;
+        }
+
+        // Streaming upload for files up to the multipart threshold. The body
+        // reports the bytes as they go out; 100 percent waits for the
+        // server's answer (see `UploadProgress`). The executor no longer
+        // restarts this upload. Each attempt rewinds one open file and signs again.
+        // A connection refusal before send, an HTTP 429, and SlowDown are
+        // retried. Any other response stays where it arrived.
+        let progress = super::upload_progress::UploadProgress::new(on_progress, total_size);
+        progress.start();
+        let path = local_path.to_string();
+        let file = tokio::fs::File::open(local_path)
+            .await
+            .map_err(ProviderError::IoError)?;
+        let cursor = super::upload_cursor::SharedUploadCursor::from_tokio(file).await;
+        let source_mtime = match carried {
+            Some(_) => None,
+            None => Self::source_mtime_metadata(&path),
+        };
+        // Invalidate once. Each attempt stores its hasher in its own cell.
+        // The baseline keeps the cell from the attempt that completed, so an
+        // earlier stream cannot change it.
+        let baseline_store = self
+            .begin_baseline(key, total_size)
+            .await
+            .map(|(store, _hasher)| store);
+        let hash_baseline = baseline_store.is_some();
+        let attempt_hasher: AttemptHasher = Arc::new(std::sync::Mutex::new(None));
+        let url = self.build_url(key);
+        // For streaming, we use UNSIGNED-PAYLOAD since we cannot hash the stream upfront
+        let payload_hash = "UNSIGNED-PAYLOAD";
+        // UPLOAD-01: Detect MIME type from filename extension
+        // A copy keeps the type of its source.
+        let mut metadata = carried.cloned().unwrap_or_default();
+        let content_type = metadata.remove("content-type").unwrap_or_else(|| {
+            mime_guess::from_path(&path)
+                .first_or_octet_stream()
+                .to_string()
+        });
+        let client = self.client.clone();
+        let retry = super::HttpRetryConfig::default();
+        // One allowance across connect refusals, HTTP 429 and SlowDown.
+        let mut remaining_retries = retry.max_retries;
+        let response = loop {
+            let response = super::http_retry::send_rebuilt_async_with_budget(
+                || async {
+                    let cell = Arc::new(std::sync::Mutex::new(if hash_baseline {
+                        BaselineHasher::new(total_size)
+                    } else {
+                        None
+                    }));
+                    *attempt_hasher.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Arc::clone(&cell));
+                    let source = cursor
+                        .attempt_stream(total_size)
+                        .await
+                        .map_err(ProviderError::IoError)?
+                        .map(move |chunk| {
+                            if let Ok(bytes) = &chunk {
+                                if let Some(hasher) =
+                                    cell.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                                {
+                                    hasher.update(bytes);
+                                }
+                            }
+                            chunk
+                        });
+                    let stream = crate::transfer_dag::throttle::throttle_stream(
+                        source,
+                        crate::transfer_dag::governor::TransferDirection::Upload,
+                    );
+                    let body = reqwest::Body::wrap_stream(progress.track(stream));
+                    let mut headers = HashMap::new();
+                    // B2: Add storage class + SSE headers before signing
+                    self.append_upload_headers(&mut headers);
+                    if let Some(mtime) = &source_mtime {
+                        headers.insert(Self::MTIME_METADATA_HEADER.to_string(), mtime.clone());
+                    }
+                    headers.extend(metadata.clone());
+                    let authorization =
+                        self.sign_request("PUT", &url, &mut headers, payload_hash)?;
+                    let mut request = client.put(&url);
+                    for (name, value) in headers.iter() {
+                        request = request.header(name, value);
+                    }
+                    Ok(request
+                        .header("Authorization", &authorization)
+                        .header("Content-Length", total_size.to_string())
+                        .header("Content-Type", &content_type)
+                        .body(body))
+                },
+                &retry,
+                |error| super::http_send_error(error, |error| self.upload_transport_error(error)),
+                true,
+                &mut remaining_retries,
+            )
+            .await?;
+            // Fastly also repeats a 408 (see `fastly_timeout_delay`); a plain 503
+            // stays on its response, as everywhere (docs/HTTP-RETRY-SAFETY.md).
+            let status = response.status();
+            let fastly = self.is_fastly_endpoint();
+            if status != StatusCode::SERVICE_UNAVAILABLE
+                && !(fastly && status == StatusCode::REQUEST_TIMEOUT)
+            {
+                break response;
+            }
+            let retry_after = super::http_retry::parse_retry_after(&response);
+            let retry_header = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let body = response.text().await.unwrap_or_default();
+            let attempt = retry.max_retries.saturating_sub(remaining_retries);
+            let delay = s3_slowdown_delay(status.as_u16(), &body, retry_after, attempt, &retry)
+                .or_else(|| {
+                    if fastly {
+                        fastly_timeout_delay(status.as_u16(), retry_after, attempt, &retry)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(delay) = delay {
+                remaining_retries -= 1;
+                if super::copy_stop::stopped_during(delay).await {
+                    return Err(ProviderError::Cancelled);
+                }
+                continue;
+            }
+            return Err(ProviderError::TransferFailed(format_s3_error(
+                "Upload failed",
+                status,
+                &body,
+                retry_header.as_deref(),
+                &self.sent_secrets(),
+            )));
+        };
+
+        match response.status() {
+            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => {
+                let etag = response
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                let finished = attempt_hasher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .and_then(|cell| cell.lock().unwrap_or_else(|e| e.into_inner()).take());
+                self.save_baseline(key, baseline_store.zip(finished), etag)
+                    .await;
+                progress.complete();
+                self.note_markerless_upload(key);
+                Ok(())
+            }
+            status => {
+                let retry_header = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                let body = response.text().await.unwrap_or_default();
+                // The single PUT sends its own request, so the Fastly region
+                // hint is applied here too (it matters with --s3-no-check-bucket,
+                // where nothing else has probed the bucket).
+                if let Some(message) = self.fastly_region_mismatch_hint(status.as_u16(), &body) {
+                    return Err(ProviderError::InvalidConfig(message));
+                }
+                Err(ProviderError::TransferFailed(format_s3_error(
+                    "Upload failed",
+                    status,
+                    &body,
+                    retry_header.as_deref(),
+                    &self.sent_secrets(),
+                )))
+            }
+        }
+    }
+
+    /// A copy on a server without CopyObject. A rename (`record_validation`)
+    /// copies by transfer here, because it deletes its source right after and
+    /// has no other way to finish. A plain copy is refused as `NotSupported`,
+    /// so the caller runs the download and upload as steps of its own, with
+    /// progress and cancel: the transfer DAG, `copy_folder_keys`, and every
+    /// path that asks `copy_fallback::should_attempt_copy_fallback`.
+    async fn copy_without_copy_object(
+        &mut self,
+        from: &str,
+        to: &str,
+        source_size: u64,
+        record_validation: bool,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
+        if record_validation {
+            return self.copy_by_transfer(from, to, source_size, observer).await;
+        }
+        Err(ProviderError::NotSupported(
+            "this provider has no server-side copy".to_string(),
+        ))
+    }
+
+    /// The copy of a folder marker on a server without CopyObject: the marker
+    /// carries no data, so it is written the way `mkdir` writes it, but only
+    /// when HEAD names its length as exactly 0 with a strong ETag. A rename
+    /// (`record_validation`) binds the later delete of the source to that ETag
+    /// as `If-Match`, as the Coritan marker path does, so content written to
+    /// the marker after this HEAD is refused (412) and kept, never deleted
+    /// uncopied. Without that proof the refusal stands and the source is kept.
+    async fn copy_empty_marker_without_copy_object(
+        &mut self,
+        from_key: &str,
+        to_key: &str,
+        record_validation: bool,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
+        let Some(etag) = self.empty_marker_etag(from_key).await else {
+            return Err(ProviderError::NotSupported(
+                "this provider has no server-side copy, and the folder marker is not proven empty"
+                    .to_string(),
+            ));
+        };
+        // A marker is written anew, so tags on it would be lost as well.
+        if record_validation {
+            self.refuse_uncounted_tags(from_key).await?;
+        }
+        stop_before_write(observer)?;
+        self.put_folder_marker_as_copy(to_key).await?;
+        if record_validation {
+            self.marker_source_validations
+                .insert(from_key.to_string(), SourceValidation::EmptyMarker(etag));
+        }
+        Ok(())
+    }
+
     /// [`Self::copy_prepared_source`] once the source HEAD is known, so a
-    /// caller that has already read it does not send it twice.
+    /// caller that has already read it does not send it twice. A Stop asked
+    /// of `observer` meanwhile writes no marker in place of a refused copy,
+    /// and copies no further part of a multipart copy.
     async fn copy_with_source_meta(
         &mut self,
         from: &str,
         to: &str,
-        record_validation: bool,
+        copied: Option<SourceValidation>,
         source_meta: RemoteEntry,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<(), ProviderError> {
         let from_key = from.trim_start_matches('/');
         let to_key = to.trim_start_matches('/');
         let source_size = source_meta.size;
+        let record_validation = copied.is_some();
 
+        // A folder marker (a key with a trailing slash, or a directory-typed
+        // object) is never copied by transfer: it is written the way `mkdir`
+        // writes it once HEAD proves it empty, or the refusal stands.
+        let is_marker = from_key.ends_with('/')
+            || source_meta
+                .mime_type
+                .as_deref()
+                .is_some_and(is_s3_directory_content_type);
+
+        // A vendor without CopyObject (Telnyx, Altare) sends no request it is
+        // known to refuse.
+        if !self.vendor_limits().server_copy {
+            if is_marker {
+                return self
+                    .copy_empty_marker_without_copy_object(
+                        from_key,
+                        to_key,
+                        record_validation,
+                        observer,
+                    )
+                    .await;
+            }
+            return self
+                .copy_without_copy_object(from, to, source_size, record_validation, observer)
+                .await;
+        }
+
+        // A rename binds the delete of its source to what was read before the
+        // copy (Gral T2): a version another client writes meanwhile is kept.
+        let record_copy = |provider: &mut Self| {
+            if let Some(copied) = copied.clone() {
+                provider
+                    .marker_source_validations
+                    .insert(from_key.to_string(), copied);
+            }
+        };
+
+        let started = std::time::Instant::now();
         if !self.copy_via_multipart(source_size) {
             return match self
                 .copy_object_single_detailed(from_key, to_key, false)
                 .await
             {
-                Ok(()) => Ok(()),
+                Ok(done) => {
+                    // The copy of an empty marker is not looked for: it holds
+                    // nothing to lose, and some servers never show it.
+                    if let CopyDone::Unconfirmed(why) = done {
+                        if !(is_marker && source_size == 0) {
+                            self.confirm_copy_made(
+                                to_key,
+                                source_size,
+                                Some(&source_meta),
+                                started,
+                                &why,
+                            )
+                            .await?;
+                        }
+                    }
+                    record_copy(self);
+                    Ok(())
+                }
+                // 501 / NotImplemented: this server has no CopyObject. Copy
+                // by transfer, so a rename or a folder copy still completes
+                // on a vendor the table does not know yet.
+                Err(CopyFailure {
+                    error: ProviderError::NotSupported(_),
+                    ..
+                }) => {
+                    if is_marker {
+                        self.copy_empty_marker_without_copy_object(
+                            from_key,
+                            to_key,
+                            record_validation,
+                            observer,
+                        )
+                        .await
+                    } else {
+                        self.copy_without_copy_object(
+                            from,
+                            to,
+                            source_size,
+                            record_validation,
+                            observer,
+                        )
+                        .await
+                    }
+                }
                 // Coritan keeps a folder marker as a real directory: HEAD
                 // finds `folder/` with 0 bytes, but CopyObject from it answers
                 // 404 NoSuchKey (Tier 0, 2026-11-16). The HEAD above already
@@ -2774,6 +4902,7 @@ impl S3Provider {
                 {
                     match self.empty_marker_etag(from_key).await {
                         Some(etag) => {
+                            stop_before_write(observer)?;
                             self.put_folder_marker_as_copy(to_key).await?;
                             // Bind a later rename delete of the source to
                             // this validation: the DELETE carries the ETag
@@ -2784,8 +4913,10 @@ impl S3Provider {
                             // unconsumed entry would bind a later rename of
                             // the same key to a stale ETag.
                             if record_validation {
-                                self.marker_source_validations
-                                    .insert(from_key.to_string(), etag);
+                                self.marker_source_validations.insert(
+                                    from_key.to_string(),
+                                    SourceValidation::EmptyMarker(etag),
+                                );
                             }
                             Ok(())
                         }
@@ -2797,23 +4928,202 @@ impl S3Provider {
         }
 
         // T-DEBT-08: source > 5 GiB, single CopyObject would fail with
-        // `EntityTooLarge`. Fall through to multipart copy. Content-Type
-        // is preserved best-effort from the HEAD response; the rest of
-        // the source metadata is not (S3 multipart copy lacks the
-        // single-PUT `metadata-directive: COPY` slot).
-        let content_type = source_meta.mime_type;
-        let source_mtime = source_meta
-            .metadata
-            .get(Self::MTIME_METADATA_HEADER)
-            .cloned();
-        self.server_side_copy_multipart(
-            from_key,
-            to_key,
-            source_size,
-            content_type.as_deref(),
-            source_mtime,
-        )
+        // `EntityTooLarge`. Fall through to multipart copy, which has no
+        // `metadata-directive: COPY`: the headers and the tags of the source
+        // are read, and sent with the request that begins the copy. Read
+        // before anything is written, since a rename would lose with its
+        // source what cannot be read.
+        let (carried, tagged) = self
+            .headers_and_tags_to_carry(from, record_validation)
+            .await?;
+        stop_before_write(observer)?;
+        match self
+            .server_side_copy_multipart(from_key, to_key, source_size, &carried, observer)
+            .await
+        {
+            // UploadPartCopy answered 501: no server-side copy here either.
+            Err(ProviderError::NotSupported(_)) => {
+                self.copy_without_copy_object(from, to, source_size, record_validation, observer)
+                    .await
+            }
+            Ok(()) => {
+                if tagged.is_some_and(|count| count > 0) {
+                    match self.s3_request(Method::HEAD, to_key, None, None).await {
+                        Ok(head) if head.status() == StatusCode::OK => {
+                            let shown = tag_count(head.headers());
+                            self.refuse_a_copy_without_its_tags(from, to, tagged, shown)?;
+                        }
+                        // An answer that cannot be read shows no tags, and a
+                        // rename would delete the only ones. A plain copy is
+                        // made, and its source keeps them.
+                        _ if record_validation => {
+                            self.refuse_a_copy_without_its_tags(from, to, tagged, None)?;
+                        }
+                        _ => warn!("[S3] the tags of a finished copy could not be checked"),
+                    }
+                }
+                record_copy(self);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// What a copy in parts has to send again: the headers of `from`
+    /// ([`carried_object_headers`]) and its tags, as the `x-amz-tagging`
+    /// header, so that they are stored with the copy and never land on an
+    /// object another client put there meanwhile. Next to them, how many tags
+    /// the HEAD of `from` counts. A rename asks for tags that are not counted
+    /// ([`Self::refuse_uncounted_tags`]).
+    async fn headers_and_tags_to_carry(
+        &self,
+        from: &str,
+        renames: bool,
+    ) -> Result<(HashMap<String, String>, Option<usize>), ProviderError> {
+        let from_key = from.trim_start_matches('/');
+        let head = self.s3_request(Method::HEAD, from_key, None, None).await?;
+        let shown = || shown_path(from, &self.sent_secrets());
+        match head.status() {
+            StatusCode::OK => {}
+            StatusCode::NOT_FOUND => return Err(ProviderError::NotFound(shown())),
+            status => {
+                return Err(ProviderError::ServerError(format!(
+                    "reading {} before the copy failed (HTTP {status}): nothing was copied",
+                    shown()
+                )))
+            }
+        }
+        // Not `NotSupported`: that would send the copy down and up again,
+        // which loses the same header without a word.
+        let mut carried = carried_object_headers(head.headers(), &self.sent_secrets())
+            .map_err(|e| ProviderError::TransferFailed(e.to_string()))?;
+        let tagged = tag_count(head.headers());
+        match tagged {
+            Some(0) => {}
+            Some(_) => {
+                let tags = self.get_object_tags(from).await?;
+                carried.insert("x-amz-tagging".to_string(), tagging_header(&tags));
+            }
+            None if renames => self.refuse_uncounted_tags(from_key).await?,
+            None => {}
+        }
+        Ok((carried, tagged))
+    }
+
+    /// Refuse to go on from a finished copy `to` that shows another number of
+    /// tags than `from`: some servers take the tags of an upload and drop them
+    /// without a word. The copy exists by then, so the error says so.
+    fn refuse_a_copy_without_its_tags(
+        &self,
+        from: &str,
+        to: &str,
+        tagged: Option<usize>,
+        shown: Option<usize>,
+    ) -> Result<(), ProviderError> {
+        if tagged.is_none_or(|count| count == 0) || shown == tagged {
+            return Ok(());
+        }
+        let sent = self.sent_secrets();
+        let (from, to) = (shown_path(from, &sent), shown_path(to, &sent));
+        Err(ProviderError::Other(format!(
+            "{from} was copied to {to}, but the server does not show its tags there: the source \
+             is kept, so the object now exists under both names"
+        )))
+    }
+
+    /// Settle a copy whose 2xx answer does not say that it was made
+    /// ([`CopyDone::Unconfirmed`]): some servers answer an empty body to a
+    /// copy that is there. A copy by transfer always comes here, since the
+    /// answer to an upload names no copy. The destination is read, and it
+    /// counts as the copy only when [`shows_a_new_copy`] says so: an object
+    /// that was already there proves nothing. Anything else is an error, so a
+    /// rename never deletes its source on it. `started` is the moment before
+    /// the copy was asked, `size` is that of the source, and `source` its HEAD
+    /// when its ETag can be that of the copy (a copy made in parts gets
+    /// another). The answer is that copy, for the check before the delete.
+    async fn confirm_copy_made(
+        &self,
+        to_key: &str,
+        size: u64,
+        source: Option<&RemoteEntry>,
+        started: std::time::Instant,
+        why: &str,
+    ) -> Result<CopyMade, ProviderError> {
+        self.look_for_new_object(to_key, |headers| {
+            shows_a_new_copy(headers, size, source, started.elapsed())
+        })
         .await
+        .map(|headers| CopyMade::of_head(to_key, &headers))
+        .map_err(|seen| self.copy_unconfirmed(to_key, why, &seen))
+    }
+
+    /// The error of a copy that may have been made: `why` its answer does not
+    /// say so, and what was `seen` at the destination.
+    fn copy_unconfirmed(&self, to_key: &str, why: &str, seen: &str) -> ProviderError {
+        super::applied_unconfirmed(format!(
+            "the copy to {} may have been made, but {why}, and {seen}: the source was not \
+             deleted, check the destination before trying again",
+            listed_key_text(to_key, &self.sent_secrets())
+        ))
+    }
+
+    /// Settle the end of an upload in parts whose answer does not say that the
+    /// object was made ([`PartsDone::Accepted`], [`PartsDone::Unconfirmed`]):
+    /// the object there must be the uploaded one ([`shows_the_parts`]).
+    async fn confirm_upload_made(
+        &self,
+        key: &str,
+        parts: &[(u32, String)],
+        accepted: Option<(u64, std::time::Instant)>,
+        why: &str,
+    ) -> Result<(), ProviderError> {
+        self.look_for_new_object(key, |headers| shows_the_parts(headers, parts, accepted))
+            .await
+            .map(drop)
+            .map_err(|seen| {
+                super::applied_unconfirmed(format!(
+                    "every part of {} was sent, but {why}, and {seen}: refresh the folder and \
+                     check the file before uploading it again",
+                    listed_key_text(key, &self.sent_secrets())
+                ))
+            })
+    }
+
+    /// Read `key` until its headers are `the_new_one`, and return them, or say
+    /// what was seen instead.
+    async fn look_for_new_object(
+        &self,
+        key: &str,
+        the_new_one: impl Fn(&reqwest::header::HeaderMap) -> bool,
+    ) -> Result<reqwest::header::HeaderMap, String> {
+        let mut seen = String::new();
+        for attempt in 0..5 {
+            if attempt > 0 {
+                let pause = std::time::Duration::from_millis(75 << (attempt - 1));
+                if super::copy_stop::stopped_during(pause).await {
+                    break;
+                }
+            }
+            let response = match self.s3_request(Method::HEAD, key, None, None).await {
+                Ok(response) => response,
+                Err(e) => {
+                    seen = format!(
+                        "it could not be read ({})",
+                        listed_key_cause_text(&e, &self.sent_secrets())
+                    );
+                    break;
+                }
+            };
+            if response.status() != StatusCode::OK {
+                seen = format!("reading it answered HTTP {}", response.status());
+                continue;
+            }
+            if the_new_one(response.headers()) {
+                return Ok(response.headers().clone());
+            }
+            seen = "the object there is not known to be the new one".to_string();
+        }
+        Err(seen)
     }
 
     /// Server-side copy of a folder, which on S3 is the keys under `from/`:
@@ -2836,6 +5146,7 @@ impl S3Provider {
         from: &str,
         to: &str,
         slashless_marker: bool,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<bool, ProviderError> {
         let from_trimmed = from.trim_matches('/');
         let to_trimmed = to.trim_matches('/');
@@ -2843,12 +5154,17 @@ impl S3Provider {
             return Ok(false);
         }
         let prefix = format!("{from_trimmed}/");
-        let keys = crate::sync_core::keys_under_prefix(
+        let mut keys = crate::sync_core::keys_under_prefix(
             &prefix,
             self.list_keys_with_prefix(&prefix).await?,
             "copy",
         )?;
-        if keys.is_empty() {
+        let folders = match self.is_filelu_s3_endpoint() {
+            true => self.filelu_marked_folders(from_trimmed).await?,
+            false => Vec::new(),
+        };
+        keys.retain(|key| !folders.contains(key));
+        if keys.is_empty() && folders.is_empty() {
             return Ok(false);
         }
         if folder_copy_into_itself(from_trimmed, to_trimmed) {
@@ -2876,14 +5192,38 @@ impl S3Provider {
             keys.iter()
                 .map(|key| (key.clone(), format!("{to_prefix}{}", &key[prefix.len()..]))),
         );
+        // Written, not copied, and last: [`Self::filelu_marked_folders`].
+        let first_folder = copies.len();
+        copies.extend(folders.iter().map(|folder| {
+            let target = format!("{to_trimmed}{}", &folder[from_trimmed.len()..]);
+            (folder.clone(), target)
+        }));
         let total = copies.len();
+        // The listing names keys without sizes, and a HEAD per key only to
+        // count bytes would double the requests: the copy reports objects.
+        observer.planned(total as u64, None);
         for (copied, (key, target_key)) in copies.iter().enumerate() {
+            // Stop between keys: the key in flight is the server's, and the
+            // ones already copied stay under `to`, which the caller reports.
+            if observer.should_stop() {
+                let sent = self.sent_secrets();
+                info!(
+                    "Copy of folder {} to {} stopped after {copied} of {total} objects",
+                    shown_path(from, &sent),
+                    shown_path(to, &sent)
+                );
+                return Err(ProviderError::Cancelled);
+            }
             let source = format!("/{key}");
             let target = format!("/{target_key}");
-            let step = match self
-                .server_side_copy_recorded(&source, &target, false)
-                .await
-            {
+            let attempt = match copied < first_folder {
+                true => {
+                    self.server_side_copy_recorded(&source, &target, false, observer)
+                        .await
+                }
+                false => self.put_filelu_folder(target_key).await,
+            };
+            let step = match attempt {
                 // A copy refused for a capability reason: a marker carries no
                 // data and is written the way `mkdir` writes it; anything that
                 // holds bytes, a slash-ending key included, goes through
@@ -2892,13 +5232,28 @@ impl S3Provider {
                     if (key.ends_with('/') || key == from_trimmed)
                         && self.key_names_zero_length(key).await
                     {
-                        self.put_folder_marker_as_copy(target_key).await
+                        match stop_before_write(observer) {
+                            Ok(()) => self.put_folder_marker_as_copy(target_key).await,
+                            stopped => stopped,
+                        }
                     } else {
-                        crate::copy_fallback::copy_via_download_upload(self, &source, &target).await
+                        let relayed = crate::copy_fallback::copy_via_download_upload_observed(
+                            self, &source, &target, observer,
+                        )
+                        .await;
+                        if relayed.is_ok() {
+                            observer.object_relayed();
+                        }
+                        relayed
                     }
                 }
                 other => other,
             };
+            // A Stop seen while this key was looked at or refused: like one
+            // seen between two keys, nothing of this key was written.
+            if matches!(step, Err(ProviderError::Cancelled)) {
+                return Err(ProviderError::Cancelled);
+            }
             if let Err(error) = step {
                 let sent = self.sent_secrets();
                 let shown_key = listed_key_text(key, &sent);
@@ -2914,15 +5269,9 @@ impl S3Provider {
                 // The copy pipeline answers a capability error with a
                 // download and upload of the source, which for a folder
                 // would only fail again as "not found" and lose this message.
-                let error = ProviderError::Other(message.clone());
-                return Err(
-                    if crate::copy_fallback::should_attempt_copy_fallback(&error) {
-                        ProviderError::Unknown(message)
-                    } else {
-                        error
-                    },
-                );
+                return Err(ProviderError::PartialCopy(message));
             }
+            observer.object_done(&listed_key_text(key, &self.sent_secrets()), None);
         }
         self.log_copied_folder(from, to, total);
         Ok(true)
@@ -2978,10 +5327,63 @@ impl S3Provider {
         line
     }
 
+    fn log_copied_in_parts(
+        &self,
+        from_key: &str,
+        to_key: &str,
+        bytes: u64,
+        parts: usize,
+    ) -> String {
+        let sent = self.sent_secrets();
+        let line = format!(
+            "Server-side multipart copied {} -> {} ({bytes} bytes in {parts} parts)",
+            shown_path(from_key, &sent),
+            shown_path(to_key, &sent)
+        );
+        info!("{line}");
+        line
+    }
+
+    fn log_filelu_rename_start(&self, from_key: &str, to_key: &str) -> String {
+        let sent = self.sent_secrets();
+        let line = format!(
+            "FileLu S3 safe rename start: {} -> {}",
+            shown_path(from_key, &sent),
+            shown_path(to_key, &sent)
+        );
+        debug!("{line}");
+        line
+    }
+
+    /// `seen` is what the check of `to_key` found, with no path in it.
+    fn log_rename_check(&self, attempt: u32, to_key: &str, seen: &str) -> String {
+        let line = format!(
+            "S3 rename verify attempt {attempt}: '{}' {seen}",
+            shown_path(to_key, &self.sent_secrets())
+        );
+        debug!("{line}");
+        line
+    }
+
+    fn log_marker_not_read(&self, status: StatusCode, key: &str) -> String {
+        let line = format!(
+            "Directory marker HEAD returned {status} for '{}'; preserving the slashless key",
+            shown_path(key, &self.sent_secrets())
+        );
+        warn!("{line}");
+        line
+    }
+
     /// A request URL as the request logs show it: the key and the query can
     /// hold this session's token.
     fn logged_url(&self, url: &str) -> String {
         text_without_sent_values(url, &self.sent_secrets(), "the request URL")
+    }
+
+    /// A key, a path or an error as a log line shows it: each can repeat this
+    /// session's token, as a folder can be named after it.
+    fn in_log(&self, text: &(impl std::fmt::Display + ?Sized)) -> String {
+        text_without_sent_values(&text.to_string(), &self.sent_secrets(), "a name")
     }
 
     /// `record_validation` is true for the directory-rename loop, whose
@@ -2991,6 +5393,7 @@ impl S3Provider {
         from: &str,
         to: &str,
         record_validation: bool,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<(), ProviderError> {
         if !self.connected {
             return Err(ProviderError::NotConnected);
@@ -2999,25 +5402,23 @@ impl S3Provider {
         if self.config.filen_desktop_bridge {
             self.prepare_file_move(from).await?;
         }
-        self.copy_prepared_source(from, to, record_validation).await
+        self.copy_prepared_source(from, to, record_validation, observer)
+            .await
     }
 
-    async fn verify_copy_target_exists(&self, to: &str) -> Result<(), ProviderError> {
+    /// Wait until the copy can be read. The answer is the size named for it,
+    /// when the server names one.
+    async fn verify_copy_target_exists(&self, to: &str) -> Result<Option<u64>, ProviderError> {
         let to_key = to.trim_start_matches('/');
         let mut last_status: Option<StatusCode> = None;
 
         for attempt in 0..5 {
             let response = self.s3_request(Method::HEAD, to_key, None, None).await?;
             let status = response.status();
-            debug!(
-                "S3 rename verify attempt {}: HEAD {} -> {}",
-                attempt + 1,
-                to_key,
-                status
-            );
+            self.log_rename_check(attempt + 1, to_key, &format!("HEAD answered {status}"));
 
             if status == StatusCode::OK {
-                return Ok(());
+                return Ok(ObjectFacts::of_head(response.headers()).size);
             }
 
             // Some S3-compatible providers may return temporary/inconsistent HEAD results
@@ -3026,20 +5427,15 @@ impl S3Provider {
                 status,
                 StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED
             ) {
-                let listed_keys = self.list_keys_with_prefix(to_key).await?;
-                debug!(
-                    "S3 rename verify attempt {}: list prefix '{}' returned {} keys",
+                let listed_keys = self.list_tagged_keys_with_prefix(to_key).await?;
+                self.log_rename_check(
                     attempt + 1,
                     to_key,
-                    listed_keys.len()
+                    &format!("as a prefix lists {} keys", listed_keys.len()),
                 );
-                if listed_keys.iter().any(|k| k == to_key) {
-                    debug!(
-                        "S3 rename verify attempt {}: destination '{}' found via list",
-                        attempt + 1,
-                        to_key
-                    );
-                    return Ok(());
+                if let Some((_, copy)) = listed_keys.iter().find(|(key, _)| key == to_key) {
+                    self.log_rename_check(attempt + 1, to_key, "found via list");
+                    return Ok(copy.facts.size);
                 }
             }
 
@@ -3068,9 +5464,11 @@ impl S3Provider {
     /// Account usage on Tigris: `GET /?IncludeStats=true` with
     /// `Accept: application/json`, signed with the profile's own key, answers
     /// `Stats.TotalStorageBytes`. The call is in the vendor SDKs but not in the
-    /// published API pages, so it is feature-detected (C12): any answer that
-    /// does not carry the figure is `NotSupported`, which every surface
-    /// already shows as "no usage available", and nothing else depends on it.
+    /// published API pages, so it is feature-detected (C12): a good answer
+    /// without the figure, or a gateway that does not know the request (404,
+    /// 405, 501), is `NotSupported`, which every surface already shows as "no
+    /// usage available" and which replaces the figure saved on the profile.
+    /// A refused key or a failing service says nothing of the usage: an error.
     /// It is billed like a listing, so it runs on demand only, never on a
     /// timer. There is no quota to report (paid accounts are unlimited), so
     /// `total` and `free` stay 0 and the caller shows used bytes alone.
@@ -3107,19 +5505,16 @@ impl S3Provider {
                 })
             })?;
         if !status.is_success() {
-            // A throttled or failing service is a failure the caller can tell
-            // from a key or a gateway that does not offer the extension. 501
-            // is the gateway saying it does not offer it.
-            if status == StatusCode::TOO_MANY_REQUESTS
-                || (status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED)
-            {
-                return Err(ProviderError::ServerError(format!(
-                    "Tigris usage request failed (HTTP {status})"
-                )));
-            }
-            return Err(ProviderError::NotSupported(format!(
-                "Tigris did not report account usage for this key (HTTP {status})"
-            )));
+            let message = format!("Tigris usage request failed (HTTP {status})");
+            return Err(match status {
+                StatusCode::NOT_FOUND
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::NOT_IMPLEMENTED => ProviderError::NotSupported(message),
+                StatusCode::UNAUTHORIZED => ProviderError::AuthenticationFailed(message),
+                StatusCode::FORBIDDEN => ProviderError::PermissionDenied(message),
+                // A 400 is here too: S3 answers it to an expired session token.
+                _ => ProviderError::ServerError(message),
+            });
         }
         let used =
             parse_tigris_total_storage_bytes(&String::from_utf8_lossy(&body)).ok_or_else(|| {
@@ -3156,15 +5551,44 @@ impl S3Provider {
         from_key: &str,
         to_key: &str,
     ) -> Result<TigrisRename, ProviderError> {
-        if let Err(rename_failure) = self
+        // Until the header is known to be honored, a gateway may ignore it
+        // and copy: the source is then deleted by the caller, so that delete
+        // is bound to what this HEAD names of it, as for CopyObject. A source
+        // that cannot be read is not copied: its delete could not be checked.
+        let before = if self.tigris_rename_state.load(Ordering::Relaxed) == TIGRIS_RENAME_HONORED {
+            None
+        } else {
+            let (_, headers) = self.stat_with_headers(from_key).await?;
+            Some(self.rename_source_validation(from_key, &headers)?)
+        };
+        let bind_copy = |provider: &mut Self| {
+            if let Some(copied) = before.clone() {
+                provider
+                    .marker_source_validations
+                    .insert(from_key.to_string(), copied);
+            }
+        };
+        let renamed = match self
             .copy_object_single_detailed(from_key, to_key, true)
             .await
         {
+            Ok(CopyDone::Confirmed) => Ok(()),
+            // Neither made nor refused: the plain copy below settles it, or
+            // finds the source gone because the rename was done.
+            Ok(CopyDone::Unconfirmed(why)) => {
+                Err(CopyFailure::without_answer(ProviderError::Other(why)))
+            }
+            Err(failure) => Err(failure),
+        };
+        if let Err(rename_failure) = renamed {
             debug!(
                 "[S3] Tigris rename copy failed, trying a plain copy: {}",
-                rename_failure.error
+                self.in_log(&rename_failure.error)
             );
-            if let Err(copy_error) = self.copy_prepared_source(from_key, to_key, true).await {
+            if let Err(copy_error) = self
+                .copy_prepared_source(from_key, to_key, true, &NoopServerCopyObserver)
+                .await
+            {
                 // The rename may have worked and only its response got lost:
                 // then the source is gone and the plain copy finds nothing.
                 // The destination settles it (the caller already listed the
@@ -3202,11 +5626,15 @@ impl S3Provider {
             Ok(resp) if resp.status() == StatusCode::OK => {
                 self.tigris_rename_state
                     .store(TIGRIS_RENAME_REFUSED, Ordering::Relaxed);
+                bind_copy(self);
                 Ok(TigrisRename::Copied)
             }
             // Cannot tell: leave the state and let the caller delete the
             // source, which is idempotent if the rename did remove it.
-            _ => Ok(TigrisRename::Copied),
+            _ => {
+                bind_copy(self);
+                Ok(TigrisRename::Copied)
+            }
         }
     }
 
@@ -3265,6 +5693,18 @@ impl S3Provider {
         if !overwrite && self.key_or_folder_exists(to_trimmed).await? {
             return Err(ProviderError::AlreadyExists(to.to_string()));
         }
+        // The copies would work and the source folder would stay, with the
+        // empty folders in it that no listing shows.
+        if self.is_dosya_folder(&prefix).await? {
+            return Err(dosya_keeps_folders(
+                from,
+                "a move would leave it behind, and nothing was changed",
+            ));
+        }
+        // An empty folder of FileLu has no key under it: its marker says it.
+        let from_is_dir = !keys.is_empty()
+            || (self.is_filelu_s3_endpoint()
+                && matches!(self.filelu_name(from_trimmed).await?, FileluName::Folder(_)));
         // A replace puts a file in place of a file and a folder in place of a
         // folder. A folder here is only a prefix, so the copy of a file onto
         // one put a key named like the folder beside it, and a folder onto a
@@ -3274,18 +5714,18 @@ impl S3Provider {
                 .list_keys_with_prefix_up_to(&to_prefix, Some(1))
                 .await?
                 .is_empty();
-            let occupant_is_file = !occupant_is_dir
-                && self
+            let occupant_is_file = !occupant_is_dir && {
+                let first = self
                     .list_keys_with_prefix_up_to(to_trimmed, Some(1))
-                    .await?
-                    .iter()
-                    .any(|listed| listed == to_trimmed);
+                    .await?;
+                self.object_exists(to_trimmed, &first).await?
+            };
             if occupant_is_dir || occupant_is_file {
-                super::refuse_replace_across_types(to, !keys.is_empty(), occupant_is_dir)?;
+                super::refuse_replace_across_types(to, from_is_dir, occupant_is_dir)?;
             }
             // A folder over a folder copied the keys in beside the ones there:
             // a merge, not a replace.
-            if occupant_is_dir && !keys.is_empty() {
+            if occupant_is_dir && from_is_dir {
                 return Err(ProviderError::AlreadyExists(format!(
                     "{to} is a folder, and on S3 moving a folder over it would merge the two: \
                      nothing was changed"
@@ -3293,7 +5733,7 @@ impl S3Provider {
             }
         }
 
-        if keys.is_empty() {
+        if !from_is_dir {
             if self.is_filelu_s3_endpoint() {
                 return self.rename_filelu_safe(from, to).await;
             }
@@ -3359,15 +5799,18 @@ impl S3Provider {
                 let outcome = self
                     .tigris_rename_object(from_key, to.trim_start_matches('/'))
                     .await?;
-                self.verify_copy_target_exists(to).await?;
+                let copy_size = self.verify_copy_target_exists(to).await?;
                 if outcome == TigrisRename::Copied {
+                    self.check_copy_size(from, copy_size)?;
                     self.delete_rename_source(from).await?;
                 }
                 self.log_renamed_file(&format!("Tigris rename, {outcome:?}"), from, to);
                 return Ok(());
             }
-            self.copy_prepared_source(from, to, true).await?;
-            self.verify_copy_target_exists(to).await?;
+            self.copy_prepared_source(from, to, true, &NoopServerCopyObserver)
+                .await?;
+            let copy_size = self.verify_copy_target_exists(to).await?;
+            self.check_copy_size(from, copy_size)?;
             self.delete_rename_source(from).await?;
             self.log_renamed_file("copy+delete", from, to);
         } else {
@@ -3377,6 +5820,14 @@ impl S3Provider {
             // delete; a key that had to be copied is deleted like any other.
             let mut to_delete: Vec<String> = Vec::with_capacity(keys.len());
             let mut moved = 0usize;
+            // FileLu keeps the markers of the folder and of those inside it
+            // outside the keys listed under it: they move on their own, or the
+            // old folder stays, empty.
+            let filelu = self.is_filelu_s3_endpoint();
+            let mut filelu_folders = match filelu {
+                true => self.filelu_marked_folders(from_trimmed).await?,
+                false => Vec::new(),
+            };
             for old_key in keys.iter() {
                 let new_key = old_key.replacen(&prefix, &to_prefix, 1);
                 let step = if self.tigris_rename_enabled() {
@@ -3393,6 +5844,7 @@ impl S3Provider {
                         &format!("/{}", old_key),
                         &format!("/{}", new_key),
                         true,
+                        &NoopServerCopyObserver,
                     )
                     .await
                 };
@@ -3412,6 +5864,24 @@ impl S3Provider {
                 }
                 to_delete.push(old_key.clone());
             }
+            for folder in &filelu_folders {
+                let target = format!("{to_trimmed}{}", &folder[from_trimmed.len()..]);
+                self.put_filelu_folder(&target).await.map_err(|e| {
+                    let sent = self.sent_secrets();
+                    ProviderError::Other(partial_rename_message(
+                        moved,
+                        to_delete.len(),
+                        keys.len(),
+                        &shown_path(from, &sent),
+                        &shown_path(to, &sent),
+                        &listed_key_text(folder, &sent),
+                        &listed_key_cause_text(&e, &sent),
+                    ))
+                })?;
+            }
+
+            // What a second delete of a file that FileLu kept is checked on.
+            let mut second_try: HashMap<String, SourceValidation> = HashMap::new();
 
             // A delete that fails leaves the folder under both names: that is
             // a failed rename, never a success. A marker whose copy fell
@@ -3422,39 +5892,210 @@ impl S3Provider {
             // marker after the children could then refuse (412) the rename's
             // own cleanup. With this order, content written to the source
             // after the validating HEAD is still refused (412) and kept.
+            //
+            // A key copied by CopyObject is checked against one fresh listing
+            // of the source, taken after the markers and right before the
+            // batch, so nothing runs between the check and the delete: the
+            // keys it shows with the ETag read before their copy go in the
+            // batch, the others (another ETag, none, or not shown) are read
+            // again by HEAD, each right before its own delete, after the
+            // batch. A version written during the copy is kept. On a server
+            // without strong ETags the size and the date take their place.
+            // Before all of this every copy is checked to be there, with the
+            // size of its source.
             if !to_delete.is_empty() {
-                let mut originals: Vec<(String, Option<String>)> =
-                    Vec::with_capacity(to_delete.len());
-                let mut validated: Vec<(String, String)> = Vec::new();
-                for key in to_delete.iter() {
-                    match self.marker_source_validations.remove(key) {
-                        Some(etag) => validated.push((key.clone(), etag)),
-                        None => originals.push((key.clone(), None)),
-                    }
-                }
-                for (key, etag) in validated {
-                    let shown = listed_key_text(&key, &self.sent_secrets());
-                    let shown_to = shown_path(to, &self.sent_secrets());
-                    self.delete_if_match(&key, &etag).await.map_err(|e| {
+                let sources = to_delete
+                    .iter()
+                    .map(|key| {
+                        let validation = self.marker_source_validations.get(key);
+                        (key.clone(), validation.and_then(SourceValidation::size))
+                    })
+                    .collect();
+                self.check_folder_copies(sources, &prefix, &to_prefix)
+                    .await
+                    .map_err(|e| {
+                        let sent = self.sent_secrets();
                         ProviderError::Other(format!(
-                            "rename copied {} objects to {}, but deleting the validated marker \
-                             {} failed, so the rename is incomplete: {e}",
-                            to_delete.len(),
-                            shown_to,
-                            shown
-                        ))
-                    })?;
-                }
-                if !originals.is_empty() {
-                    let sent = self.sent_secrets();
-                    self.batch_delete_objects(&originals).await.map_err(|e| {
-                        // The batch error can name the listed keys it failed on.
-                        ProviderError::Other(format!(
-                            "rename copied {} objects to {}, but deleting the originals failed, \
-                             so the folder now exists under both names: {}",
+                            "rename copied {} objects to {}, but a copy could not be confirmed, so \
+                             no original was deleted and the folder now exists under both names: {}",
                             to_delete.len(),
                             shown_path(to, &sent),
                             listed_key_cause_text(&e, &sent)
+                        ))
+                    })?;
+                let mut originals: Vec<(String, Option<String>)> =
+                    Vec::with_capacity(to_delete.len());
+                let mut validated: Vec<(String, SourceValidation)> = Vec::new();
+                let mut copied: Vec<(String, SourceValidation)> = Vec::new();
+                let mut confirmed: HashMap<String, SourceValidation> = HashMap::new();
+                for key in to_delete.iter() {
+                    let validation = self.marker_source_validations.remove(key);
+                    if let (true, Some(validation)) = (filelu, &validation) {
+                        second_try.insert(key.clone(), validation.clone());
+                    }
+                    match validation {
+                        Some(
+                            validation @ (SourceValidation::Copied(_)
+                            | SourceValidation::CopiedUntagged(_)),
+                        ) => copied.push((key.clone(), validation)),
+                        Some(validation) => validated.push((key.clone(), validation)),
+                        None => originals.push((key.clone(), None)),
+                    }
+                }
+                let (markers, mut validated): (Vec<_>, Vec<_>) = validated
+                    .into_iter()
+                    .partition(|(_, v)| matches!(v, SourceValidation::EmptyMarker(_)));
+                let markers_deleted = markers.len();
+                self.delete_rename_sources(markers, to_delete.len(), to)
+                    .await?;
+                if !copied.is_empty() {
+                    let listed: HashMap<String, ListedState> = self
+                        .list_tagged_keys_with_prefix(&prefix)
+                        .await
+                        .map_err(|e| {
+                            let sent = self.sent_secrets();
+                            // The empty markers above may already be gone:
+                            // the message says so, never "nothing".
+                            let deleted = match markers_deleted {
+                                0 => "nothing was deleted".to_string(),
+                                1 => "only its empty folder marker was deleted".to_string(),
+                                n => format!("only its {n} empty folder markers were deleted"),
+                            };
+                            ProviderError::Other(format!(
+                                "rename copied {} objects to {}, but listing {} again before \
+                                 deleting the originals failed, so {deleted}: every other \
+                                 original is still there and the folder now exists under both \
+                                 names: {}",
+                                to_delete.len(),
+                                shown_path(to, &sent),
+                                shown_path(from, &sent),
+                                listed_key_cause_text(&e, &sent)
+                            ))
+                        })?
+                        .into_iter()
+                        .collect();
+                    for (key, validation) in copied {
+                        match listed.get(&key) {
+                            Some(now) if validation.confirmed_by_listing(now) => {
+                                originals.push((key.clone(), None));
+                                confirmed.insert(key, validation);
+                            }
+                            _ => validated.push((key, validation)),
+                        }
+                    }
+                }
+                if !originals.is_empty() {
+                    // The batch error can name the listed keys it failed on,
+                    // and says which markers are already gone.
+                    let batch_failed = |provider: &Self, e: ProviderError| {
+                        let sent = provider.sent_secrets();
+                        let markers = match markers_deleted {
+                            0 => String::new(),
+                            1 => " (its empty folder marker was already deleted)".to_string(),
+                            n => format!(" (its {n} empty folder markers were already deleted)"),
+                        };
+                        ProviderError::Other(format!(
+                            "rename copied {} objects to {}, but deleting the originals failed, \
+                             so the folder now exists under both names{markers}: {}",
+                            to_delete.len(),
+                            shown_path(to, &sent),
+                            listed_key_cause_text(&e, &sent)
+                        ))
+                    };
+                    let unsent = self
+                        .batch_delete_confirmed_sources(&originals)
+                        .await
+                        .map_err(|e| batch_failed(self, e))?;
+                    // A batch the server refused or did not answer: a key the
+                    // listing confirmed is deleted after its own HEAD, with the
+                    // others still validated; a key never bound to an ETag
+                    // keeps the plain delete it always had.
+                    let mut unbound = Vec::new();
+                    for key in unsent {
+                        match confirmed.remove(&key) {
+                            Some(validation) => validated.push((key, validation)),
+                            None => unbound.push((key, None)),
+                        }
+                    }
+                    if !unbound.is_empty() {
+                        self.batch_delete_objects(&unbound)
+                            .await
+                            .map_err(|e| batch_failed(self, e))?;
+                    }
+                }
+                // Folder markers go first, shallowest first, whatever check
+                // they need: a marker copied by CopyObject lands here when
+                // the listing did not confirm it or its batch was refused,
+                // and deleting a child before it could rotate its ETag.
+                validated.sort_by_key(|(key, _)| (!key.ends_with('/'), key.matches('/').count()));
+                self.delete_rename_sources(validated, to_delete.len(), to)
+                    .await?;
+            }
+            // Last, once every file has moved: until here the old folder
+            // stays, and shows what is still in it.
+            if filelu {
+                let copied: std::collections::HashSet<&String> = to_delete.iter().collect();
+                loop {
+                    let left: Vec<String> = self
+                        .list_keys_with_prefix(&prefix)
+                        .await
+                        .map_err(|e| self.filelu_source_unread(from, to, &e))?
+                        .into_iter()
+                        .filter(|key| copied.contains(key))
+                        .collect();
+                    if left.is_empty() {
+                        break;
+                    }
+                    // Each file gets one more delete, on the checks of the
+                    // first: a file written since is kept, and so is one whose
+                    // copy is gone, which would be the only one left.
+                    let again: Vec<(String, SourceValidation)> = left
+                        .iter()
+                        .filter_map(|key| second_try.remove_entry(key))
+                        .collect();
+                    if !again.is_empty() {
+                        let sources = again.iter().map(|(k, v)| (k.clone(), v.size())).collect();
+                        self.check_folder_copies(sources, &prefix, &to_prefix)
+                            .await
+                            .map_err(|e| {
+                                let sent = self.sent_secrets();
+                                ProviderError::Other(format!(
+                                    "every file of {from} was copied to {to}, but {left} of them \
+                                     are still in {from} after the server answered that they were \
+                                     deleted, and they were not deleted again because a copy could \
+                                     not be confirmed: compare the two folders before deleting \
+                                     either: {e}",
+                                    from = shown_path(from, &sent),
+                                    to = shown_path(to, &sent),
+                                    left = left.len(),
+                                    e = listed_key_cause_text(&e, &sent)
+                                ))
+                            })?;
+                        self.delete_rename_sources(again, to_delete.len(), to)
+                            .await?;
+                        continue;
+                    }
+                    let left = left.len();
+                    let sent = self.sent_secrets();
+                    return Err(ProviderError::Other(format!(
+                        "every file of {from} was copied to {to}, but {left} of them are still in \
+                         {from} after the server answered that they were deleted: they are now \
+                         under both names",
+                        from = shown_path(from, &sent),
+                        to = shown_path(to, &sent),
+                    )));
+                }
+                filelu_folders.retain(|folder| folder != from_trimmed);
+                filelu_folders.insert(0, from_trimmed.to_string());
+                for folder in filelu_folders.iter().rev() {
+                    self.remove_filelu_folder(folder).await.map_err(|e| {
+                        let sent = self.sent_secrets();
+                        ProviderError::Other(format!(
+                            "every file of {from} moved to {to}, but the old folder {from} stays, \
+                             empty: {e}",
+                            from = shown_path(from, &sent),
+                            to = shown_path(to, &sent),
+                            e = listed_key_cause_text(&e, &sent)
                         ))
                     })?;
                 }
@@ -3466,11 +6107,36 @@ impl S3Provider {
         Ok(())
     }
 
+    /// Delete each validated source of a folder rename on its own check, in
+    /// order; the first that fails stops the rename, so a kept source is
+    /// never followed by deletes the user was not told about.
+    async fn delete_rename_sources(
+        &mut self,
+        sources: Vec<(String, SourceValidation)>,
+        copied: usize,
+        to: &str,
+    ) -> Result<(), ProviderError> {
+        for (key, validation) in sources {
+            let shown = listed_key_text(&key, &self.sent_secrets());
+            let shown_to = shown_path(to, &self.sent_secrets());
+            self.delete_validated_source(&key, &validation)
+                .await
+                .map_err(|e| {
+                    ProviderError::Other(format!(
+                        "rename copied {copied} objects to {shown_to}, but deleting the validated \
+                         source {shown} failed, so the rename is incomplete and originals may \
+                         remain under both names: {e}"
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
     async fn rename_filelu_safe(&mut self, from: &str, to: &str) -> Result<(), ProviderError> {
         let from_key = from.trim_start_matches('/');
         let to_key = to.trim_start_matches('/');
 
-        debug!("FileLu S3 safe rename start: {} -> {}", from_key, to_key);
+        self.log_filelu_rename_start(from_key, to_key);
 
         let source_response = self.s3_request(Method::GET, from_key, None, None).await?;
         let source_status = source_response.status();
@@ -3481,13 +6147,47 @@ impl S3Provider {
             )));
         }
 
+        // The delete below is bound to the ETag of these very bytes, so a
+        // version another client writes meanwhile is kept, not deleted
+        // uncopied. FileLu answers a plain MD5 ETag (Tier 0, 2026-12-21).
+        let Some(etag) = single_strong_etag(source_response.headers()) else {
+            return Err(ProviderError::NotSupported(format!(
+                "{} has no single strong ETag, so the FileLu rename cannot prove the source \
+                 unchanged before deleting it: nothing was copied",
+                shown_path(from, &self.sent_secrets())
+            )));
+        };
+        let opaque = response_declares_opaque_etag(source_response.headers());
+        let carried = carried_object_headers(source_response.headers(), &self.sent_secrets())?;
         let source_bytes = source_response
             .bytes()
             .await
             .map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;
+        // The bytes must be the ones that ETag names, or the delete below
+        // would remove the only good copy: a corrupt read is not uploaded.
+        if let Some(expected) = etag_to_md5(&etag, opaque) {
+            use md5::{Digest, Md5};
+            if hex::encode(Md5::digest(&source_bytes)) != expected {
+                return Err(ProviderError::TransferFailed(format!(
+                    "the download of {} does not match its ETag: nothing was uploaded, and the \
+                     source is kept",
+                    shown_path(from, &self.sent_secrets())
+                )));
+            }
+        }
 
+        let started = std::time::Instant::now();
         let put_response = self
-            .s3_request(Method::PUT, to_key, None, Some(source_bytes.to_vec()))
+            .s3_request_ext(
+                Method::PUT,
+                to_key,
+                None,
+                Some(source_bytes.to_vec()),
+                &carried
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect::<Vec<_>>(),
+            )
             .await?;
         let put_status = put_response.status();
         let put_body = put_response.text().await.unwrap_or_default();
@@ -3511,8 +6211,48 @@ impl S3Provider {
             }
         }
 
-        self.delete(from).await?;
-        info!("Renamed file (FileLu safe path) {} to {}", from, to);
+        // A 2xx does not prove that the bytes were stored, and a replace finds
+        // an older object there: the destination must show the new one.
+        let size = source_bytes.len() as u64;
+        let copy = self
+            .confirm_copy_made(
+                to_key,
+                size,
+                Some(&uploaded_source(from_key, size, &etag, opaque)),
+                started,
+                "the answer to an upload does not prove it",
+            )
+            .await?;
+        let source = SourceValidation::Transferred(
+            TaggedSource {
+                etag,
+                size: Some(size),
+            },
+            copy,
+        );
+        self.delete_validated_source(from_key, &source).await?;
+        let mut left = self
+            .filelu_name(from)
+            .await
+            .map_err(|e| self.filelu_source_unread(from, to, &e))?;
+        if let FileluName::EmptyObject | FileluName::File = left {
+            // One more delete, on the checks of the first.
+            self.delete_validated_source(from_key, &source).await?;
+            left = self
+                .filelu_name(from)
+                .await
+                .map_err(|e| self.filelu_source_unread(from, to, &e))?;
+        }
+        if let FileluName::EmptyObject | FileluName::File = left {
+            let sent = self.sent_secrets();
+            return Err(ProviderError::Other(format!(
+                "{} was copied to {}, but it is still there after the server answered that it was \
+                 deleted: it is now under both names",
+                shown_path(from, &sent),
+                shown_path(to, &sent)
+            )));
+        }
+        self.log_renamed_file("FileLu safe path", from, to);
         Ok(())
     }
 
@@ -3609,10 +6349,13 @@ impl S3Provider {
         let mut canonical_headers = String::new();
         for header in &signed_headers {
             if let Some(value) = headers.get(*header) {
+                // SigV4 signs a run of spaces as one; the header itself goes
+                // out as it is.
+                let value: Vec<&str> = value.split(' ').filter(|part| !part.is_empty()).collect();
                 canonical_headers.push_str(&format!(
                     "{}:{}\n",
                     header.to_lowercase(),
-                    value.trim()
+                    value.join(" ").trim()
                 ));
             }
         }
@@ -3746,10 +6489,12 @@ impl S3Provider {
 
     /// The error for a request that failed before any answer. A TLS name
     /// failure on a Tigris bucket with dots in its name gets its own message
-    /// (C6); everything else keeps the transport text.
+    /// (C6); everything else keeps the transport text, without the values this
+    /// session sent: it names the URL, whose `uploadId` the server chose.
     fn transport_error(&self, error: &reqwest::Error) -> ProviderError {
-        self.dotted_bucket_tls_error(error)
-            .unwrap_or_else(|| ProviderError::NetworkError(error.to_string()))
+        self.dotted_bucket_tls_error(error).unwrap_or_else(|| {
+            ProviderError::NetworkError(listed_key_cause_text(error, &self.sent_secrets()))
+        })
     }
 
     /// [`Self::transport_error`] for a streaming upload, which keeps the URL
@@ -3775,6 +6520,8 @@ impl S3Provider {
             body.map(bytes::Bytes::from),
             extra_headers,
             None,
+            &mut false,
+            None,
         )
         .await
     }
@@ -3788,6 +6535,12 @@ impl S3Provider {
     /// refusal uses one) instead of starting a fresh one, so an outer loop that
     /// repeats the request on its own signal (the Fastly 408) cannot multiply
     /// the sends. With `None` the shared wrapper applies its own allowance.
+    ///
+    /// `unanswered` is set when the request left and no answer came, so the
+    /// server may have acted on it. After any other error it stays as it was:
+    /// nothing was sent, or the server answered. `on_send` runs right before
+    /// each send, after the wait for the request limiter.
+    #[allow(clippy::too_many_arguments)]
     async fn s3_request_bytes(
         &self,
         method: Method,
@@ -3796,6 +6549,8 @@ impl S3Provider {
         body: Option<bytes::Bytes>,
         extra_headers: &[(&str, &str)],
         budget: Option<&mut u32>,
+        unanswered: &mut bool,
+        on_send: Option<&(dyn Fn() + Sync)>,
     ) -> Result<reqwest::Response, ProviderError> {
         use sha2::{Digest, Sha256};
 
@@ -3859,6 +6614,9 @@ impl S3Provider {
             self.sign_request(method.as_str(), &url, &mut headers, &payload_hash)?;
 
         let build_request = || {
+            if let Some(on_send) = on_send {
+                on_send();
+            }
             let mut request = self.client.request(method.clone(), &url);
             for (key, value) in headers.iter() {
                 request = request.header(key, value);
@@ -3891,34 +6649,34 @@ impl S3Provider {
             request
         };
 
-        {
-            let redacted: HashMap<&String, String> = headers
-                .iter()
-                .map(|(k, v)| {
-                    let lower = k.to_lowercase();
-                    if lower == "authorization" || lower == "x-amz-security-token" {
-                        (k, "[REDACTED]".to_string())
-                    } else {
-                        (k, v.clone())
-                    }
-                })
-                .collect();
-            debug!("S3 Headers: {:?}", redacted);
-        }
+        debug!(
+            "S3 Headers: {:?}",
+            logged_headers(&headers, &self.sent_secrets())
+        );
 
         // ERR-03: Use retry wrapper for transient errors (429, 500, 502, 503, 504).
         // The request is rebuilt per attempt from the same `Bytes`, so a retry
         // never copies the payload and a paced body is simply built again.
         let retry_config = super::HttpRetryConfig::default();
         let response = match budget {
-            None => super::send_with_retry_replayable(&self.client, build_request, &retry_config)
-                .await
-                .map_http_err(|e| self.transport_error(&e))?,
+            None => {
+                let sent =
+                    super::send_with_retry_replayable(&self.client, build_request, &retry_config)
+                        .await;
+                super::copy_stop::refusal_kept(&sent)?;
+                if let Err(e) = &sent {
+                    *unanswered = !(e.is_connect() || e.is_builder());
+                }
+                sent.map_http_err(|e| self.transport_error(&e))?
+            }
             Some(remaining) => {
                 super::http_retry::send_rebuilt_async_with_budget(
                     || std::future::ready(Ok::<_, ProviderError>(build_request())),
                     &retry_config,
-                    |e| self.transport_error(&e),
+                    |e| {
+                        *unanswered = !(e.is_connect() || e.is_builder());
+                        self.transport_error(&e)
+                    },
                     true,
                     remaining,
                 )
@@ -3957,6 +6715,7 @@ impl S3Provider {
         // Entry-count bound for the same reason, applied after parsing.
         const MAX_DISCOVERED_BUCKETS: usize = 10_000;
 
+        self.require_endpoint_for_placeholder_region()?;
         self.ensure_fresh_credentials().await?;
         let url = format!("{}/", self.endpoint().trim_end_matches('/'));
         let payload_hash = hex::encode(Sha256::digest(b""));
@@ -3996,13 +6755,16 @@ impl S3Provider {
             if let Some(message) = self.fastly_region_mismatch_hint(status.as_u16(), &body) {
                 return Err(ProviderError::InvalidConfig(message));
             }
-            let message = format_s3_error(
+            let mut message = format_s3_error(
                 "ListBuckets failed",
                 status,
                 &body,
                 None,
                 &self.sent_secrets(),
             );
+            if list_buckets_denied_by_scope(status, &body) {
+                message.push_str(LIST_BUCKETS_SCOPE_HINT);
+            }
             return if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 Err(ProviderError::AuthenticationFailed(message))
             } else {
@@ -4617,14 +7379,6 @@ impl S3Provider {
     /// number of parts (e.g. 1 GiB → 64 parts) without flooding the part
     /// list with thousands of tiny segments.
     const MULTIPART_PART_SIZE: usize = 16 * 1024 * 1024;
-    /// Fastly Object Storage ends any upload request that runs past 120 s
-    /// with a 408. A 200 MiB single PUT needs 13 Mbit/s sustained to make it,
-    /// so Fastly gets a lower cutoff (16 MiB needs about 1.1 Mbit/s) and
-    /// smaller parts (8 MiB needs about 0.6 Mbit/s).
-    const FASTLY_MULTIPART_THRESHOLD: usize = 16 * 1024 * 1024;
-    const FASTLY_MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
-    /// S3 allows at most 10000 parts in one multipart upload.
-    const MULTIPART_MAX_PARTS: u64 = 10_000;
 
     /// S3 spec: single-PUT CopyObject (`x-amz-copy-source`) is hard-capped
     /// at 5 GiB. Above this size the copy must be expressed as a multipart
@@ -4638,47 +7392,95 @@ impl S3Provider {
     /// API round-trip vs. parallelism tradeoff.
     const COPY_MULTIPART_PART_SIZE: u64 = 100 * 1024 * 1024;
 
-    /// Effective part size, using override if set. Capped on the low end
-    /// at the S3 spec minimum (5 MiB), not at the multipart cutoff (which
-    /// is now 200 MiB and would otherwise reject any sane part size).
-    fn effective_part_size(&self) -> usize {
-        self.upload_chunk_override
-            .unwrap_or_else(|| self.default_part_size())
-            .max(Self::MULTIPART_PART_MIN)
+    /// The limits of the vendor behind this endpoint (`s3_vendor_limits`):
+    /// every sizing and capability switch below reads them from one table.
+    fn vendor_limits(&self) -> S3VendorLimits {
+        #[cfg(test)]
+        if let Some(limits) = self.force_vendor_limits {
+            return limits;
+        }
+        #[cfg(test)]
+        if self.force_fastly {
+            return super::s3_vendor_limits::FASTLY_LIMITS;
+        }
+        S3VendorLimits::for_endpoint(self.config.endpoint.as_deref())
     }
 
-    /// File size above which an upload goes multipart: the provider's own
-    /// request-duration limit when it has one (Fastly), else the global cutoff.
+    /// Effective part size, using override if set. Capped on the low end
+    /// at the S3 spec minimum (5 MiB), not at the multipart cutoff (which
+    /// is now 200 MiB and would otherwise reject any sane part size), and on
+    /// the high end at the vendor's largest request body (Dosya: about
+    /// 100 MB), so an override cannot ask for parts the gateway refuses.
+    fn effective_part_size(&self) -> usize {
+        let base = self
+            .upload_chunk_override
+            .unwrap_or_else(|| self.default_part_size())
+            .max(Self::MULTIPART_PART_MIN);
+        self.vendor_limits().clamp_part_size(base)
+    }
+
+    /// File size above which an upload goes multipart: the vendor's own
+    /// cutoff when it has one (Fastly's request-duration limit, Dosya's
+    /// request-body ceiling), else the global cutoff. A vendor with no
+    /// multipart upload at all (Telnyx eu-central-1) never goes multipart.
     fn multipart_threshold(&self) -> usize {
-        if self.is_fastly_endpoint() {
-            Self::FASTLY_MULTIPART_THRESHOLD
-        } else {
-            Self::MULTIPART_THRESHOLD
+        let limits = self.vendor_limits();
+        if !limits.multipart {
+            return usize::MAX;
         }
+        limits
+            .multipart_threshold
+            .unwrap_or(Self::MULTIPART_THRESHOLD)
     }
 
     /// Part size when no override is set.
     fn default_part_size(&self) -> usize {
-        if self.is_fastly_endpoint() {
-            Self::FASTLY_MULTIPART_PART_SIZE
-        } else {
-            Self::MULTIPART_PART_SIZE
-        }
+        self.vendor_limits()
+            .part_size
+            .unwrap_or(Self::MULTIPART_PART_SIZE)
     }
 
     /// The part size for an upload of `total_size` bytes: the effective part
-    /// size, grown in whole MiB only as far as needed to stay within the 10000
-    /// parts S3 allows. A part larger than the base can run past a provider's
-    /// request-duration limit on a slow link (Fastly: 120 s); that is the price
-    /// of reaching the largest object size at all.
+    /// size, grown in whole MiB only as far as needed to stay within the parts
+    /// the vendor allows (10000 in the S3 specification, 1000 on Scaleway). A
+    /// part larger than the base can run past a provider's request-duration
+    /// limit on a slow link (Fastly: 120 s); that is the price of reaching the
+    /// largest object size at all.
     fn part_size_for(&self, total_size: u64) -> usize {
         let base = self.effective_part_size() as u64;
-        let needed = total_size.div_ceil(Self::MULTIPART_MAX_PARTS);
+        let needed = total_size.div_ceil(self.vendor_limits().max_parts);
         if needed <= base {
             return base as usize;
         }
         const MIB: u64 = 1024 * 1024;
         (needed.div_ceil(MIB) * MIB) as usize
+    }
+
+    /// Why an upload of `total_size` bytes cannot reach this vendor at all,
+    /// checked before the first byte is sent. A vendor with no multipart upload
+    /// (Telnyx eu-central-1) takes the whole file in one request, up to its own
+    /// ceiling; a vendor with a request-body ceiling (Dosya) takes at most
+    /// `max_parts` parts of that size. Both the streaming upload and the DAG's
+    /// `begin_multipart_upload` ask, so neither grows a part past the ceiling.
+    fn upload_size_refusal(&self, remote_path: &str, total_size: u64) -> Option<ProviderError> {
+        let limits = self.vendor_limits();
+        let max = limits.max_request_body?;
+        let shown = || shown_path(remote_path, &self.sent_secrets());
+        if !limits.multipart {
+            return (total_size > max).then(|| {
+                ProviderError::FileTooLarge(format!(
+                    "{} has {total_size} bytes, and this endpoint takes at most {max} bytes in one upload and has no multipart upload",
+                    shown()
+                ))
+            });
+        }
+        let parts = limits.max_parts.max(1);
+        (total_size.div_ceil(parts) > max).then(|| {
+            ProviderError::FileTooLarge(format!(
+                "{} has {total_size} bytes, and this endpoint takes at most {parts} parts of {max} bytes each",
+                shown()
+            ))
+        })
     }
 
     /// The part size handed to the DAG, snapped up to a whole number of delta
@@ -4698,13 +7500,26 @@ impl S3Provider {
     /// part boundaries (`s3_baseline_hasher_ignores_upload_chunk_boundaries`),
     /// so the override is still honoured verbatim where it already worked.
     ///
-    /// Above roughly 80 GB the grid grows past `DELTA_PART_SIZE` and the DAG
-    /// builder grows the chunk on its own to keep the part count legal, so
-    /// alignment there is not this function's to promise. That case is a
-    /// declared limit, not an oversight.
+    /// Above roughly 80 GB the grid grows past `DELTA_PART_SIZE`, and a file
+    /// that needs more parts than the vendor allows gets larger ones. The size
+    /// of the file decides both, so the DAG builder does that alignment, up to
+    /// the `multipart_delta_part_max` it is given.
     fn dag_aligned_part_size(&self) -> usize {
         let grid = super::s3_delta_plan::DELTA_PART_SIZE as usize;
-        self.effective_part_size().div_ceil(grid) * grid
+        let part = self.effective_part_size();
+        let aligned = part.div_ceil(grid) * grid;
+        // Snapping up must not cross the vendor's request-body ceiling (Dosya:
+        // 95 MiB would become 96 MiB, past 100 MB); snap down there instead.
+        // A ceiling under one grid cell keeps the clamped part as it is:
+        // legal, at the cost of the delta seeding.
+        if self.vendor_limits().clamp_part_size(aligned) < aligned {
+            match (part / grid) * grid {
+                0 => part,
+                down => down,
+            }
+        } else {
+            aligned
+        }
     }
 
     /// Initiate a multipart upload, returns the UploadId.
@@ -4715,16 +7530,19 @@ impl S3Provider {
         content_type: Option<&str>,
         source_mtime: Option<String>,
     ) -> Result<String, ProviderError> {
-        self.create_multipart_upload_typed(key, content_type, source_mtime)
+        self.create_multipart_upload_typed(key, content_type, source_mtime, None)
             .await
             .map_err(S3DeltaError::into_provider_error)
     }
 
+    /// `carried` holds the headers of the object this one is a copy of (see
+    /// [`carried_object_headers`]).
     async fn create_multipart_upload_typed(
         &self,
         key: &str,
         content_type: Option<&str>,
         source_mtime: Option<String>,
+        carried: Option<&HashMap<String, String>>,
     ) -> Result<String, S3DeltaError> {
         self.ensure_fresh_credentials().await?;
         // For multipart, Content-Type must be set on initiation, not on individual parts.
@@ -4751,6 +7569,7 @@ impl S3Provider {
         if let Some(mtime) = source_mtime {
             headers.insert(Self::MTIME_METADATA_HEADER.to_string(), mtime);
         }
+        headers.extend(carried.cloned().unwrap_or_default());
         let authorization = self.sign_request("POST", &url, &mut headers, &payload_hash)?;
 
         let mut request = self.client.post(&url);
@@ -4879,6 +7698,8 @@ impl S3Provider {
                     Some(data.clone()),
                     &[],
                     Some(&mut remaining),
+                    &mut false,
+                    None,
                 )
                 .await?;
             let status = response.status().as_u16();
@@ -4887,7 +7708,9 @@ impl S3Provider {
             match fastly_timeout_delay(status, retry_after, attempt, &retry) {
                 Some(delay) => {
                     remaining = remaining.saturating_sub(1);
-                    tokio::time::sleep(delay).await;
+                    if super::copy_stop::stopped_during(delay).await {
+                        return Err(ProviderError::Cancelled);
+                    }
                 }
                 None => return Ok(response),
             }
@@ -4937,7 +7760,21 @@ impl S3Provider {
             if_match,
         )
         .await
-        .map_err(S3DeltaError::into_provider_error)
+        .map_err(|error| match error {
+            // UploadPartCopy is a server-side copy too: a vendor without it
+            // gets the same `NotSupported` as a refused CopyObject.
+            S3DeltaError::Response {
+                status,
+                code,
+                message,
+                ..
+            } if status == StatusCode::NOT_IMPLEMENTED.as_u16()
+                || code.as_deref() == Some("NotImplemented") =>
+            {
+                ProviderError::NotSupported(message)
+            }
+            other => other.into_provider_error(),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5009,28 +7846,86 @@ impl S3Provider {
         })
     }
 
-    /// Complete a multipart upload (internal inherent path).
+    /// Complete the multipart upload of a local file, and return the ETag the
+    /// answer names. `begun` is the size of the file and when the upload was
+    /// opened, unknown for one another run of the app opened.
     ///
-    /// Public trait-level entry point:
-    /// `<S3Provider as StorageProvider>::complete_multipart_upload`. The
-    /// `_internal` suffix avoids shadowing the trait method.
+    /// An answer that names no object, or none, does not say whether it is
+    /// there, so the destination is read ([`Self::confirm_upload_made`]): the
+    /// end is the upload done, or an error that says it is unconfirmed
+    /// ([`super::was_applied`]). The caller aborts the upload after any other
+    /// error, and leaves it alone after that one. `finish_in_flight` stays
+    /// raised from the send to that end, and after an unconfirmed one; it is
+    /// down while a refused request waits to be sent again.
     async fn complete_multipart_upload_internal(
         &self,
         key: &str,
         upload_id: &str,
         parts: &[(u32, String)],
-    ) -> Result<Option<String>, ProviderError> {
-        self.complete_multipart_upload_internal_typed(key, upload_id, parts)
-            .await
-            .map_err(S3DeltaError::into_provider_error)
+        begun: Option<(u64, std::time::Instant)>,
+    ) -> Result<Option<String>, S3DeltaError> {
+        let marks = (
+            Arc::clone(&self.finish_in_flight),
+            Arc::clone(&self.finish_dispatched),
+        );
+        let refused = move || {
+            use std::sync::atomic::Ordering::SeqCst;
+            marks.0.store(false, SeqCst);
+            if let Some(flag) = marks.1.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                flag.store(false, SeqCst);
+            }
+        };
+        let on_refusal = refused.clone();
+        let ended: Result<Option<String>, S3DeltaError> = async {
+            let on_send = || self.set_finish_in_flight(true);
+            let end =
+                self.complete_multipart_upload_answered(key, upload_id, parts, Some(&on_send));
+            let (accepted, why) = match super::http_retry::telling_refusals(on_refusal, end).await?
+            {
+                PartsDone::Confirmed(etag) => return Ok(etag),
+                PartsDone::Accepted(why) => (begun, why),
+                PartsDone::Unconfirmed(why) => (None, why),
+            };
+            self.confirm_upload_made(key, parts, accepted, &why).await?;
+            // The ETag stays unknown: what a later read names is no receipt.
+            Ok(None)
+        }
+        .await;
+        match &ended {
+            Ok(_) => self.set_finish_in_flight(false),
+            Err(S3DeltaError::Provider(e)) if super::was_applied(e) => {}
+            // Refused for good: the batch executor learns it now too, not
+            // after what the caller cleans up before it answers.
+            Err(_) => refused(),
+        }
+        ended
     }
 
-    async fn complete_multipart_upload_internal_typed(
+    /// Raise or clear `finish_in_flight`. The batch executor clears its own
+    /// flag, once it knows what the end was.
+    fn set_finish_in_flight(&self, in_flight: bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.finish_in_flight.store(in_flight, SeqCst);
+        let dispatched = self
+            .finish_dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (true, Some(flag)) = (in_flight, dispatched.as_ref()) {
+            flag.store(true, SeqCst);
+        }
+    }
+
+    /// CompleteMultipartUpload, and what its answer proves. When that is not
+    /// the object made, the caller looks for it before it says anything: the
+    /// upload may be complete. A request that never left is an error. `on_send`
+    /// runs right before it leaves.
+    async fn complete_multipart_upload_answered(
         &self,
         key: &str,
         upload_id: &str,
         parts: &[(u32, String)],
-    ) -> Result<Option<String>, S3DeltaError> {
+        on_send: Option<&(dyn Fn() + Sync)>,
+    ) -> Result<PartsDone, S3DeltaError> {
         // Build XML body
         let mut xml = String::from("<CompleteMultipartUpload>");
         for (part_number, etag) in parts {
@@ -5041,14 +7936,27 @@ impl S3Provider {
         }
         xml.push_str("</CompleteMultipartUpload>");
 
-        let response = self
-            .s3_request(
+        let mut unanswered = false;
+        let sent = self
+            .s3_request_bytes(
                 Method::POST,
                 key,
                 Some(&[("uploadId", upload_id)]),
-                Some(xml.into_bytes()),
+                Some(xml.into()),
+                &[],
+                None,
+                &mut unanswered,
+                on_send,
             )
-            .await?;
+            .await;
+        let response = match sent {
+            Err(_) if unanswered => {
+                return Ok(PartsDone::Unconfirmed(
+                    "the completion got no answer".into(),
+                ))
+            }
+            sent => sent?,
+        };
 
         let status = response.status();
         let retry_header = response
@@ -5056,7 +7964,24 @@ impl S3Provider {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let body = response.text().await.unwrap_or_default();
+        let (body, unread) = match response.text().await {
+            Ok(body) => (body, None),
+            Err(e) => (
+                String::new(),
+                Some(format!(
+                    "the completion answer could not be read ({})",
+                    e.without_url()
+                )),
+            ),
+        };
+
+        // S3 names a refusal in its body. A 502, 503 or 504 without one is a
+        // proxy that gave up on a server that may have gone on.
+        if matches!(status.as_u16(), 502..=504) && self.extract_xml_tag(&body, "Code").is_none() {
+            return Ok(PartsDone::Unconfirmed(format!(
+                "a gateway answered the completion with {status}"
+            )));
+        }
 
         if !status.is_success() {
             return Err(self.delta_response_error(
@@ -5068,7 +7993,11 @@ impl S3Provider {
         }
 
         // UPLOAD-07: AWS S3 can return HTTP 200 but include an <Error> in the XML body
-        if body.to_ascii_lowercase().contains("<error>") {
+        let answer =
+            finished_answer_error(&body, "CompleteMultipartUploadResult", &self.sent_secrets());
+        if matches!(answer, Some(CopyAnswer::Failed(_)))
+            || body.to_ascii_lowercase().contains("<error>")
+        {
             return Err(self.delta_response_error(
                 DeltaOperation::Complete,
                 status,
@@ -5077,7 +8006,14 @@ impl S3Provider {
             ));
         }
 
-        Ok(self.extract_xml_tag(&body, "ETag"))
+        Ok(match (answer, unread) {
+            (Some(CopyAnswer::Unknown(_)), Some(why)) => PartsDone::Unconfirmed(why),
+            (Some(CopyAnswer::Unknown(why)), None) if body.trim().is_empty() => {
+                PartsDone::Accepted(why)
+            }
+            (Some(CopyAnswer::Unknown(why)), None) => PartsDone::Unconfirmed(why),
+            _ => PartsDone::Confirmed(self.extract_xml_tag(&body, "ETag")),
+        })
     }
 
     /// Upload a file using S3 multipart upload with streaming (no full-file buffering).
@@ -5088,8 +8024,11 @@ impl S3Provider {
         local_path: &str,
         total_size: u64,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+        carried: Option<&HashMap<String, String>>,
     ) -> Result<(), ProviderError> {
         use tokio::io::AsyncReadExt;
+
+        let started = std::time::Instant::now();
 
         // Each acknowledged part moves the bar; 100 percent waits for
         // CompleteMultipartUpload (see `UploadProgress`).
@@ -5104,12 +8043,17 @@ impl S3Provider {
             .await
             .map_err(ProviderError::IoError)?;
         let upload_id = self
-            .create_multipart_upload(
+            .create_multipart_upload_typed(
                 key,
-                Some(&content_type),
-                Self::source_mtime_metadata(local_path),
+                carried.is_none().then_some(content_type.as_str()),
+                match carried {
+                    Some(_) => None,
+                    None => Self::source_mtime_metadata(local_path),
+                },
+                carried,
             )
-            .await?;
+            .await
+            .map_err(S3DeltaError::into_provider_error)?;
         let mut abort_guard = MultipartAbortGuard::new(self, key, &upload_id);
         let mut parts: Vec<(u32, String)> = Vec::new();
         let mut part_number = 1u32;
@@ -5166,12 +8110,12 @@ impl S3Provider {
                 let key_owned = key.to_string();
                 let uid = upload_id.clone();
                 let data_len = data.len() as u64;
-                joinset.spawn(async move {
+                joinset.spawn(super::copy_stop::carried(async move {
                     let etag = provider
                         .upload_part_internal(&key_owned, &uid, pn, data)
                         .await?;
                     Ok::<(u32, String, u64), ProviderError>((pn, etag, data_len))
-                });
+                }));
             }
 
             while let Some(joined) = joinset.join_next().await {
@@ -5204,13 +8148,15 @@ impl S3Provider {
             parts.sort_by_key(|(pn, _)| *pn);
         }
 
+        let begun = Some((total_size, started));
         let etag = match self
-            .complete_multipart_upload_internal(key, &upload_id, &parts)
+            .complete_multipart_upload_internal(key, &upload_id, &parts, begun)
             .await
+            .map_err(S3DeltaError::into_provider_error)
         {
             Ok(etag) => etag,
             Err(e) => {
-                abort_guard.abort_now().await;
+                abort_guard.end_after(&e).await;
                 return Err(e);
             }
         };
@@ -5230,10 +8176,46 @@ impl S3Provider {
         key: &str,
         upload_id: &str,
     ) -> Result<(), ProviderError> {
-        let _ = self
-            .s3_request(Method::DELETE, key, Some(&[("uploadId", upload_id)]), None)
-            .await;
-        Ok(())
+        // The abort of a stopped copy is still sent again when refused.
+        let answer = super::copy_stop::finish_anyway(self.s3_request(
+            Method::DELETE,
+            key,
+            Some(&[("uploadId", upload_id)]),
+            None,
+        ))
+        .await;
+        let refused = match answer {
+            // 404: the server holds no such upload, so no part of it either.
+            Ok(response)
+                if response.status().is_success() || response.status() == StatusCode::NOT_FOUND =>
+            {
+                return Ok(());
+            }
+            Ok(response) => format!("HTTP {}", response.status()),
+            Err(error) => error.to_string(),
+        };
+        let error = ProviderError::TransferFailed(format!(
+            "The server did not confirm that an unfinished multipart upload was aborted ({refused}): its parts may remain in the bucket"
+        ));
+        warn!("{}", self.in_log(&error));
+        Err(error)
+    }
+
+    /// Abort the upload of a copy that ends unfinished. Parts the server may
+    /// still hold are told to `observer`, so the end of the copy says so.
+    async fn abort_copy_upload(
+        &self,
+        to_key: &str,
+        upload_id: &str,
+        observer: &dyn ServerCopyObserver,
+    ) {
+        if self
+            .abort_multipart_upload_internal(to_key, upload_id)
+            .await
+            .is_err()
+        {
+            observer.unfinished_upload_remains();
+        }
     }
 
     /// A plain single CopyObject, for the tests that check its request. The
@@ -5258,6 +8240,7 @@ impl S3Provider {
     ) -> Result<(), ProviderError> {
         self.copy_object_single_detailed(from_key, to_key, tigris_rename)
             .await
+            .map(|_| ())
             .map_err(|failure| failure.error)
     }
 
@@ -5282,7 +8265,7 @@ impl S3Provider {
         from_key: &str,
         to_key: &str,
         tigris_rename: bool,
-    ) -> Result<(), CopyFailure> {
+    ) -> Result<CopyDone, CopyFailure> {
         self.ensure_fresh_credentials()
             .await
             .map_err(CopyFailure::without_answer)?;
@@ -5328,13 +8311,27 @@ impl S3Provider {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let body = response.text().await.unwrap_or_default();
+        // A body that cannot be read is not an empty one: after a 2xx it
+        // leaves the copy unconfirmed.
+        let (body, unread) = match response.text().await {
+            Ok(body) => (body, None),
+            Err(e) => (
+                String::new(),
+                Some(format!(
+                    "the copy answer could not be read ({})",
+                    e.without_url()
+                )),
+            ),
+        };
 
         match status {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => {
                 // S3-compatible providers may return HTTP 200 with an XML <Error> payload.
                 // Treat this as a failed copy to avoid deleting the source during rename.
-                if body.to_ascii_lowercase().contains("<error>") {
+                let answer = copy_answer_error(&body, &self.sent_secrets());
+                if matches!(answer, Some(CopyAnswer::Failed(_)))
+                    || body.to_ascii_lowercase().contains("<error>")
+                {
                     let err_code = body
                         .split("<Code>")
                         .nth(1)
@@ -5353,39 +8350,49 @@ impl S3Provider {
                     });
                 }
 
+                if let Some(CopyAnswer::Unknown(why)) = answer {
+                    return Ok(CopyDone::Unconfirmed(unread.unwrap_or(why)));
+                }
                 self.log_copied_key(from_key, to_key);
-                Ok(())
+                Ok(CopyDone::Confirmed)
             }
-            _ => Err(CopyFailure {
-                error: ProviderError::ServerError(format_s3_error(
+            _ => {
+                let code = body
+                    .split("<Code>")
+                    .nth(1)
+                    .and_then(|s| s.split("</Code>").next())
+                    .map(|code| code.trim().to_string());
+                let message = format_s3_error(
                     "Copy failed",
                     status,
                     &body,
                     retry_header.as_deref(),
                     &self.sent_secrets(),
-                )),
-                status: Some(status),
-                code: body
-                    .split("<Code>")
-                    .nth(1)
-                    .and_then(|s| s.split("</Code>").next())
-                    .map(|code| code.trim().to_string()),
-            }),
+                );
+                Err(CopyFailure {
+                    error: copy_refused_error(status, code.as_deref(), message),
+                    status: Some(status),
+                    code,
+                })
+            }
         }
     }
 
     /// Server-side multipart copy for sources > 5 GiB (T-DEBT-08).
     ///
     /// Implementation:
-    /// 1. `CreateMultipartUpload(to_key)` → `upload_id`, preserving the
-    ///    source `content_type` best-effort.
-    /// 2. Plan the parts via `plan_copy_parts(source_size, part_size)`.
+    /// 1. `CreateMultipartUpload(to_key)` → `upload_id`, with the headers of
+    ///    the source in `carried` ([`carried_object_headers`]).
+    /// 2. Plan the parts via `plan_copy_parts(source_size, part_size, max_parts)`,
+    ///    the part size grown by `copy_part_size` to fit the vendor's part cap.
     /// 3. Fan out `UploadPartCopy` up to 4 concurrent server-to-server
     ///    requests (no client disk read, no client egress beyond signed
     ///    headers): `x-amz-copy-source` + `x-amz-copy-source-range`.
     /// 4. Collect ETags, sort by part number, `CompleteMultipartUpload`.
     /// 5. On any error along the way, `AbortMultipartUpload` best-effort
-    ///    so we don't leak server-side storage cost.
+    ///    so we don't leak server-side storage cost. A Stop asked of
+    ///    `observer` does the same before the next group of parts and before
+    ///    the completion, and ends as `Cancelled`: no object was made.
     ///
     /// Caller must have validated `self.connected`. The destination
     /// `to_key` should be the trimmed key (no leading `/`).
@@ -5394,19 +8401,25 @@ impl S3Provider {
         from_key: &str,
         to_key: &str,
         source_size: u64,
-        content_type: Option<&str>,
-        source_mtime: Option<String>,
+        carried: &HashMap<String, String>,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<(), ProviderError> {
+        let started = std::time::Instant::now();
         let copy_source = self.copy_source(from_key);
 
-        let part_size = Self::COPY_MULTIPART_PART_SIZE;
-        let planned = plan_copy_parts(source_size, part_size)?;
+        let max_parts = self
+            .vendor_limits()
+            .max_parts
+            .clamp(1, S3_SPEC_MAX_COPY_PARTS);
+        let part_size = copy_part_size(source_size, max_parts);
+        let planned = plan_copy_parts(source_size, part_size, max_parts)?;
 
         // UploadPartCopy carries no metadata directive: whatever the source
         // object holds must be re-emitted here or the copy loses it.
         let upload_id = self
-            .create_multipart_upload(to_key, content_type, source_mtime)
-            .await?;
+            .create_multipart_upload_typed(to_key, None, None, Some(carried))
+            .await
+            .map_err(S3DeltaError::into_provider_error)?;
 
         // KE-B1.1: same parallelism cap as multipart upload. UploadPartCopy
         // is server-to-server so the parallelism bottleneck is the source
@@ -5416,6 +8429,10 @@ impl S3Provider {
         let mut cursor = planned.into_iter();
 
         loop {
+            if let Err(stopped) = stop_before_write(observer) {
+                self.abort_copy_upload(to_key, &upload_id, observer).await;
+                return Err(stopped);
+            }
             let mut joinset = tokio::task::JoinSet::new();
             for _ in 0..max_parallel {
                 let Some((part_number, range_start, range_end_inclusive)) = cursor.next() else {
@@ -5425,7 +8442,7 @@ impl S3Provider {
                 let dest_key = to_key.to_string();
                 let upload_id_owned = upload_id.clone();
                 let copy_source_owned = copy_source.clone();
-                joinset.spawn(async move {
+                joinset.spawn(super::copy_stop::carried(async move {
                     let etag = provider
                         .upload_part_copy_internal(
                             &dest_key,
@@ -5441,7 +8458,7 @@ impl S3Provider {
                         )
                         .await?;
                     Ok::<(u32, String), ProviderError>((part_number, etag))
-                });
+                }));
             }
 
             if joinset.is_empty() {
@@ -5454,17 +8471,13 @@ impl S3Provider {
                     Ok(Err(e)) => {
                         joinset.abort_all();
                         while joinset.join_next().await.is_some() {}
-                        let _ = self
-                            .abort_multipart_upload_internal(to_key, &upload_id)
-                            .await;
+                        self.abort_copy_upload(to_key, &upload_id, observer).await;
                         return Err(e);
                     }
                     Err(e) => {
                         joinset.abort_all();
                         while joinset.join_next().await.is_some() {}
-                        let _ = self
-                            .abort_multipart_upload_internal(to_key, &upload_id)
-                            .await;
+                        self.abort_copy_upload(to_key, &upload_id, observer).await;
                         return Err(ProviderError::TransferFailed(format!(
                             "UploadPartCopy task panicked: {e}"
                         )));
@@ -5475,23 +8488,35 @@ impl S3Provider {
 
         parts.sort_by_key(|(pn, _)| *pn);
 
-        if let Err(e) = self
-            .complete_multipart_upload_internal(to_key, &upload_id, &parts)
-            .await
-        {
-            let _ = self
-                .abort_multipart_upload_internal(to_key, &upload_id)
-                .await;
+        // A rename deletes its source after this, so an object that may be
+        // that of another client is not taken for the copy.
+        let completed = 'end: {
+            let (accepted, why) = match self
+                .complete_multipart_upload_answered(to_key, &upload_id, &parts, None)
+                .await
+            {
+                Ok(PartsDone::Confirmed(_)) => break 'end Ok(()),
+                Ok(PartsDone::Accepted(why)) => (Some((source_size, started)), why),
+                Ok(PartsDone::Unconfirmed(why)) => (None, why),
+                Err(e) => break 'end Err(e.into_provider_error()),
+            };
+            self.look_for_new_object(to_key, |headers| shows_the_parts(headers, &parts, accepted))
+                .await
+                .map(drop)
+                .map_err(|seen| self.copy_unconfirmed(to_key, &why, &seen))
+        };
+        if let Err(e) = completed {
+            // An unconfirmed completion may still be under way on the server:
+            // the upload is left alone, and its parts may remain.
+            if super::was_applied(&e) {
+                observer.unfinished_upload_remains();
+            } else {
+                self.abort_copy_upload(to_key, &upload_id, observer).await;
+            }
             return Err(e);
         }
 
-        info!(
-            "Server-side multipart copied {} -> {} ({} bytes in {} parts)",
-            from_key,
-            to_key,
-            source_size,
-            parts.len()
-        );
+        self.log_copied_in_parts(from_key, to_key, source_size, parts.len());
         Ok(())
     }
 
@@ -5579,6 +8604,7 @@ impl S3Provider {
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
         verification: Option<Arc<super::s3_delta_baseline::PreparedDigests>>,
     ) -> Result<Option<S3DeltaCompleted>, S3DeltaError> {
+        self.set_finish_in_flight(false);
         let started = std::time::Instant::now();
         // Derived here and not taken as a parameter, the way
         // `upload_multipart_streaming` does it. The function already has
@@ -5618,11 +8644,19 @@ impl S3Provider {
         // The door: plan BEFORE any request. A refused shape costs nothing
         // and sends nothing; discovering an illegal plan at
         // CompleteMultipartUpload would cost the whole transfer.
-        let Some(plan) = crate::providers::s3_delta_plan::plan_delta_parts(
-            total_size,
-            matches,
-            grid,
-            crate::providers::s3_delta_plan::S3_MAX_PARTS,
+        // The vendor's shape, not only the protocol's: Scaleway takes 1000
+        // parts, and Dosya's request-body ceiling caps every PUT part.
+        let limits = self.vendor_limits();
+        let part_max = limits
+            .max_request_body
+            .map_or(crate::providers::s3_delta_plan::S3_PART_MAX, |ceiling| {
+                ceiling.min(crate::providers::s3_delta_plan::S3_PART_MAX)
+            });
+        let max_parts = u32::try_from(limits.max_parts)
+            .unwrap_or(u32::MAX)
+            .min(crate::providers::s3_delta_plan::S3_MAX_PARTS);
+        let Some(plan) = crate::providers::s3_delta_plan::plan_delta_parts_within(
+            total_size, matches, grid, part_max, max_parts,
         ) else {
             return Ok(None);
         };
@@ -5655,14 +8689,14 @@ impl S3Provider {
         // One retry on a fresh connection is enough, and replaying a create
         // is safe: the failed attempt never reached the server.
         let mut initiated = self
-            .create_multipart_upload_typed(key, content_type, source_mtime.clone())
+            .create_multipart_upload_typed(key, content_type, source_mtime.clone(), None)
             .await;
         if matches!(
             initiated,
             Err(S3DeltaError::Provider(ProviderError::NetworkError(_)))
         ) {
             initiated = self
-                .create_multipart_upload_typed(key, content_type, source_mtime)
+                .create_multipart_upload_typed(key, content_type, source_mtime, None)
                 .await;
         }
         let upload_id = initiated?;
@@ -5686,7 +8720,7 @@ impl S3Provider {
                 let etag_owned = baseline_etag.to_string();
                 let local_path_owned = local_path.to_string();
                 let verification = verification.clone();
-                joinset.spawn(async move {
+                joinset.spawn(super::copy_stop::carried(async move {
                     match part {
                         crate::providers::s3_delta_plan::DeltaPart::Copy {
                             part_number,
@@ -5740,7 +8774,7 @@ impl S3Provider {
                             Ok::<(u32, String, u64), S3DeltaError>((part_number, etag, len))
                         }
                     }
-                });
+                }));
             }
 
             if joinset.is_empty() {
@@ -5784,10 +8818,19 @@ impl S3Provider {
             return Err(S3DeltaError::SourceChanged);
         }
         let etag = match self
-            .complete_multipart_upload_internal_typed(key, &upload_id, &parts)
+            .complete_multipart_upload_internal(
+                key,
+                &upload_id,
+                &parts,
+                Some((total_size, started)),
+            )
             .await
         {
             Ok(etag) => etag,
+            Err(S3DeltaError::Provider(e)) => {
+                abort_guard.end_after(&e).await;
+                return Err(e.into());
+            }
             Err(e) => {
                 abort_guard.abort_now().await;
                 return Err(e);
@@ -5798,7 +8841,7 @@ impl S3Provider {
 
         info!(
             "Delta multipart uploaded {} ({} bytes over the wire, {} parts)",
-            key,
+            self.in_log(key),
             uploaded_wire,
             parts.len()
         );
@@ -5939,7 +8982,7 @@ impl S3Provider {
             let temp = temp_path.clone();
             let bytes = bytes.clone();
             let etag = validator.clone();
-            joinset.spawn(async move {
+            joinset.spawn(super::copy_stop::carried(async move {
                 let write_one_range =
                     move |start: u64,
                           end: u64,
@@ -5968,7 +9011,7 @@ impl S3Provider {
                 )
                 .await
                 .map(|_| ())
-            });
+            }));
         }
 
         let mut first_error: Option<ProviderError> = None;
@@ -6157,13 +9200,257 @@ impl S3Provider {
             StatusCode::OK => Ok(response_is_zero_byte_directory_marker(response.headers())),
             StatusCode::NOT_FOUND => Ok(false),
             status => {
-                tracing::warn!(
-                    "Directory marker HEAD returned {} for '{}'; preserving the slashless key",
-                    status,
-                    key
-                );
+                self.log_marker_not_read(status, key);
                 Ok(false)
             }
+        }
+    }
+
+    /// FileLu listed the marker of the folder `sub/` as an empty object `sub`
+    /// (until 2026-12-25, see [`Self::filelu_name`]) beside that folder, so
+    /// the folder showed twice, and a download or sync of its parent refused
+    /// the two entries of one name. The empty file goes when the same listing
+    /// holds a folder of exactly its name. `entries` is the whole listing: the
+    /// two rows can come in different pages.
+    fn drop_filelu_marker_rows(&self, entries: &mut Vec<RemoteEntry>) {
+        if !self.is_filelu_s3_endpoint() {
+            return;
+        }
+        let folders: std::collections::HashSet<String> = entries
+            .iter()
+            .filter(|entry| entry.is_dir)
+            .map(|entry| entry.name.clone())
+            .collect();
+        entries.retain(|entry| entry.is_dir || entry.size != 0 || !folders.contains(&entry.name));
+    }
+
+    /// Whether the object FileLu's HEAD of `path` describes, given its
+    /// `headers`, is a folder. FileLu kept the marker of the folder `docs/`
+    /// as the object `docs` and answered for either name, so `docs` looked
+    /// like an empty file: a delete removed that marker, reported success and
+    /// left every file in the folder (measured live, 2026-12-25). The
+    /// directory content type `mkdir` writes says it; a zero-byte object
+    /// without it is a folder when something is listed under its name. A
+    /// listing that fails is an error, never "a file". Only on FileLu: other
+    /// servers keep an object `docs` beside a folder `docs/`.
+    async fn filelu_answers_for_a_folder(
+        &self,
+        path: &str,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Result<bool, ProviderError> {
+        let name = path.trim_matches('/');
+        if name.is_empty() || !self.is_filelu_s3_endpoint() || !names_zero_length(headers) {
+            return Ok(false);
+        }
+        if response_is_zero_byte_directory_marker(headers) {
+            return Ok(true);
+        }
+        Ok(!self
+            .list_keys_with_prefix_up_to(&format!("{name}/"), Some(1))
+            .await?
+            .is_empty())
+    }
+
+    /// The marker keys a removal of the folder `name` (no slashes around it)
+    /// deletes besides the keys listed under it: `name/`, and the slashless
+    /// `name` when HEAD says it is a gateway's directory marker. A slashless
+    /// key is a distinct object on S3: without that proof, deleting
+    /// `reports/` would also erase the unrelated file `reports`. Not for
+    /// FileLu, which has [`Self::remove_filelu_folder`].
+    async fn folder_marker_keys(&mut self, name: &str) -> Result<Vec<String>, ProviderError> {
+        let mut markers = vec![format!("{name}/")];
+        if self.slashless_key_is_directory_marker(name).await? {
+            markers.push(name.to_string());
+        }
+        Ok(markers)
+    }
+
+    /// What FileLu answers to a HEAD of `name/`. It kept the marker of a folder
+    /// as the object `name` until 2026-12-25 and keeps it as `name/` since
+    /// 2026-12-26 (both measured live). Either way `name/` answers with the
+    /// marker, or with the file `name` when there is one, and only the
+    /// directory content type `mkdir` writes tells the two apart.
+    async fn filelu_name(&self, name: &str) -> Result<FileluName, ProviderError> {
+        let name = name.trim_matches('/');
+        let response = self
+            .s3_request(Method::HEAD, &format!("{name}/"), None, None)
+            .await?;
+        let headers = response.headers();
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(FileluName::Absent),
+            StatusCode::OK if response_is_zero_byte_directory_marker(headers) => {
+                Ok(FileluName::Folder(single_etag_quoted(headers)))
+            }
+            StatusCode::OK if names_zero_length(headers) => Ok(FileluName::EmptyObject),
+            StatusCode::OK => Ok(FileluName::File),
+            status => Err(ProviderError::ServerError(format!(
+                "HEAD of the folder {} returned status {status}",
+                listed_key_text(name, &self.sent_secrets())
+            ))),
+        }
+    }
+
+    /// The folder `name` of FileLu and the ones inside it, each before those
+    /// it holds. The flat listing names no folder, and FileLu keeps a folder
+    /// that still holds one, answering its DELETE with a success.
+    async fn filelu_folders_from(&mut self, name: &str) -> Result<Vec<String>, ProviderError> {
+        let mut folders = vec![name.to_string()];
+        let mut read = 0;
+        while let Some(folder) = folders.get(read).cloned() {
+            read += 1;
+            let inside = format!("{folder}/");
+            for entry in self.list(&format!("/{folder}")).await? {
+                let path = entry.path.trim_matches('/');
+                if entry.is_dir && path.starts_with(&inside) {
+                    folders.push(path.to_string());
+                }
+            }
+        }
+        Ok(folders)
+    }
+
+    /// Those of [`Self::filelu_folders_from`] that have a marker of their own:
+    /// a move or a copy writes it again at the new place, since the flat
+    /// listing does not name it and CopyObject does not find it.
+    async fn filelu_marked_folders(&mut self, name: &str) -> Result<Vec<String>, ProviderError> {
+        let mut marked = Vec::new();
+        for folder in self.filelu_folders_from(name).await? {
+            if let FileluName::Folder(_) = self.filelu_name(&folder).await? {
+                marked.push(folder);
+            }
+        }
+        Ok(marked)
+    }
+
+    /// Write the marker of the FileLu folder `name` and see it there: the
+    /// marker it stands for is deleted next.
+    async fn put_filelu_folder(&mut self, name: &str) -> Result<(), ProviderError> {
+        self.put_folder_marker(&format!("{name}/")).await?;
+        match self.filelu_name(name).await? {
+            FileluName::Folder(_) => Ok(()),
+            _ => Err(ProviderError::ServerError(format!(
+                "the server accepted the folder {}, but does not show it",
+                listed_key_text(name, &self.sent_secrets())
+            ))),
+        }
+    }
+
+    /// Remove the FileLu folder `name`, whose files are gone. Only a marker
+    /// with the directory content type is deleted: an empty object without it
+    /// can be a file, also one that another client wrote at the name of a
+    /// folder this session emptied, and stays. The delete carries the ETag of
+    /// the marker (FileLu ignores that condition, measured live, 2026-12-25).
+    /// Its 204 proves nothing, so the name is read again.
+    async fn remove_filelu_folder(&mut self, name: &str) -> Result<(), ProviderError> {
+        let shown = listed_key_text(name, &self.sent_secrets());
+        let kept = |why: String| {
+            ProviderError::Other(format!("the folder {shown} was not removed: {why}"))
+        };
+        let mut found = self.filelu_name(name).await?;
+        if let FileluName::Folder(etag) = found {
+            let Some(etag) = etag else {
+                return Err(kept(
+                    "its marker has no ETag that tells it is unchanged".into(),
+                ));
+            };
+            let marker = SourceValidation::EmptyMarker(etag);
+            match self
+                .delete_if_match(&format!("{name}/"), &marker, true)
+                .await?
+            {
+                StatusCode::OK
+                | StatusCode::ACCEPTED
+                | StatusCode::NO_CONTENT
+                | StatusCode::NOT_FOUND
+                // Written since: a file now, which stays.
+                | StatusCode::PRECONDITION_FAILED => {}
+                status => return Err(kept(format!("the server answered HTTP {status}"))),
+            }
+            found = self.filelu_name(name).await?;
+        }
+        match found {
+            FileluName::Absent => Ok(()),
+            FileluName::Folder(_) => Err(kept(
+                "the server still shows it, and something may have been added to it".into(),
+            )),
+            FileluName::EmptyObject => Err(kept(
+                "an empty object of its name is there. It can be a file, so it was not deleted: \
+                 delete it as a file if you do not need it"
+                    .into(),
+            )),
+            // The file answers for the folder: only the listing shows both.
+            FileluName::File => {
+                let (parent, leaf) = name.rsplit_once('/').unwrap_or(("", name));
+                let listed = self.list(&format!("/{parent}")).await?;
+                match listed.iter().any(|row| row.is_dir && row.name == leaf) {
+                    true => Err(kept(
+                        "a file of the same name answers for it: rename that file first".into(),
+                    )),
+                    false => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// A move whose copies were seen and whose deletes were accepted, when the
+    /// old name could not be read again: only what is left there is unknown,
+    /// and a second move would find nothing to move.
+    fn filelu_source_unread(&self, from: &str, to: &str, e: &ProviderError) -> ProviderError {
+        let sent = self.sent_secrets();
+        super::applied_unconfirmed(format!(
+            "{from} was copied to {to} and the server accepted its deletion, but {from} could not \
+             be read again to check it, so something may still be there: {e}",
+            from = shown_path(from, &sent),
+            to = shown_path(to, &sent),
+            e = listed_key_cause_text(e, &sent)
+        ))
+    }
+
+    /// Whether the DELETE of `path` that FileLu answered with a success did
+    /// remove it: a 204 also comes for a name that only a folder has, and once
+    /// came for a file that stayed (measured live, 2026-12-26). That file is
+    /// deleted once more. `sent` is when that DELETE was sent, on the server's
+    /// clock.
+    async fn confirm_filelu_delete(
+        &self,
+        path: &str,
+        sent: Option<i64>,
+    ) -> Result<(), ProviderError> {
+        if !self.is_filelu_s3_endpoint() {
+            return Ok(());
+        }
+        let mut found = self.filelu_name(path).await?;
+        if let FileluName::EmptyObject | FileluName::File = found {
+            self.delete_filelu_file_again(path, sent).await;
+            found = self.filelu_name(path).await?;
+        }
+        let left = match found {
+            FileluName::Absent => return Ok(()),
+            FileluName::Folder(_) => {
+                "no file has this name now, but a folder has: remove it as a folder"
+            }
+            FileluName::EmptyObject | FileluName::File => {
+                "the server answered that it was deleted, but it is still there"
+            }
+        };
+        Err(ProviderError::Other(format!(
+            "{}: {left}",
+            shown_path(path, &self.sent_secrets())
+        )))
+    }
+
+    /// The second DELETE of a file that stayed after the first, only when it is
+    /// older than that first one: a file written since is another client's. The
+    /// caller reads the name again, so no failure here is lost.
+    async fn delete_filelu_file_again(&self, path: &str, sent: Option<i64>) {
+        let key = path.trim_start_matches('/');
+        let Ok(head) = self.s3_request(Method::HEAD, key, None, None).await else {
+            return;
+        };
+        let stored = ObjectFacts::of_head(head.headers()).modified;
+        let older = matches!((stored, sent), (Some(stored), Some(sent)) if stored < sent);
+        if head.status() == StatusCode::OK && older {
+            let _ = self.s3_request(Method::DELETE, key, None, None).await;
         }
     }
 
@@ -6374,11 +9661,29 @@ impl S3Provider {
     /// An empty folder kept as a slashless marker is copied as that marker,
     /// with the refusal a full folder gets: an object or folder already at
     /// the destination is not overwritten.
+    /// [`Self::copy_empty_folder_marker`] reported as the one object it is.
+    async fn copy_empty_folder_marker_observed(
+        &mut self,
+        from: &str,
+        to: &str,
+        meta: RemoteEntry,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
+        observer.planned(1, Some(0));
+        stop_before_write(observer)?;
+        self.copy_empty_folder_marker(from, to, meta, observer)
+            .await?;
+        let shown = shown_path(from.trim_start_matches('/'), &self.sent_secrets());
+        observer.object_done(&shown, Some(0));
+        Ok(())
+    }
+
     async fn copy_empty_folder_marker(
         &mut self,
         marker: &str,
         to: &str,
         meta: RemoteEntry,
+        observer: &dyn ServerCopyObserver,
     ) -> Result<(), ProviderError> {
         let to_trimmed = to.trim_matches('/');
         let marker_trimmed = marker.trim_matches('/');
@@ -6397,7 +9702,12 @@ impl S3Provider {
                 shown_path(&format!("/{to_trimmed}"), &self.sent_secrets())
             )));
         }
-        match self.copy_with_source_meta(marker, to, false, meta).await {
+        // The listings above are waits: a Stop during them copies nothing.
+        stop_before_write(observer)?;
+        match self
+            .copy_with_source_meta(marker, to, None, meta, observer)
+            .await
+        {
             // A copy refused for a capability reason writes the marker the
             // way `mkdir` does, as the folder loop does, but only when a HEAD
             // names its length as 0: `stat` reads a missing length as 0, and
@@ -6405,6 +9715,7 @@ impl S3Provider {
             // moves it with its data through download and upload.
             Err(error) if crate::copy_fallback::should_attempt_copy_fallback(&error) => {
                 if self.key_names_zero_length(marker.trim_matches('/')).await {
+                    stop_before_write(observer)?;
                     self.put_folder_marker_as_copy(to_trimmed).await
                 } else {
                     Err(error)
@@ -6415,18 +9726,44 @@ impl S3Provider {
     }
 
     async fn key_or_folder_exists(&self, key: &str) -> Result<bool, ProviderError> {
-        if self
-            .list_keys_with_prefix_up_to(key, Some(1))
-            .await?
-            .iter()
-            .any(|listed| listed == key)
-        {
+        let first = self.list_keys_with_prefix_up_to(key, Some(1)).await?;
+        if first.iter().any(|listed| listed == key) {
             return Ok(true);
         }
+        let prefix = format!("{key}/");
         Ok(!self
-            .list_keys_with_prefix_up_to(&format!("{key}/"), Some(1))
+            .list_keys_with_prefix_up_to(&prefix, Some(1))
             .await?
-            .is_empty())
+            .is_empty()
+            || self.is_dosya_folder(&prefix).await?
+            || self.object_exists(key, &first).await?
+            || (self.is_filelu_s3_endpoint()
+                && matches!(self.filelu_name(key).await?, FileluName::Folder(_))))
+    }
+
+    /// Whether the object `key` exists, given the `first` key a listing with
+    /// `key` as its prefix names. In byte order, as S3 lists, that is `key`
+    /// itself when it exists. A server that lists in another order can name
+    /// `key.bak` first: the object is then asked for by name, and an answer
+    /// that is neither yes nor no is settled by the whole listing. An error
+    /// there is an error, never a free name.
+    async fn object_exists(&self, key: &str, first: &[String]) -> Result<bool, ProviderError> {
+        if first.is_empty() || first.iter().any(|listed| listed == key) {
+            return Ok(!first.is_empty());
+        }
+        let status = self
+            .s3_request(Method::HEAD, key, None, None)
+            .await
+            .map(|response| response.status());
+        match status {
+            Ok(StatusCode::OK) => Ok(true),
+            Ok(StatusCode::NOT_FOUND) => Ok(false),
+            _ => Ok(self
+                .list_keys_with_prefix(key)
+                .await?
+                .iter()
+                .any(|listed| listed == key)),
+        }
     }
 
     /// The keys under `prefix`: every page, or with `first` only the first
@@ -6448,8 +9785,33 @@ impl S3Provider {
         first: Option<usize>,
         filen_decode: bool,
     ) -> Result<Vec<String>, ProviderError> {
+        Ok(self
+            .list_tagged_keys_for_prefix(prefix, first, filen_decode)
+            .await?
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect())
+    }
+
+    /// Every key under `prefix` with what its listing names of it, decoded as
+    /// [`Self::list_keys_with_prefix`] decodes them, so the keys match.
+    async fn list_tagged_keys_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<(String, ListedState)>, ProviderError> {
+        self.list_tagged_keys_for_prefix(prefix, None, self.is_filen_s3_endpoint())
+            .await
+    }
+
+    async fn list_tagged_keys_for_prefix(
+        &self,
+        prefix: &str,
+        first: Option<usize>,
+        filen_decode: bool,
+    ) -> Result<Vec<(String, ListedState)>, ProviderError> {
         let max_keys = first.map_or_else(|| "1000".to_string(), |n| n.to_string());
         let mut all_keys = Vec::new();
+        let mut states: Vec<ListedState> = Vec::new();
         let repair_mojibake = self.is_filelu_s3_endpoint();
         let mut continuation_token: Option<String> = None;
 
@@ -6498,9 +9860,16 @@ impl S3Provider {
             let mut buf = Vec::new();
             let mut inside_key = false;
             let mut inside_next_token = false;
+            let mut inside_etag = false;
             let mut next_token: Option<String> = None;
             let mut current_key = String::new();
             let mut current_token = String::new();
+            let mut current_etag = String::new();
+            let mut inside_size = false;
+            let mut inside_modified = false;
+            let mut current_size = String::new();
+            let mut current_modified = String::new();
+            let mut contents_start = 0usize;
 
             loop {
                 match reader.read_event_into(&mut buf) {
@@ -6515,6 +9884,19 @@ impl S3Provider {
                             "NextContinuationToken" => {
                                 inside_next_token = true;
                                 current_token.clear();
+                            }
+                            "Contents" => contents_start = all_keys.len(),
+                            "ETag" => {
+                                inside_etag = true;
+                                current_etag.clear();
+                            }
+                            "Size" => {
+                                inside_size = true;
+                                current_size.clear();
+                            }
+                            "LastModified" => {
+                                inside_modified = true;
+                                current_modified.clear();
                             }
                             _ => {}
                         }
@@ -6532,6 +9914,12 @@ impl S3Provider {
                             current_key.push_str(text);
                         } else if inside_next_token {
                             current_token.push_str(text);
+                        } else if inside_etag {
+                            current_etag.push_str(text);
+                        } else if inside_size {
+                            current_size.push_str(text);
+                        } else if inside_modified {
+                            current_modified.push_str(text);
                         }
                     }
                     Ok(Event::GeneralRef(ref e)) => {
@@ -6540,6 +9928,12 @@ impl S3Provider {
                                 current_key.push_str(&ch);
                             } else if inside_next_token {
                                 current_token.push_str(&ch);
+                            } else if inside_etag {
+                                current_etag.push_str(&ch);
+                            } else if inside_size {
+                                current_size.push_str(&ch);
+                            } else if inside_modified {
+                                current_modified.push_str(&ch);
                             }
                         }
                     }
@@ -6559,7 +9953,26 @@ impl S3Provider {
                                         ),
                                         repair_mojibake,
                                     ));
+                                    states.push(ListedState::default());
                                 }
+                            }
+                            "ETag" => inside_etag = false,
+                            "Size" => inside_size = false,
+                            "LastModified" => inside_modified = false,
+                            "Contents" => {
+                                let etag = current_etag.trim();
+                                if all_keys.len() > contents_start {
+                                    states[contents_start] = ListedState {
+                                        etag: (!etag.is_empty()).then(|| etag.to_string()),
+                                        facts: ObjectFacts::of_listing(
+                                            &current_size,
+                                            &current_modified,
+                                        ),
+                                    };
+                                }
+                                current_etag.clear();
+                                current_size.clear();
+                                current_modified.clear();
                             }
                             "NextContinuationToken" => {
                                 inside_next_token = false;
@@ -6586,7 +9999,101 @@ impl S3Provider {
             }
         }
 
-        Ok(all_keys)
+        // Dosya lists the file `a.txt` as the key `a.txt/` for the prefix
+        // `a.txt/`, which made a file look like a folder. A real folder is
+        // never listed there under its own key.
+        let phantom = |key: &str| key == prefix && key.ends_with('/') && self.is_dosya_endpoint();
+        Ok(all_keys
+            .into_iter()
+            .zip(states)
+            .filter(|(key, _)| !phantom(key))
+            .collect())
+    }
+
+    /// The entry a HEAD describes, with the headers it came from.
+    async fn stat_with_headers(
+        &self,
+        path: &str,
+    ) -> Result<(RemoteEntry, reqwest::header::HeaderMap), ProviderError> {
+        if !self.connected {
+            return Err(ProviderError::NotConnected);
+        }
+
+        let key = path.trim_start_matches('/');
+
+        // Use HEAD request to get object metadata
+        let response = self.s3_request(Method::HEAD, key, None, None).await?;
+
+        match response.status() {
+            StatusCode::OK => {
+                let size = response
+                    .headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+
+                let modified = Self::object_time(response.headers());
+
+                let content_type = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+
+                let etag = response
+                    .headers()
+                    .get("etag")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim_matches('"').to_string());
+
+                let name = key.rsplit('/').next().unwrap_or(key).to_string();
+                let is_dir = key.ends_with('/') && size == 0;
+
+                let mut metadata = HashMap::new();
+                if let Some(etag) = etag {
+                    let sse_opaque = response_declares_opaque_etag(response.headers());
+                    if let Some(md5) = etag_to_md5(&etag, sse_opaque) {
+                        metadata.insert("md5".to_string(), md5);
+                    }
+                    metadata.insert("etag".to_string(), etag);
+                }
+                // The raw value, for a multipart server-side copy that must
+                // re-emit it verbatim at initiation (`modified` above is the
+                // parsed, millisecond form).
+                if let Some(raw) = response
+                    .headers()
+                    .get(Self::MTIME_METADATA_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    metadata.insert(Self::MTIME_METADATA_HEADER.to_string(), raw.to_string());
+                }
+                if let Some(listed) = super::multi_thread::response_time(response.headers()) {
+                    metadata.insert(LISTED_TIME_KEY.to_string(), listed);
+                }
+
+                let entry = RemoteEntry {
+                    name,
+                    path: format!("/{}", key),
+                    is_dir,
+                    size,
+                    modified,
+                    permissions: None,
+                    owner: None,
+                    group: None,
+                    is_symlink: false,
+                    link_target: None,
+                    mime_type: content_type,
+                    metadata,
+                };
+                Ok((entry, response.headers().clone()))
+            }
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(path.to_string())),
+            status => Err(ProviderError::ServerError(format!(
+                "HEAD failed with status: {}",
+                status
+            ))),
+        }
     }
 }
 
@@ -6682,34 +10189,9 @@ impl StorageProvider for S3Provider {
         // requests re-check freshness and re-assume before expiry (Fase 3).
         self.ensure_fresh_credentials().await?;
 
-        // Guard against the silent AWS auto-region fallback. With no endpoint
-        // configured, `endpoint()` builds `https://s3.{region}.amazonaws.com`,
-        // which is only correct for real AWS regions. Every other S3-compatible
-        // provider (Backblaze B2, R2, MinIO, Storj, ...) needs an explicit
-        // endpoint. A profile saved without the endpoint field and with a
-        // non-AWS placeholder region (`auto` or empty) would otherwise dial
-        // `s3.auto.amazonaws.com` and surface an opaque DNS/network error
-        // (observed on a Backblaze profile saved without the endpoint). Fail
-        // fast with an actionable message instead.
-        let endpoint_missing = self
-            .config
-            .endpoint
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty();
-        if endpoint_missing {
-            let region = self.config.region.trim();
-            if region.is_empty() || region.eq_ignore_ascii_case("auto") {
-                return Err(ProviderError::InvalidConfig(
-                    "S3 endpoint required: this profile has no endpoint and the \
-                     region is 'auto'/empty (which has no AWS endpoint). Set the \
-                     Endpoint field, e.g. s3.<region>.backblazeb2.com for \
-                     Backblaze B2, or use the native provider preset."
-                        .to_string(),
-                ));
-            }
-        }
+        // No silent fallback to `s3.auto.amazonaws.com` (Backblaze profile
+        // saved without its endpoint): see the method.
+        self.require_endpoint_for_placeholder_region()?;
 
         // Reset clock offset for fresh connection
         self.clock_offset_secs = 0;
@@ -6720,6 +10202,7 @@ impl StorageProvider for S3Provider {
         // valid for the actual upload workload.
         if self.no_check_bucket {
             self.connected = true;
+            self.report_ignored_sse_setting();
             if let Some(ref prefix) = self.config.prefix {
                 self.current_prefix = prefix.trim_matches('/').to_string();
             }
@@ -6769,6 +10252,7 @@ impl StorageProvider for S3Provider {
                 // left unread and the connection closes, as before.
                 drain_bounded(&mut response, CONNECT_PROBE_DRAIN_BYTES).await;
                 self.connected = true;
+                self.report_ignored_sse_setting();
                 if let Some(ref prefix) = self.config.prefix {
                     self.current_prefix = prefix.trim_matches('/').to_string();
                 }
@@ -6819,6 +10303,7 @@ impl StorageProvider for S3Provider {
                         return match retry.status() {
                             StatusCode::OK => {
                                 self.connected = true;
+                                self.report_ignored_sse_setting();
                                 if let Some(ref prefix) = self.config.prefix {
                                     self.current_prefix = prefix.trim_matches('/').to_string();
                                 }
@@ -6840,10 +10325,9 @@ impl StorageProvider for S3Provider {
                     self.reply_text(&body)
                 )))
             }
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(format!(
-                "Bucket '{}' not found",
-                self.config.bucket
-            ))),
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(
+                self.bucket_not_found_message().await,
+            )),
             status => {
                 let body = response.text().await.unwrap_or_default();
                 debug!(
@@ -6958,6 +10442,8 @@ impl StorageProvider for S3Provider {
                 }
             }
         }
+
+        self.drop_filelu_marker_rows(&mut all_entries);
 
         // EF-22 (#266/#347): disambiguate S3 folder markers that would render
         // as phantom files. On gateways that strip the trailing slash from the
@@ -7102,11 +10588,31 @@ impl StorageProvider for S3Provider {
         };
         let response = self.s3_request(Method::GET, "", Some(probe), None).await?;
 
-        if response.status() == StatusCode::OK {
-            self.current_prefix = new_prefix;
-            Ok(())
-        } else {
-            Err(ProviderError::NotFound(path.to_string()))
+        match response.status() {
+            StatusCode::OK => {
+                self.current_prefix = new_prefix;
+                Ok(())
+            }
+            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(path.to_string())),
+            // A refusal says nothing about whether the folder is there.
+            status => {
+                let retry_header = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                // Only for the message: a server that sends it slowly, or
+                // never ends it, does not hold the refusal back.
+                let body = super::error_body_excerpt(response, 16 * 1024).await;
+                let message = format_s3_error(
+                    "Open folder failed",
+                    status,
+                    &body,
+                    retry_header.as_deref(),
+                    &self.sent_secrets(),
+                );
+                Err(ProviderError::ServerError(message))
+            }
         }
     }
 
@@ -7172,241 +10678,15 @@ impl StorageProvider for S3Provider {
         size_hint: Option<u64>,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
-        if !self.connected {
-            return Err(ProviderError::NotConnected);
-        }
-
-        self.download_time.begin();
-        let key = remote_path.trim_start_matches('/');
-
-        // U-13 Phase 1: multi-thread chunk-parallel download.
-        // Engaged only when:
-        //   1. user opted in (`set_multi_thread_download(streams >= 2, ...)`),
-        //   2. HEAD succeeds and reports a known content length,
-        //   3. file size meets the configured cutoff,
-        //   4. server advertises Accept-Ranges (or omits it, since S3 supports
-        //      ranges by default: only an explicit "none" disables it).
-        // On any HEAD-side problem we fall through to the single-stream path so
-        // a one-off mismatch never fails an otherwise downloadable transfer.
-        let on_progress = if self.multi_thread_streams >= 2
-            && !self.download_time.is_refused()
-            && !super::multi_thread::size_hint_rules_out_ranges(size_hint, self.multi_thread_cutoff)
-        {
-            match self.s3_request(Method::HEAD, key, None, None).await {
-                Ok(head) if head.status() == StatusCode::OK => {
-                    // The Content-Length header, not `content_length()`: on a
-                    // HEAD response that is the body's size hint, always 0, so
-                    // every file fell under the cutoff and went single-stream.
-                    let size = head
-                        .headers()
-                        .get(reqwest::header::CONTENT_LENGTH)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.trim().parse::<u64>().ok())
-                        .unwrap_or(0);
-                    // Every range GET is pinned to this ETag with `If-Match`:
-                    // the workers issue independent requests, and an object
-                    // replaced between them by one of the same size would
-                    // otherwise pass every byte count and commit a file made
-                    // of two versions. Without a validator the split is not
-                    // attempted at all.
-                    let opaque_etag = response_declares_opaque_etag(head.headers());
-                    let validator = head
-                        .headers()
-                        .get(reqwest::header::ETAG)
-                        .and_then(|v| v.to_str().ok())
-                        .map(|v| v.trim().to_string())
-                        // A weak tag is not usable: `If-Match` compares
-                        // strongly, so it would refuse every window.
-                        .filter(|v| !v.is_empty() && !v.starts_with("W/"));
-                    let accepts_ranges = head
-                        .headers()
-                        .get("accept-ranges")
-                        .and_then(|v| v.to_str().ok())
-                        .map(|s| !s.eq_ignore_ascii_case("none"))
-                        .unwrap_or(true);
-                    if accepts_ranges {
-                        // R21: the provider gate method (shared planner:
-                        // explicit cutoff + provider floor, 16 clamp, 1 MiB
-                        // minimum window) decides, so the single-file path
-                        // agrees with batch and pget.
-                        let planned = self.planned_download_segments(size);
-                        if planned >= 2 {
-                            if let Some(etag) = validator {
-                                let (attempt_progress, fallback_progress) =
-                                    super::multi_thread::share_progress(on_progress);
-                                let content_md5 = etag_to_md5(&etag, opaque_etag);
-                                let mut outcome = self
-                                    .download_multi_thread(
-                                        key,
-                                        local_path,
-                                        size,
-                                        etag.clone(),
-                                        true,
-                                        None,
-                                        attempt_progress,
-                                    )
-                                    .await;
-                                // A gateway that refuses If-Match on an object
-                                // that did not change: the windows are read once
-                                // more, for this file only and with no pin, and
-                                // the HEAD after them compares entity tag and
-                                // size, as for a gateway that ignores the header.
-                                let fallback_progress = match outcome {
-                                    Err(e @ ProviderError::PinRefused(_)) => {
-                                        warn!(
-                                            "S3: {}; reading the windows again without If-Match",
-                                            e
-                                        );
-                                        let (retry_progress, rest) =
-                                            super::multi_thread::share_progress(fallback_progress);
-                                        outcome = self
-                                            .download_multi_thread(
-                                                key,
-                                                local_path,
-                                                size,
-                                                etag,
-                                                false,
-                                                content_md5.as_deref(),
-                                                retry_progress,
-                                            )
-                                            .await;
-                                        rest
-                                    }
-                                    other => {
-                                        outcome = other;
-                                        fallback_progress
-                                    }
-                                };
-                                match outcome {
-                                    Ok(()) => return Ok(()),
-                                    Err(
-                                        e @ (ProviderError::ParallelRefused(_)
-                                        | ProviderError::PinRefused(_)),
-                                    ) => {
-                                        // Refused, not failed: the object moved
-                                        // while the windows were reading it, and a
-                                        // single stream reads one consistent view,
-                                        // reporting through the half of the
-                                        // progress callback that stayed here.
-                                        warn!("S3: {}; downloading on a single stream", e);
-                                        super::multi_thread::report_download_fallback(
-                                            "S3 could not read ranges from one confirmed object version",
-                                        );
-                                        // A copy with the parallel path off, rather
-                                        // than a size hint that lies about the
-                                        // object: the clone shares the HTTP client
-                                        // and the credentials.
-                                        let mut single = self.clone();
-                                        single.multi_thread_streams = 1;
-                                        single.download_time = self.download_time.share();
-                                        let result = single
-                                            .download_with_size_hint(
-                                                remote_path,
-                                                local_path,
-                                                size_hint,
-                                                fallback_progress,
-                                            )
-                                            .await;
-                                        self.download_time.refused();
-                                        return result;
-                                    }
-                                    Err(e) => return Err(e),
-                                }
-                            }
-                            warn!(
-                            "S3 multi-thread download disabled: no strong ETag on the HEAD of {}, so ranges cannot be pinned to one version",
-                            key
-                        );
-                            super::multi_thread::report_download_fallback(
-                                "S3 did not provide a strong ETag to pin the ranges",
-                            );
-                        }
-                    }
-                    if !accepts_ranges {
-                        warn!(
-                            "S3 multi-thread download disabled: server advertised Accept-Ranges: none for {}",
-                            key
-                        );
-                        if self.planned_download_segments(size) >= 2 {
-                            super::multi_thread::report_download_fallback(
-                                "S3 advertised Accept-Ranges: none",
-                            );
-                        }
-                    }
-                    on_progress
-                }
-                Ok(other) => {
-                    super::multi_thread::report_download_fallback(&format!(
-                        "the S3 HEAD probe was refused (HTTP {})",
-                        other.status().as_u16()
-                    ));
-                    debug!(
-                        "S3 multi-thread HEAD probe returned {} for {}, falling back to single-stream",
-                        other.status(),
-                        key
-                    );
-                    on_progress
-                }
-                Err(e) => {
-                    super::multi_thread::report_download_fallback("the S3 HEAD probe failed");
-                    debug!(
-                        "S3 multi-thread HEAD probe failed for {}: {}, falling back to single-stream",
-                        key, e
-                    );
-                    on_progress
-                }
-            }
-        } else {
-            on_progress
-        };
-
-        // DL-01: Retry handled by s3_request → send_with_retry (429, 5xx).
-        // A 404 of a key this session just uploaded is waited out separately:
-        // rclone's write-back hides the object for a few seconds.
-        let response = self.get_after_own_markerless_upload(key).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let total_size = response.content_length().unwrap_or(0);
-
-                // H-01: Streaming download: write chunks as they arrive (atomic)
-                let read_time = Self::object_time(response.headers());
-                let mut stream = response.bytes_stream();
-                let mut atomic = super::atomic_write::AtomicFile::new(local_path)
-                    .await
-                    .map_err(ProviderError::IoError)?;
-                let mut downloaded: u64 = 0;
-
-                while let Some(chunk) = stream.next().await {
-                    let chunk =
-                        chunk.map_http_err(|e| ProviderError::TransferFailed(e.to_string()))?;
-                    crate::transfer_dag::throttle::charge(
-                        crate::transfer_dag::governor::TransferDirection::Download,
-                        chunk.len() as u64,
-                    )
-                    .await;
-                    atomic
-                        .write_all(&chunk)
-                        .await
-                        .map_err(|e| ProviderError::TransferFailed(e.to_string()))?;
-                    downloaded += chunk.len() as u64;
-                    if let Some(ref progress) = on_progress {
-                        progress(downloaded, total_size);
-                    }
-                }
-                atomic.commit().await.map_err(|e| {
-                    ProviderError::TransferFailed(format!("Failed to finalize download: {}", e))
-                })?;
-
-                self.download_time.read(read_time);
-                Ok(())
-            }
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(remote_path.to_string())),
-            status => Err(ProviderError::TransferFailed(format!(
-                "Download failed with status: {}",
-                status
-            ))),
-        }
+        self.download_bound(
+            remote_path,
+            local_path,
+            size_hint,
+            on_progress,
+            None,
+            &mut false,
+        )
+        .await
     }
 
     fn supports_resume(&self) -> bool {
@@ -7480,198 +10760,8 @@ impl StorageProvider for S3Provider {
         remote_path: &str,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
-        if !self.connected {
-            return Err(ProviderError::NotConnected);
-        }
-        self.ensure_fresh_credentials().await?;
-
-        let file_meta = tokio::fs::metadata(local_path)
+        self.upload_carrying(local_path, remote_path, on_progress, None)
             .await
-            .map_err(ProviderError::IoError)?;
-        let total_size = file_meta.len();
-        let key = remote_path.trim_start_matches('/');
-
-        // UPLOAD-02: Use streaming multipart upload for files larger than 5MB.
-        // Reads chunks from disk instead of buffering entire file in RAM.
-        // Filen Desktop S3 (filen-s3) returns 501 Not Implemented for
-        // CreateMultipartUpload, so we route every upload through the
-        // single-PUT path on that dialect (the server buffers the whole
-        // request body in memory by design, per filen-s3 README).
-        let force_single_put = self.is_filen_s3_endpoint();
-        if total_size > self.multipart_threshold() as u64 && !force_single_put {
-            return self
-                .upload_multipart_streaming(key, local_path, total_size, on_progress)
-                .await;
-        }
-
-        // Streaming upload for files up to the multipart threshold. The body
-        // reports the bytes as they go out; 100 percent waits for the
-        // server's answer (see `UploadProgress`). The executor no longer
-        // restarts this upload. Each attempt rewinds one open file and signs again.
-        // A connection refusal before send, an HTTP 429, and SlowDown are
-        // retried. Any other response stays where it arrived.
-        let progress = super::upload_progress::UploadProgress::new(on_progress, total_size);
-        progress.start();
-        let path = local_path.to_string();
-        let file = tokio::fs::File::open(local_path)
-            .await
-            .map_err(ProviderError::IoError)?;
-        let cursor = super::upload_cursor::SharedUploadCursor::from_tokio(file).await;
-        let source_mtime = Self::source_mtime_metadata(&path);
-        // Invalidate once. Each attempt stores its hasher in its own cell.
-        // The baseline keeps the cell from the attempt that completed, so an
-        // earlier stream cannot change it.
-        let baseline_store = self
-            .begin_baseline(key, total_size)
-            .await
-            .map(|(store, _hasher)| store);
-        let hash_baseline = baseline_store.is_some();
-        let attempt_hasher: Arc<
-            std::sync::Mutex<Option<Arc<std::sync::Mutex<Option<BaselineHasher>>>>>,
-        > = Arc::new(std::sync::Mutex::new(None));
-        let url = self.build_url(key);
-        // For streaming, we use UNSIGNED-PAYLOAD since we cannot hash the stream upfront
-        let payload_hash = "UNSIGNED-PAYLOAD";
-        // UPLOAD-01: Detect MIME type from filename extension
-        let content_type = mime_guess::from_path(&path)
-            .first_or_octet_stream()
-            .to_string();
-        let client = self.client.clone();
-        let retry = super::HttpRetryConfig::default();
-        // One allowance across connect refusals, HTTP 429 and SlowDown.
-        let mut remaining_retries = retry.max_retries;
-        let response = loop {
-            let response = super::http_retry::send_rebuilt_async_with_budget(
-                || async {
-                    let cell = Arc::new(std::sync::Mutex::new(if hash_baseline {
-                        BaselineHasher::new(total_size)
-                    } else {
-                        None
-                    }));
-                    *attempt_hasher.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(Arc::clone(&cell));
-                    let source = cursor
-                        .attempt_stream(total_size)
-                        .await
-                        .map_err(ProviderError::IoError)?
-                        .map(move |chunk| {
-                            if let Ok(bytes) = &chunk {
-                                if let Some(hasher) =
-                                    cell.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-                                {
-                                    hasher.update(bytes);
-                                }
-                            }
-                            chunk
-                        });
-                    let stream = crate::transfer_dag::throttle::throttle_stream(
-                        source,
-                        crate::transfer_dag::governor::TransferDirection::Upload,
-                    );
-                    let body = reqwest::Body::wrap_stream(progress.track(stream));
-                    let mut headers = HashMap::new();
-                    // B2: Add storage class + SSE headers before signing
-                    self.append_upload_headers(&mut headers);
-                    if let Some(mtime) = &source_mtime {
-                        headers.insert(Self::MTIME_METADATA_HEADER.to_string(), mtime.clone());
-                    }
-                    let authorization =
-                        self.sign_request("PUT", &url, &mut headers, payload_hash)?;
-                    let mut request = client.put(&url);
-                    for (name, value) in headers.iter() {
-                        request = request.header(name, value);
-                    }
-                    Ok(request
-                        .header("Authorization", &authorization)
-                        .header("Content-Length", total_size.to_string())
-                        .header("Content-Type", &content_type)
-                        .body(body))
-                },
-                &retry,
-                |error| super::http_send_error(error, |error| self.upload_transport_error(error)),
-                true,
-                &mut remaining_retries,
-            )
-            .await?;
-            // Fastly also repeats a 408 (see `fastly_timeout_delay`); a plain 503
-            // stays on its response, as everywhere (docs/HTTP-RETRY-SAFETY.md).
-            let status = response.status();
-            let fastly = self.is_fastly_endpoint();
-            if status != StatusCode::SERVICE_UNAVAILABLE
-                && !(fastly && status == StatusCode::REQUEST_TIMEOUT)
-            {
-                break response;
-            }
-            let retry_after = super::http_retry::parse_retry_after(&response);
-            let retry_header = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let body = response.text().await.unwrap_or_default();
-            let attempt = retry.max_retries.saturating_sub(remaining_retries);
-            let delay = s3_slowdown_delay(status.as_u16(), &body, retry_after, attempt, &retry)
-                .or_else(|| {
-                    if fastly {
-                        fastly_timeout_delay(status.as_u16(), retry_after, attempt, &retry)
-                    } else {
-                        None
-                    }
-                });
-            if let Some(delay) = delay {
-                remaining_retries -= 1;
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-            return Err(ProviderError::TransferFailed(format_s3_error(
-                "Upload failed",
-                status,
-                &body,
-                retry_header.as_deref(),
-                &self.sent_secrets(),
-            )));
-        };
-
-        match response.status() {
-            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => {
-                let etag = response
-                    .headers()
-                    .get(reqwest::header::ETAG)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-                let finished = attempt_hasher
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .and_then(|cell| cell.lock().unwrap_or_else(|e| e.into_inner()).take());
-                self.save_baseline(key, baseline_store.zip(finished), etag)
-                    .await;
-                progress.complete();
-                self.note_markerless_upload(key);
-                Ok(())
-            }
-            status => {
-                let retry_header = response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(String::from);
-                let body = response.text().await.unwrap_or_default();
-                // The single PUT sends its own request, so the Fastly region
-                // hint is applied here too (it matters with --s3-no-check-bucket,
-                // where nothing else has probed the bucket).
-                if let Some(message) = self.fastly_region_mismatch_hint(status.as_u16(), &body) {
-                    return Err(ProviderError::InvalidConfig(message));
-                }
-                Err(ProviderError::TransferFailed(format_s3_error(
-                    "Upload failed",
-                    status,
-                    &body,
-                    retry_header.as_deref(),
-                    &self.sent_secrets(),
-                )))
-            }
-        }
     }
 
     async fn mkdir(&mut self, path: &str) -> Result<(), ProviderError> {
@@ -7720,10 +10810,19 @@ impl StorageProvider for S3Provider {
         }
 
         let key = path.trim_start_matches('/');
+        // With or without the slash, Dosya answers success and keeps it.
+        let folder = format!("{}/", key.trim_end_matches('/'));
+        if self.is_dosya_folder(&folder).await? {
+            return Err(dosya_keeps_folders(path, "nothing was changed"));
+        }
+        let started = std::time::Instant::now();
         let response = self.s3_request(Method::DELETE, key, None, None).await?;
+        let sent = sent_on_server_clock(response.headers(), started.elapsed());
 
         match response.status() {
-            StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::ACCEPTED => Ok(()),
+            StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::ACCEPTED => {
+                self.confirm_filelu_delete(path, sent).await
+            }
             StatusCode::NOT_FOUND => Err(ProviderError::NotFound(path.to_string())),
             status => Err(ProviderError::ServerError(format!(
                 "Delete failed with status: {}",
@@ -7756,11 +10855,13 @@ impl StorageProvider for S3Provider {
         if !content.is_empty() {
             return Err(super::directory_not_empty(path, content.len()));
         }
-        let mut markers = vec![prefix.clone()];
-        let no_slash = path.trim_matches('/').to_string();
-        if self.slashless_key_is_directory_marker(&no_slash).await? {
-            markers.push(no_slash);
+        if self.is_dosya_folder(&prefix).await? {
+            return Err(dosya_keeps_folders(path, "nothing was changed"));
         }
+        if self.is_filelu_s3_endpoint() {
+            return self.remove_filelu_folder(path.trim_matches('/')).await;
+        }
+        let markers = self.folder_marker_keys(path.trim_matches('/')).await?;
         let objects: Vec<(String, Option<String>)> =
             markers.into_iter().map(|k| (k, None)).collect();
         self.batch_delete_objects(&objects).await
@@ -7781,30 +10882,30 @@ impl StorageProvider for S3Provider {
         }
 
         let prefix = format!("{}/", path.trim_matches('/'));
+        let listed = self.list_tagged_keys_with_prefix(&prefix).await?;
         let mut keys = crate::sync_core::keys_under_prefix(
             &prefix,
-            self.list_keys_with_prefix(&prefix).await?,
+            listed.iter().map(|(key, _)| key.clone()).collect(),
             "delete",
         )?;
 
         // Always include the directory marker itself (key with trailing slash).
         // MinIO and some S3-compatible providers create this marker on mkdir
-        // but list_keys_with_prefix may not return it as a regular key.
-        if !keys.contains(&prefix) {
-            keys.push(prefix.clone());
-        }
-        // A slashless key is a distinct object on S3. Only include it when
-        // HEAD positively identifies a gateway's directory marker; otherwise
-        // deleting `reports/` would also erase the unrelated file `reports`.
-        let no_slash = path.trim_matches('/').to_string();
-        if !keys.contains(&no_slash) && self.slashless_key_is_directory_marker(&no_slash).await? {
-            keys.push(no_slash);
+        // but list_keys_with_prefix may not return it as a regular key. Those
+        // of FileLu go below, each on its own check.
+        let name = path.trim_matches('/');
+        if !self.is_filelu_s3_endpoint() {
+            for marker in self.folder_marker_keys(name).await? {
+                if !keys.contains(&marker) {
+                    keys.push(marker);
+                }
+            }
         }
 
         tracing::info!(
             "rmdir_recursive: deleting {} keys under prefix '{}'",
             keys.len(),
-            prefix
+            self.in_log(&prefix)
         );
 
         // DELETE-01: Use S3 batch delete (POST /?delete) for up to 1000 keys per
@@ -7813,11 +10914,41 @@ impl StorageProvider for S3Provider {
         self.batch_delete_objects(&objects).await?;
         // A gateway can expose previously hidden children after deletion of
         // a conflicting object. Never report a complete purge with leftovers.
-        if !self.list_keys_with_prefix(&prefix).await?.is_empty() {
+        let mut left = self.list_tagged_keys_with_prefix(&prefix).await?;
+        if self.is_filelu_s3_endpoint() && !left.is_empty() {
+            // The files FileLu kept get one more delete; one written since the
+            // first listing is not among them.
+            let before: HashMap<String, ListedState> = listed.into_iter().collect();
+            let again: Vec<(String, Option<String>)> = left
+                .iter()
+                .filter(|(key, now)| {
+                    before
+                        .get(key)
+                        .is_some_and(|then| then.is_copy_or_older(now))
+                })
+                .map(|(key, _)| (key.clone(), None))
+                .collect();
+            if !again.is_empty() {
+                self.batch_delete_objects(&again).await?;
+                left = self.list_tagged_keys_with_prefix(&prefix).await?;
+            }
+        }
+        if !left.is_empty() {
             return Err(ProviderError::TransferFailed(format!(
                 "Directory '{}' still contains objects after recursive deletion",
                 path
             )));
+        }
+        if self.is_filelu_s3_endpoint() {
+            for folder in self.filelu_folders_from(name).await?.iter().rev() {
+                self.remove_filelu_folder(folder).await?;
+            }
+        }
+        if self.is_dosya_folder(&prefix).await? {
+            return Err(dosya_keeps_folders(
+                path,
+                "the files in it are in the Dosya trash, its folders are left empty",
+            ));
         }
         Ok(())
     }
@@ -7833,81 +10964,24 @@ impl StorageProvider for S3Provider {
     }
 
     async fn stat(&mut self, path: &str) -> Result<RemoteEntry, ProviderError> {
-        if !self.connected {
-            return Err(ProviderError::NotConnected);
-        }
-
-        let key = path.trim_start_matches('/');
-
-        // Use HEAD request to get object metadata
-        let response = self.s3_request(Method::HEAD, key, None, None).await?;
-
-        match response.status() {
-            StatusCode::OK => {
-                let size = response
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-
-                let modified = Self::object_time(response.headers());
-
-                let content_type = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
-
-                let etag = response
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.trim_matches('"').to_string());
-
-                let name = key.rsplit('/').next().unwrap_or(key).to_string();
-                let is_dir = key.ends_with('/') && size == 0;
-
-                let mut metadata = HashMap::new();
-                if let Some(etag) = etag {
-                    let sse_opaque = response_declares_opaque_etag(response.headers());
-                    if let Some(md5) = etag_to_md5(&etag, sse_opaque) {
-                        metadata.insert("md5".to_string(), md5);
-                    }
-                    metadata.insert("etag".to_string(), etag);
-                }
-                // The raw value, for a multipart server-side copy that must
-                // re-emit it verbatim at initiation (`modified` above is the
-                // parsed, millisecond form).
-                if let Some(raw) = response
-                    .headers()
-                    .get(Self::MTIME_METADATA_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                {
-                    metadata.insert(Self::MTIME_METADATA_HEADER.to_string(), raw.to_string());
-                }
-
-                Ok(RemoteEntry {
-                    name,
-                    path: format!("/{}", key),
-                    is_dir,
-                    size,
-                    modified,
-                    permissions: None,
-                    owner: None,
-                    group: None,
-                    is_symlink: false,
-                    link_target: None,
-                    mime_type: content_type,
-                    metadata,
-                })
+        let (mut entry, headers) = match self.stat_with_headers(path).await {
+            // FileLu knows a folder under `name/` only.
+            Err(ProviderError::NotFound(missing)) if self.is_filelu_s3_endpoint() => {
+                let name = path.trim_matches('/');
+                return match self.filelu_name(name).await? {
+                    FileluName::Folder(_) => Ok(RemoteEntry::directory(
+                        name.rsplit('/').next().unwrap_or(name).to_string(),
+                        format!("/{name}"),
+                    )),
+                    _ => Err(ProviderError::NotFound(missing)),
+                };
             }
-            StatusCode::NOT_FOUND => Err(ProviderError::NotFound(path.to_string())),
-            status => Err(ProviderError::ServerError(format!(
-                "HEAD failed with status: {}",
-                status
-            ))),
+            described => described?,
+        };
+        if !entry.is_dir && self.filelu_answers_for_a_folder(path, &headers).await? {
+            entry.is_dir = true;
         }
+        Ok(entry)
     }
 
     async fn size(&mut self, path: &str) -> Result<u64, ProviderError> {
@@ -8018,7 +11092,10 @@ impl StorageProvider for S3Provider {
     }
 
     fn supports_share_links(&self) -> bool {
-        true
+        // A presigned URL carries the access key id in its query string; where
+        // that id is itself a secret (Telnyx: the account API key) a share
+        // link would publish it.
+        self.vendor_limits().presigned_urls
     }
 
     fn share_link_capabilities(&self) -> ShareLinkCapabilities {
@@ -8044,18 +11121,30 @@ impl StorageProvider for S3Provider {
         // single request, because it is a bearer credential that travels in
         // the clear every time anyone opens it.
         self.validate_endpoint_confidentiality()?;
-
-        // Generate a presigned URL
-        use hmac::{Hmac, Mac};
-        use sha2::{Digest, Sha256};
-
-        type HmacSha256 = Hmac<Sha256>;
+        // Every caller (GUI, CLI, MCP) ends here, not only the ones that ask
+        // `supports_share_links` first.
+        if !self.vendor_limits().presigned_urls {
+            return Err(ProviderError::NotSupported(
+                if self.vendor_limits().access_key_is_secret {
+                    "share links are off for this provider: a presigned link would publish the access key, which here is the account API key"
+                } else {
+                    "share links are off for this provider: its S3 gateway does not document presigned links"
+                }
+                .to_string(),
+            ));
+        }
 
         // A presigned URL cannot outlive the session token, so refresh first
         // (issue #301, Fase 3).
         self.ensure_fresh_credentials().await?;
 
         let key = path.trim_start_matches('/');
+        // No object: the empty key signs the bucket's listing.
+        if key.is_empty() {
+            return Err(ProviderError::InvalidPath(
+                "a share link is made for a file, not the bucket".to_string(),
+            ));
+        }
         // SigV4 caps X-Amz-Expires at seven days for every S3 service (AWS
         // answers AuthorizationQueryParametersError above it; R2, B2, MinIO,
         // MEGA S4 and Tigris state the same limit). Asking for more used to
@@ -8084,97 +11173,30 @@ impl StorageProvider for S3Provider {
             .min(SIGV4_MAX_PRESIGN_SECS)
             .min(session_left.unwrap_or(u64::MAX));
 
-        let date_stamp = now.format("%Y%m%d").to_string();
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-
         // Single consistent snapshot of the effective credentials (issue #301).
         let creds = self.effective_credentials();
-
-        let credential_scope = format!("{}/{}/s3/aws4_request", date_stamp, self.config.region);
-        let credential = format!("{}/{}", creds.access_key_id, credential_scope);
 
         let url = self.build_url(key);
         self.validate_request_url_confidentiality(&url)?;
         let parsed =
             url::Url::parse(&url).map_err(|e| ProviderError::InvalidConfig(e.to_string()))?;
         refuse_rewritten_path(&url, &parsed)?;
-
-        // The host a browser sends for the link: with the port when the
-        // endpoint names one that is not its scheme's default (Coritan's
-        // :7337), or the server signs another host and refuses the link.
-        let host = presigned_host(&parsed);
-        let raw_path = parsed.path();
-
-        // M-13: the canonical URI is the wire path encoded once. `raw_path` is
-        // already encoded by `build_url`; encoding it again signed `a%2520b`
-        // while the URL carried `a%20b` (SignatureDoesNotMatch on every key
-        // with a space, `+`, `%`, `&` or a non-ASCII character).
-        let canonical_path = sigv4_canonical_uri(raw_path);
-
-        // Build canonical query string. SigV4 requires the query parameters to
-        // appear in alphabetical order in the canonical request; the same string
-        // is reused verbatim for the final presigned URL. With temporary
-        // credentials the session token is carried as `X-Amz-Security-Token`,
-        // which sorts between `X-Amz-Expires` and `X-Amz-SignedHeaders`.
-        let signed_headers = "host";
-        let security_token_param = creds
-            .session_token
-            .as_ref()
-            .map(|t| {
-                format!(
-                    "X-Amz-Security-Token={}&",
-                    urlencoding::encode(t.expose_secret())
-                )
-            })
-            .unwrap_or_default();
-        let query_params = format!(
-            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={}&X-Amz-Expires={}&{}X-Amz-SignedHeaders={}",
-            urlencoding::encode(&credential),
-            amz_date,
+        let presigned = sigv4_presigned_get_url(
+            &url,
+            &parsed,
+            &self.config.region,
+            &creds.access_key_id,
+            creds.secret_access_key.expose_secret(),
+            creds.session_token.as_ref().map(|t| t.expose_secret()),
+            now,
             expires,
-            security_token_param,
-            signed_headers
         );
-
-        // Canonical request
-        let canonical_request = format!(
-            "GET\n{}\n{}\nhost:{}\n\n{}\nUNSIGNED-PAYLOAD",
-            canonical_path, query_params, host, signed_headers
-        );
-
-        let canonical_hash = {
-            let mut hasher = Sha256::new();
-            hasher.update(canonical_request.as_bytes());
-            hex::encode(hasher.finalize())
-        };
-
-        // String to sign
-        let string_to_sign = format!(
-            "AWS4-HMAC-SHA256\n{}\n{}\n{}",
-            amz_date, credential_scope, canonical_hash
-        );
-
-        // Calculate signature
-        fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-            let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
-            mac.update(data);
-            mac.finalize().into_bytes().to_vec()
-        }
-
-        let k_date = hmac_sha256(
-            format!("AWS4{}", creds.secret_access_key.expose_secret()).as_bytes(),
-            date_stamp.as_bytes(),
-        );
-        let k_region = hmac_sha256(&k_date, self.config.region.as_bytes());
-        let k_service = hmac_sha256(&k_region, b"s3");
-        let k_signing = hmac_sha256(&k_service, b"aws4_request");
-        let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
 
         // The real expiry, so the caller shows when the link stops working.
         let expires_at = (now + chrono::Duration::seconds(expires as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         Ok(ShareLinkResult {
-            url: format!("{}?{}&X-Amz-Signature={}", url, query_params, signature),
+            url: presigned,
             password: None,
             expires_at: Some(expires_at),
         })
@@ -8206,7 +11228,11 @@ impl StorageProvider for S3Provider {
         const MAX_SEARCH_RESULTS: usize = 10_000;
 
         // Use ListObjectsV2 with prefix (no delimiter to get all recursive objects)
-        let mut all_entries = Vec::new();
+        let mut all_entries: Vec<RemoteEntry> = Vec::new();
+        // On FileLu the marker of a folder is listed as an empty file: the
+        // folders the listed keys are in tell which files those are.
+        let filelu = self.is_filelu_s3_endpoint();
+        let mut folders = std::collections::HashSet::new();
         let mut continuation_token: Option<String> = None;
 
         loop {
@@ -8327,6 +11353,9 @@ impl StorageProvider for S3Provider {
                                 if let Some(ref raw_key) = find_key {
                                     let key =
                                         &filen_decode_listed_key(raw_key.clone(), page_encoded);
+                                    if filelu {
+                                        note_folders_above(&format!("/{key}"), &mut folders);
+                                    }
                                     if !key.ends_with('/') {
                                         let name = key.rsplit('/').next().unwrap_or(key);
                                         if super::matches_find_pattern(name, pattern) {
@@ -8384,15 +11413,23 @@ impl StorageProvider for S3Provider {
             }
         }
 
+        all_entries.retain(|entry| entry.size != 0 || !folders.contains(&entry.path));
         Ok(all_entries)
     }
 
     fn supports_server_copy(&self) -> bool {
-        true
+        self.vendor_limits().server_copy
     }
 
+    fn session_values(&self) -> Option<Vec<String>> {
+        let sent = self.sent_secrets();
+        (!sent.missing_token).then_some(sent.values)
+    }
+
+    /// `false` on a vendor without CopyObject (Telnyx, Altare): the DAG then
+    /// plans a download and upload instead of a copy the server refuses.
     fn supports_server_side_copy(&self) -> bool {
-        true
+        self.vendor_limits().server_copy
     }
 
     async fn server_copy(&mut self, from: &str, to: &str) -> Result<(), ProviderError> {
@@ -8405,6 +11442,18 @@ impl StorageProvider for S3Provider {
     }
 
     async fn server_side_copy(&mut self, from: &str, to: &str) -> Result<(), ProviderError> {
+        self.server_side_copy_observed(from, to, &NoopServerCopyObserver)
+            .await
+    }
+
+    /// A folder reports its keys as it copies them and stops between two
+    /// keys; a file reports one object of its HEAD size.
+    async fn server_side_copy_observed(
+        &mut self,
+        from: &str,
+        to: &str,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -8417,15 +11466,22 @@ impl StorageProvider for S3Provider {
             // here too: it is copied with the keys, and alone it is an empty
             // folder. One HEAD per folder copy, none per file.
             let from_trimmed = from.trim_matches('/');
-            let slashless_marker = self.slashless_key_is_directory_marker(from_trimmed).await?;
-            if self.copy_folder_keys(from, to, slashless_marker).await? {
+            // Not on FileLu, where the copy writes the marker itself.
+            let slashless_marker = !self.is_filelu_s3_endpoint()
+                && self.slashless_key_is_directory_marker(from_trimmed).await?;
+            if self
+                .copy_folder_keys(from, to, slashless_marker, observer)
+                .await?
+            {
                 return Ok(());
             }
             if slashless_marker {
                 let marker = format!("/{from_trimmed}");
                 let target = format!("/{}", to.trim_matches('/'));
                 let meta = self.stat(&marker).await?;
-                return self.copy_empty_folder_marker(&marker, &target, meta).await;
+                return self
+                    .copy_empty_folder_marker_observed(&marker, &target, meta, observer)
+                    .await;
             }
             return Err(ProviderError::NotFound(from.to_string()));
         }
@@ -8438,21 +11494,37 @@ impl StorageProvider for S3Provider {
             // (`rmdir` removes the same object): with keys under `from/` it is
             // a folder, and copying the marker alone wrote an empty folder
             // and reported success. Without keys it is an empty folder, and
-            // the marker copy is the whole copy.
+            // the marker copy is the whole copy. On FileLu `stat` also knows
+            // a marker that carries no directory type.
             Ok(meta)
                 if meta.size == 0
-                    && meta
-                        .mime_type
-                        .as_deref()
-                        .is_some_and(is_s3_directory_content_type) =>
+                    && (meta.is_dir
+                        || meta
+                            .mime_type
+                            .as_deref()
+                            .is_some_and(is_s3_directory_content_type)) =>
             {
-                if self.copy_folder_keys(from, to, true).await? {
+                let marker = !self.is_filelu_s3_endpoint()
+                    || matches!(self.filelu_name(from).await?, FileluName::EmptyObject);
+                if self.copy_folder_keys(from, to, marker, observer).await? {
                     Ok(())
                 } else {
-                    self.copy_empty_folder_marker(from, to, meta).await
+                    self.copy_empty_folder_marker_observed(from, to, meta, observer)
+                        .await
                 }
             }
-            Ok(meta) => self.copy_with_source_meta(from, to, false, meta).await,
+            Ok(meta) => {
+                let size = meta.size;
+                observer.planned(1, Some(size));
+                if observer.should_stop() {
+                    return Err(ProviderError::Cancelled);
+                }
+                self.copy_with_source_meta(from, to, None, meta, observer)
+                    .await?;
+                let shown = shown_path(from.trim_start_matches('/'), &self.sent_secrets());
+                observer.object_done(&shown, Some(size));
+                Ok(())
+            }
             // No object has this key. A folder has none either: it is the
             // keys under `from/`, so the GUI's Copy of a folder ended here as
             // "Path not found" (#1633). Copy them, or keep the NotFound when
@@ -8460,7 +11532,7 @@ impl StorageProvider for S3Provider {
             // both exist; the object is what the key names, so it wins (the
             // GUI sends a folder with its trailing slash).
             Err(ProviderError::NotFound(missing)) => {
-                if self.copy_folder_keys(from, to, false).await? {
+                if self.copy_folder_keys(from, to, false, observer).await? {
                     Ok(())
                 } else {
                     Err(ProviderError::NotFound(missing))
@@ -8471,7 +11543,7 @@ impl StorageProvider for S3Provider {
             // keys under `from/` make it a folder, otherwise the HEAD error
             // stands.
             Err(error @ ProviderError::ServerError(_)) if self.is_filen_s3_endpoint() => {
-                if self.copy_folder_keys(from, to, false).await? {
+                if self.copy_folder_keys(from, to, false, observer).await? {
                     Ok(())
                 } else {
                     Err(error)
@@ -8492,7 +11564,7 @@ impl StorageProvider for S3Provider {
     async fn begin_multipart_upload(
         &mut self,
         remote_path: &str,
-        _total_size: u64,
+        total_size: u64,
         content_type: Option<&str>,
         local_source_path: Option<&str>,
     ) -> Result<MultipartHandle, ProviderError> {
@@ -8508,11 +11580,16 @@ impl StorageProvider for S3Provider {
                 "S3 multipart upload disabled on filen-s3 endpoint".to_string(),
             ));
         }
+        if let Some(refusal) = self.upload_size_refusal(remote_path, total_size) {
+            return Err(refusal);
+        }
+        self.set_finish_in_flight(false);
         let key = remote_path.trim_start_matches('/');
         // A full DAG put does not hash the delta grid and does not write a
         // new baseline. That grid only fills the local cache. The part
         // upload and complete below stay the same requests. The legacy
         // streaming upload still records its own baseline.
+        let opened = std::time::Instant::now();
         let upload_id = self
             .create_multipart_upload(
                 key,
@@ -8520,6 +11597,10 @@ impl StorageProvider for S3Provider {
                 local_source_path.and_then(Self::source_mtime_metadata),
             )
             .await?;
+        self.multipart_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(upload_id.clone(), (total_size, opened));
         Ok(MultipartHandle {
             upload_id,
             remote_path: key.to_string(),
@@ -8596,7 +11677,10 @@ impl StorageProvider for S3Provider {
             if let Some(store) = self.baseline_store() {
                 let cache_key = self.delta_baseline_key(&handle.remote_path);
                 if let Err(error) = store.invalidate(cache_key.clone()).await {
-                    warn!("S3 baseline cache invalidate failed: {error}");
+                    warn!(
+                        "S3 baseline cache invalidate failed: {}",
+                        self.in_log(&error)
+                    );
                     return Err(ProviderError::IoError(std::io::Error::other(error)));
                 }
                 self.note_delta_baseline_settled(&cache_key);
@@ -8606,9 +11690,33 @@ impl StorageProvider for S3Provider {
                 hold = Some(self.hold_delta_for_complete(&handle.remote_path));
             }
         }
+        let begun = self
+            .multipart_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&handle.upload_id)
+            .copied();
         let completed = self
-            .complete_multipart_upload_internal(&handle.remote_path, &handle.upload_id, &numbered)
-            .await;
+            .complete_multipart_upload_internal(
+                &handle.remote_path,
+                &handle.upload_id,
+                &numbered,
+                begun,
+            )
+            .await
+            .map_err(S3DeltaError::into_provider_error);
+        // After any other error the upload is still open, and may be aborted
+        // or completed again.
+        let over = match &completed {
+            Ok(_) => true,
+            Err(e) => super::was_applied(e),
+        };
+        if over {
+            self.multipart_starts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&handle.upload_id);
+        }
         if pending.is_none() {
             // A legacy streaming upload of this key can complete and save its
             // own row while the Complete above is in flight. This object may
@@ -8642,6 +11750,10 @@ impl StorageProvider for S3Provider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&handle.upload_id);
+        self.multipart_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&handle.upload_id);
         self.abort_multipart_upload_internal(&handle.remote_path, &handle.upload_id)
             .await
     }
@@ -8655,10 +11767,24 @@ impl StorageProvider for S3Provider {
         // therefore made the lazy `begin_multipart_upload` fail the whole
         // transfer for anything above the chunk size (observed: 100M/1G
         // uploads returned code 7). Report single-shot only so the runner
-        // builds a whole-file UploadFile node instead.
-        let supports_multipart = !self.is_filen_s3_endpoint();
+        // builds a whole-file UploadFile node instead. A vendor without
+        // multipart upload (Telnyx eu-central-1) is single-shot the same way.
+        let limits = self.vendor_limits();
+        let supports_multipart = !self.is_filen_s3_endpoint() && limits.multipart;
         super::TransferOptimizationHints {
             supports_multipart,
+            // Only a limit below the specification travels: the DAG already
+            // holds the specification's own (`MAX_MULTIPART_PARTS`).
+            multipart_max_parts: (limits.max_parts
+                < super::s3_vendor_limits::S3_SPEC_LIMITS.max_parts)
+                .then_some(limits.max_parts),
+            multipart_delta_part_max: supports_multipart.then_some(
+                limits
+                    .max_request_body
+                    .map_or(super::s3_delta_plan::S3_PART_MAX, |ceiling| {
+                        ceiling.min(super::s3_delta_plan::S3_PART_MAX)
+                    }),
+            ),
             multipart_threshold: if supports_multipart {
                 self.multipart_threshold() as u64
             } else {
@@ -8696,8 +11822,33 @@ impl StorageProvider for S3Provider {
         8
     }
 
+    /// The end of an upload is known per session: with one flag for all, the
+    /// next upload of a sibling would clear it while this one still waits.
     fn clone_for_transfer(&self) -> Result<Box<dyn StorageProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+        let mut session = self.clone();
+        session.finish_in_flight = Default::default();
+        session.finish_dispatched = Default::default();
+        Ok(Box::new(session))
+    }
+
+    fn finish_was_in_flight(&self) -> bool {
+        self.finish_in_flight
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn forget_finish(&mut self) {
+        self.set_finish_in_flight(false);
+    }
+
+    fn abort_after_finish_is_unsafe(&self) -> bool {
+        true
+    }
+
+    fn set_finish_dispatch_signal(&mut self, signal: Option<Arc<std::sync::atomic::AtomicBool>>) {
+        *self
+            .finish_dispatched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = signal;
     }
 
     fn list_executor_kind(&self) -> super::ProviderListExecutorKind {
@@ -8921,8 +12072,7 @@ impl StorageProvider for S3Provider {
     }
 
     fn supports_versions(&self) -> bool {
-        // MEGA S4, Filebase and Fastly do not support object versioning
-        !self.is_mega_s4_endpoint() && !self.is_filebase_endpoint() && !self.is_fastly_endpoint()
+        self.service_without_versions().is_none()
     }
 
     fn supports_version_delete(&self) -> bool {
@@ -8930,7 +12080,7 @@ impl StorageProvider for S3Provider {
     }
 
     async fn list_versions(&mut self, path: &str) -> Result<Vec<FileVersion>, ProviderError> {
-        self.reject_fastly_versioning()?;
+        self.reject_missing_versioning()?;
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -9020,13 +12170,13 @@ impl StorageProvider for S3Provider {
             let mut v_last_modified: Option<String> = None;
             let mut v_size: Option<String> = None;
             // Tigris flags an entry of its soft-delete bin `SoftDeleted` (C4).
-            let mut v_soft_deleted = false;
+            let mut v_soft_deleted = String::new();
 
             // A key past this one (`a.txt.bak` after `a.txt`) was listed.
             let mut past_the_key = false;
             let mut document_closed = false;
             // Pagination fields
-            let mut is_truncated = false;
+            let mut is_truncated = String::new();
             let mut next_key_marker: Option<String> = None;
             let mut next_version_id_marker: Option<String> = None;
             let mut in_is_truncated = false;
@@ -9046,9 +12196,12 @@ impl StorageProvider for S3Provider {
                                 v_is_latest = None;
                                 v_last_modified = None;
                                 v_size = None;
-                                v_soft_deleted = false;
+                                v_soft_deleted.clear();
                             }
-                            "IsTruncated" => in_is_truncated = true,
+                            "IsTruncated" => {
+                                in_is_truncated = true;
+                                is_truncated.clear();
+                            }
                             "NextKeyMarker" => in_next_key_marker = true,
                             "NextVersionIdMarker" => in_next_version_id_marker = true,
                             _ => {
@@ -9072,7 +12225,7 @@ impl StorageProvider for S3Provider {
                         }
 
                         if in_is_truncated {
-                            is_truncated = text.trim() == "true";
+                            is_truncated.push_str(text);
                         }
                         if in_next_key_marker {
                             next_key_marker
@@ -9099,7 +12252,7 @@ impl StorageProvider for S3Provider {
                                     .push_str(text),
                                 "Size" => v_size.get_or_insert_with(String::new).push_str(text),
                                 "SoftDeleted" => {
-                                    v_soft_deleted = text.trim().eq_ignore_ascii_case("true");
+                                    v_soft_deleted.push_str(text);
                                 }
                                 _ => {}
                             }
@@ -9107,6 +12260,9 @@ impl StorageProvider for S3Provider {
                     }
                     Ok(Event::GeneralRef(ref e)) => {
                         if let Some(ch) = super::xml_text::xml_entity_to_str(e.as_ref()) {
+                            if in_is_truncated {
+                                is_truncated.push_str(&ch);
+                            }
                             if in_next_key_marker {
                                 next_key_marker
                                     .get_or_insert_with(String::new)
@@ -9130,6 +12286,7 @@ impl StorageProvider for S3Provider {
                                         .get_or_insert_with(String::new)
                                         .push_str(&ch),
                                     "Size" => v_size.get_or_insert_with(String::new).push_str(&ch),
+                                    "SoftDeleted" => v_soft_deleted.push_str(&ch),
                                     _ => {}
                                 }
                             }
@@ -9153,7 +12310,9 @@ impl StorageProvider for S3Provider {
                                     if listed != key {
                                         past_the_key = true;
                                     }
-                                    if listed == key && !v_soft_deleted {
+                                    let soft_deleted =
+                                        v_soft_deleted.trim().eq_ignore_ascii_case("true");
+                                    if listed == key && !soft_deleted {
                                         // Every row names its version (`null`
                                         // in a bucket never versioned): a row
                                         // without one would be acted on as
@@ -9227,7 +12386,7 @@ impl StorageProvider for S3Provider {
                 break;
             }
             match next_versions_page(
-                is_truncated,
+                is_truncated.trim() == "true",
                 next_key_marker,
                 next_version_id_marker,
                 &mut sent_markers,
@@ -9248,7 +12407,7 @@ impl StorageProvider for S3Provider {
         info!(
             "S3 ListObjectVersions: found {} versions for '{}'",
             all_versions.len(),
-            key
+            self.in_log(key)
         );
         super::versions_current_first(
             all_versions,
@@ -9264,7 +12423,7 @@ impl StorageProvider for S3Provider {
         version_id: &str,
         local_path: &str,
     ) -> Result<(), ProviderError> {
-        self.reject_fastly_versioning()?;
+        self.reject_missing_versioning()?;
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -9302,7 +12461,9 @@ impl StorageProvider for S3Provider {
 
                 info!(
                     "Downloaded version '{}' of '{}' to '{}'",
-                    version_id, key, local_path
+                    version_id,
+                    self.in_log(key),
+                    self.in_log(local_path)
                 );
                 Ok(())
             }
@@ -9324,7 +12485,7 @@ impl StorageProvider for S3Provider {
     }
 
     async fn restore_version(&mut self, path: &str, version_id: &str) -> Result<(), ProviderError> {
-        self.reject_fastly_versioning()?;
+        self.reject_missing_versioning()?;
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -9407,7 +12568,11 @@ impl StorageProvider for S3Provider {
                     }
                     None => {}
                 }
-                info!("Restored '{}' to version '{}'", key, version_id);
+                info!(
+                    "Restored '{}' to version '{}'",
+                    self.in_log(key),
+                    version_id
+                );
                 let preflight = selected.map(|p| p.made_current(made));
                 super::confirm_version_restored(self, path, preflight.as_ref()).await
             }
@@ -9435,7 +12600,7 @@ impl StorageProvider for S3Provider {
     /// object (makes the prior version current again with no data copy); with a
     /// content version's id it permanently purges that version.
     async fn delete_version(&mut self, path: &str, version_id: &str) -> Result<(), ProviderError> {
-        self.reject_fastly_versioning()?;
+        self.reject_missing_versioning()?;
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -9464,7 +12629,7 @@ impl StorageProvider for S3Provider {
 
         match response.status() {
             StatusCode::OK | StatusCode::NO_CONTENT => {
-                info!("Purged version '{}' of '{}'", version_id, key);
+                info!("Purged version '{}' of '{}'", version_id, self.in_log(key));
                 Ok(())
             }
             status => {
@@ -9496,7 +12661,7 @@ impl StorageProvider for S3Provider {
         prefix: &str,
         include_noncurrent: bool,
     ) -> Result<Vec<TrashEntry>, ProviderError> {
-        self.reject_fastly_versioning()?;
+        self.reject_missing_versioning()?;
         if !self.connected {
             return Err(ProviderError::NotConnected);
         }
@@ -9565,7 +12730,7 @@ impl StorageProvider for S3Provider {
         info!(
             "S3 ListObjectVersions: {} entries under prefix '{}' (include_noncurrent={})",
             all_entries.len(),
-            prefix,
+            self.in_log(prefix),
             include_noncurrent
         );
         Ok(all_entries)
@@ -9624,107 +12789,143 @@ impl S3Provider {
             // A large multi-chunk delete can outrun the STS credential lifetime;
             // re-check freshness per chunk (no-op when not near expiry / no role).
             self.ensure_fresh_credentials().await?;
-
-            let xml_bytes = build_batch_delete_xml(chunk);
-
-            // S3 batch delete requires Content-MD5
-            let md5_digest = {
-                use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-                use md5::{Digest, Md5};
-                let mut hasher = Md5::new();
-                hasher.update(&xml_bytes);
-                BASE64.encode(hasher.finalize())
-            };
-
-            // Build signed request manually (need custom Content-MD5 header)
-            let url = format!("{}?delete", self.build_url(""));
-            let payload_hash = {
-                use sha2::{Digest, Sha256};
-                let mut hasher = Sha256::new();
-                hasher.update(&xml_bytes);
-                hex::encode(hasher.finalize())
-            };
-
-            let mut headers = HashMap::new();
-            headers.insert("content-md5".to_string(), md5_digest);
-            let authorization = self.sign_request("POST", &url, &mut headers, &payload_hash)?;
-
-            let mut request = self.client.post(&url);
-            for (k, v) in headers.iter() {
-                request = request.header(k, v);
-            }
-            request = request.header("Authorization", &authorization);
-            request = request.header("Content-Length", xml_bytes.len().to_string());
-            request = request.body(xml_bytes);
-
-            let response = request
-                .send()
-                .await
-                .map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;
-
-            if response.status().is_success() {
-                // Quiet mode: a 2xx body carries ONLY <Error> elements for the
-                // keys that failed; an empty <DeleteResult/> means all deleted.
-                let body = response
-                    .text()
-                    .await
-                    .map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;
-                // Key and Code are the server's words: shown as an error
-                // reply is, without this session's secrets.
-                let sent = self.sent_secrets();
-                failures.extend(parse_batch_delete_errors(&body).into_iter().map(
-                    |(key, reason)| {
-                        (
-                            s3_server_text(&key, body.len(), &sent),
-                            s3_server_text(&reason, body.len(), &sent),
-                        )
-                    },
-                ));
-            } else {
-                // Fall back to sequential delete if the batch call itself fails,
-                // recording every key whose individual DELETE errors.
-                let status = response.status();
-                tracing::warn!(
-                    "S3 batch delete failed ({}), falling back to sequential",
-                    status
-                );
-                for (key, version_id) in chunk {
-                    let params = version_id.as_ref().map(|v| vec![("versionId", v.as_str())]);
-                    match self
-                        .s3_request(Method::DELETE, key, params.as_deref(), None)
-                        .await
-                    {
-                        Ok(response)
-                            if response.status().is_success()
-                                || response.status() == StatusCode::NOT_FOUND => {}
-                        Ok(response) => failures.push((
-                            key.clone(),
-                            format!("DELETE returned {}", response.status()),
-                        )),
-                        Err(e) => failures.push((key.clone(), e.to_string())),
+            match self.send_batch_delete_chunk(chunk).await? {
+                Ok(refused) => failures.extend(refused),
+                Err(status) => {
+                    // Fall back to sequential delete if the batch call itself
+                    // fails, recording every key whose individual DELETE errors.
+                    tracing::warn!(
+                        "S3 batch delete failed ({}), falling back to sequential",
+                        status
+                    );
+                    for (key, version_id) in chunk {
+                        let params = version_id.as_ref().map(|v| vec![("versionId", v.as_str())]);
+                        match self
+                            .s3_request(Method::DELETE, key, params.as_deref(), None)
+                            .await
+                        {
+                            Ok(response)
+                                if response.status().is_success()
+                                    || response.status() == StatusCode::NOT_FOUND => {}
+                            Ok(response) => failures.push((
+                                key.clone(),
+                                format!("DELETE returned {}", response.status()),
+                            )),
+                            Err(e) => failures.push((key.clone(), e.to_string())),
+                        }
                     }
                 }
             }
         }
-
-        if !failures.is_empty() {
-            let sample = failures
-                .iter()
-                .take(5)
-                .map(|(k, c)| format!("{} ({})", k, c))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let ellipsis = if failures.len() > 5 { ", ..." } else { "" };
-            return Err(ProviderError::TransferFailed(format!(
-                "S3 batch delete: {} of {} object(s) failed: {}{}",
-                failures.len(),
-                requested,
-                sample,
-                ellipsis
-            )));
-        }
-
+        batch_delete_result(&failures, requested)?;
         Ok(())
+    }
+
+    /// Delete the sources of a folder rename that one fresh listing has just
+    /// confirmed, in batches, with no sequential fallback: a batch that the
+    /// server refuses as a whole, or whose answer is lost, would otherwise
+    /// be followed by one unconditional DELETE per key, each later than the
+    /// listing. Those keys are returned instead, for the caller to delete
+    /// each after its own check. Keys a 2xx answer names as failed are an
+    /// error, as in [`Self::batch_delete_objects`].
+    async fn batch_delete_confirmed_sources(
+        &self,
+        objects: &[(String, Option<String>)],
+    ) -> Result<Vec<String>, ProviderError> {
+        let mut failures: Vec<(String, String)> = Vec::new();
+        let mut unsent = Vec::new();
+        for chunk in objects.chunks(1000) {
+            self.ensure_fresh_credentials().await?;
+            match self.send_batch_delete_chunk(chunk).await {
+                Ok(Ok(refused)) => failures.extend(refused),
+                Ok(Err(status)) => {
+                    tracing::warn!(
+                        "S3 batch delete of rename sources failed ({}), checking each key",
+                        status
+                    );
+                    unsent.extend(chunk.iter().map(|(key, _)| key.clone()));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "S3 batch delete of rename sources got no answer ({}), checking each key",
+                        self.in_log(&e)
+                    );
+                    unsent.extend(chunk.iter().map(|(key, _)| key.clone()));
+                }
+            }
+        }
+        batch_delete_result(&failures, objects.len())?;
+        Ok(unsent)
+    }
+
+    /// Send one `POST /?delete` chunk. `Ok(Ok(failures))` is a 2xx answer
+    /// with the keys it names as failed, `Ok(Err(status))` a batch the
+    /// server refused as a whole, `Err` a request that got no answer.
+    async fn send_batch_delete_chunk(
+        &self,
+        chunk: &[(String, Option<String>)],
+    ) -> Result<Result<Vec<(String, String)>, StatusCode>, ProviderError> {
+        let xml_bytes = build_batch_delete_xml(chunk);
+
+        // S3 batch delete requires Content-MD5
+        let md5_digest = {
+            use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+            use md5::{Digest, Md5};
+            let mut hasher = Md5::new();
+            hasher.update(&xml_bytes);
+            BASE64.encode(hasher.finalize())
+        };
+
+        // Build signed request manually (need custom Content-MD5 header)
+        let url = format!("{}?delete", self.build_url(""));
+        let payload_hash = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(&xml_bytes);
+            hex::encode(hasher.finalize())
+        };
+
+        let mut headers = HashMap::new();
+        headers.insert("content-md5".to_string(), md5_digest);
+        let authorization = self.sign_request("POST", &url, &mut headers, &payload_hash)?;
+
+        let mut request = self.client.post(&url);
+        for (k, v) in headers.iter() {
+            request = request.header(k, v);
+        }
+        request = request.header("Authorization", &authorization);
+        request = request.header("Content-Length", xml_bytes.len().to_string());
+        request = request.body(xml_bytes);
+
+        let response = request
+            .send()
+            .await
+            .map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;
+
+        if !response.status().is_success() {
+            return Ok(Err(response.status()));
+        }
+        // Quiet mode: a 2xx body carries ONLY <Error> elements for the
+        // keys that failed; an empty <DeleteResult/> means all deleted.
+        let body = response
+            .text()
+            .await
+            .map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;
+        // Key and Code are the server's words: shown as an error
+        // reply is, without this session's secrets.
+        let sent = self.sent_secrets();
+        Ok(Ok(parse_batch_delete_errors(&body)
+            .into_iter()
+            .map(|(key, reason)| {
+                // An answer that names no key stays without one: the text
+                // shown for an empty field would pass for a name.
+                let shown = match key.is_empty() {
+                    true => key,
+                    false => s3_server_text(&key, body.len(), &sent),
+                };
+                (shown, s3_server_text(&reason, body.len(), &sent))
+            })
+            .collect()))
     }
 
     /// Change the storage class of an existing object via server-side copy.
@@ -9776,7 +12977,11 @@ impl S3Provider {
 
         match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => {
-                info!("Changed storage class of '{}' to '{}'", key, storage_class);
+                info!(
+                    "Changed storage class of '{}' to '{}'",
+                    self.in_log(key),
+                    storage_class
+                );
                 Ok(())
             }
             status => {
@@ -9853,7 +13058,9 @@ impl S3Provider {
             StatusCode::OK | StatusCode::ACCEPTED => {
                 info!(
                     "Glacier restore initiated for '{}' ({} days, tier={})",
-                    key, days, tier
+                    self.in_log(key),
+                    days,
+                    tier
                 );
                 Ok(())
             }
@@ -9914,84 +13121,7 @@ impl S3Provider {
             )));
         }
 
-        // Parse <Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag>...</TagSet></Tagging>
-        let mut tags = HashMap::new();
-        let mut reader = Reader::from_str(&body);
-        // No trim_text: tag keys/values may contain XML entities whose
-        // surrounding whitespace is significant; fragments accumulate and
-        // are trimmed once at element end.
-        reader.config_mut().trim_text(false);
-        let mut buf = Vec::new();
-        let mut current_key: Option<String> = None;
-        let mut current_value: Option<String> = None;
-        let mut in_key = false;
-        let mut in_value = false;
-
-        loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                    "Key" => {
-                        in_key = true;
-                        current_key = Some(String::new());
-                    }
-                    "Value" => {
-                        in_value = true;
-                        current_value = Some(String::new());
-                    }
-                    _ => {}
-                },
-                Ok(Event::Text(ref e)) => {
-                    let text = e.as_ref();
-                    // Skip indentation-only fragments, but preserve
-                    // whitespace while a <Key>/<Value> element is open:
-                    // there it is payload (e.g. `a&amp; &amp;b`).
-                    if text.trim().is_empty() && !in_key && !in_value {
-                        buf.clear();
-                        continue;
-                    }
-                    if in_key {
-                        if let Some(ref mut k) = current_key {
-                            k.push_str(text);
-                        }
-                    }
-                    if in_value {
-                        if let Some(ref mut v) = current_value {
-                            v.push_str(text);
-                        }
-                    }
-                }
-                Ok(Event::GeneralRef(ref e)) => {
-                    if let Some(ch) = super::xml_text::xml_entity_to_str(e.as_ref()) {
-                        if in_key {
-                            if let Some(ref mut k) = current_key {
-                                k.push_str(&ch);
-                            }
-                        }
-                        if in_value {
-                            if let Some(ref mut v) = current_value {
-                                v.push_str(&ch);
-                            }
-                        }
-                    }
-                }
-                Ok(Event::End(ref e)) => match e.name().as_ref() {
-                    "Key" => in_key = false,
-                    "Value" => in_value = false,
-                    "Tag" => {
-                        if let (Some(k), Some(v)) = (current_key.take(), current_value.take()) {
-                            tags.insert(k.trim().to_string(), v.trim().to_string());
-                        }
-                    }
-                    _ => {}
-                },
-                Ok(Event::Eof) => break,
-                Err(e) => return Err(ProviderError::ParseError(format!("xml: {e}"))),
-                _ => {}
-            }
-            buf.clear();
-        }
-
-        Ok(tags)
+        tag_set(&body)
     }
 
     /// Set tags on an S3 object. Max 10 tags per AWS limits.
@@ -10064,7 +13194,7 @@ impl S3Provider {
 
         match response.status() {
             StatusCode::OK | StatusCode::NO_CONTENT => {
-                info!("Set {} tags on '{}'", tags.len(), key);
+                info!("Set {} tags on '{}'", tags.len(), self.in_log(key));
                 Ok(())
             }
             status => {
@@ -10227,6 +13357,20 @@ impl S3Provider {
                         status,
                         self.reply_text(&body)
                     )));
+                }
+            }
+        }
+
+        // A flat listing names no folder: the keys under one do.
+        if self.is_filelu_s3_endpoint() {
+            let mut folders = std::collections::HashSet::new();
+            for entry in &all_entries {
+                note_folders_above(&entry.path, &mut folders);
+            }
+            for entry in &mut all_entries {
+                if !entry.is_dir && entry.size == 0 && folders.contains(&entry.path) {
+                    let (name, path) = (entry.name.clone(), entry.path.clone());
+                    *entry = RemoteEntry::directory(name, path);
                 }
             }
         }
@@ -10429,6 +13573,39 @@ async fn download_range_to_offset(
 /// Each object may carry an optional version id: `Some(id)` targets that
 /// specific version or delete marker (version-aware purge / empty-trash),
 /// `None` targets the current version (plain recursive delete).
+/// The error a batch delete reports for the keys that did not delete,
+/// naming at most five of them.
+fn batch_delete_result(
+    failures: &[(String, String)],
+    requested: usize,
+) -> Result<(), ProviderError> {
+    if failures.is_empty() {
+        return Ok(());
+    }
+    // An entry without a key is an answer that names no object: a foreign or
+    // cut body, which does not say what was deleted.
+    if let Some((_, why)) = failures.iter().find(|(key, _)| key.is_empty()) {
+        return Err(ProviderError::TransferFailed(format!(
+            "S3 batch delete: the server did not say which of {requested} object(s) it deleted \
+             ({why}): refresh the folder to see what is left"
+        )));
+    }
+    let sample = failures
+        .iter()
+        .take(5)
+        .map(|(k, c)| format!("{} ({})", k, c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ellipsis = if failures.len() > 5 { ", ..." } else { "" };
+    Err(ProviderError::TransferFailed(format!(
+        "S3 batch delete: {} of {} object(s) failed: {}{}",
+        failures.len(),
+        requested,
+        sample,
+        ellipsis
+    )))
+}
+
 fn build_batch_delete_xml(chunk: &[(String, Option<String>)]) -> Vec<u8> {
     let mut xml = String::from("<Delete><Quiet>true</Quiet>");
     for (key, version_id) in chunk {
@@ -10464,6 +13641,11 @@ enum CopyAnswer {
 /// ([`CopyAnswer::Failed`]), and an empty, cut or other body is a copy not
 /// known to have completed or failed ([`CopyAnswer::Unknown`]).
 fn copy_answer_error(body: &str, sent: &SentSecrets) -> Option<CopyAnswer> {
+    finished_answer_error(body, "CopyObjectResult", sent)
+}
+
+/// [`copy_answer_error`] for the operation whose result has the root `result`.
+fn finished_answer_error(body: &str, result: &str, sent: &SentSecrets) -> Option<CopyAnswer> {
     let mut reader = Reader::from_str(body);
     let mut buf = Vec::new();
     let mut depth = 0u32;
@@ -10528,7 +13710,7 @@ fn copy_answer_error(body: &str, sent: &SentSecrets) -> Option<CopyAnswer> {
         buf.clear();
     }
     match root.as_deref() {
-        Some("CopyObjectResult") if closed && depth == 0 => None,
+        Some(root) if root == result && closed && depth == 0 => None,
         Some("Error") => {
             let shown = |text: &str, fallback: &str| {
                 let text = text.trim();
@@ -10544,12 +13726,12 @@ fn copy_answer_error(body: &str, sent: &SentSecrets) -> Option<CopyAnswer> {
                 shown(&message, "the copy did not complete")
             )))
         }
-        Some("CopyObjectResult") => Some(CopyAnswer::Unknown(
+        Some(root) if root == result => Some(CopyAnswer::Unknown(
             "the copy answer ended before its result closed".into(),
         )),
-        Some(_) => Some(CopyAnswer::Unknown(
-            "the copy answer is not a CopyObjectResult".into(),
-        )),
+        Some(_) => Some(CopyAnswer::Unknown(format!(
+            "the copy answer is not a {result}"
+        ))),
         None => Some(CopyAnswer::Unknown("the copy answer was empty".into())),
     }
 }
@@ -10779,7 +13961,7 @@ fn parse_object_versions_page(xml_str: &str) -> Result<VersionsPage, ProviderErr
     let mut e_size: Option<String> = None;
 
     // Pagination fields
-    let mut is_truncated = false;
+    let mut is_truncated = String::new();
     let mut next_key_marker: Option<String> = None;
     let mut next_version_id_marker: Option<String> = None;
     let mut in_is_truncated = false;
@@ -10803,7 +13985,10 @@ fn parse_object_versions_page(xml_str: &str) -> Result<VersionsPage, ProviderErr
                         e_last_modified = None;
                         e_size = None;
                     }
-                    "IsTruncated" => in_is_truncated = true,
+                    "IsTruncated" => {
+                        in_is_truncated = true;
+                        is_truncated.clear();
+                    }
                     "NextKeyMarker" => in_next_key_marker = true,
                     "NextVersionIdMarker" => in_next_version_id_marker = true,
                     _ => {
@@ -10826,7 +14011,7 @@ fn parse_object_versions_page(xml_str: &str) -> Result<VersionsPage, ProviderErr
                 }
 
                 if in_is_truncated {
-                    is_truncated = text.trim() == "true";
+                    is_truncated.push_str(text);
                 }
                 if in_next_key_marker {
                     next_key_marker
@@ -10854,6 +14039,9 @@ fn parse_object_versions_page(xml_str: &str) -> Result<VersionsPage, ProviderErr
             }
             Ok(Event::GeneralRef(ref e)) => {
                 if let Some(ch) = super::xml_text::xml_entity_to_str(e.as_ref()) {
+                    if in_is_truncated {
+                        is_truncated.push_str(&ch);
+                    }
                     if in_next_key_marker {
                         next_key_marker
                             .get_or_insert_with(String::new)
@@ -10936,7 +14124,7 @@ fn parse_object_versions_page(xml_str: &str) -> Result<VersionsPage, ProviderErr
     // marker whole (a key is a name) and trims the opaque version id.
     Ok((
         entries,
-        is_truncated,
+        is_truncated.trim() == "true",
         next_key_marker,
         next_version_id_marker,
     ))
@@ -10989,6 +14177,26 @@ fn is_fastly_host(endpoint: &str) -> bool {
     fastly_host(endpoint).is_some()
 }
 
+/// Whether the endpoint is Dosya's (`https://api.dosya.dev/s3`), never a
+/// host that only contains the name.
+fn is_dosya_host(endpoint: &str) -> bool {
+    url::Url::parse(endpoint)
+        .ok()
+        .filter(|url| url.has_host())
+        .or_else(|| url::Url::parse(&format!("https://{endpoint}")).ok())
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host.trim_end_matches('.') == "api.dosya.dev")
+}
+
+/// The Dosya S3 gateway answers success to every DELETE of a folder and
+/// keeps the folder (measured 2026-12-22: single and batch, empty or not).
+fn dosya_keeps_folders(path: &str, done: &str) -> ProviderError {
+    ProviderError::NotSupported(format!(
+        "Dosya cannot delete folders over S3, so '{path}' is still there: {done}. Use a Dosya \
+         API, SFTP or WebDAV profile for its folders"
+    ))
+}
+
 /// The region label of a Fastly regional endpoint (`us-east` for
 /// `us-east.object.fastlystorage.app`), `None` for any other host or for a
 /// host with a bucket label in front of the region.
@@ -11006,6 +14214,20 @@ fn fastly_region_label(endpoint: &str) -> Option<String> {
 fn fastly_region_mismatch(endpoint: &str, region: &str) -> Option<String> {
     let label = fastly_region_label(endpoint)?;
     (region != label).then_some(label)
+}
+
+/// The error for a copy request the server answered with a failure. A 501 or
+/// the S3 code `NotImplemented` means the vendor has no server-side copy at
+/// all (Altare U3 answers CopyObject so): that is `NotSupported`, which every
+/// copy caller already answers with a download and upload, where any other
+/// failure stays a `ServerError`. Classified on the status and the code, never
+/// on the message text.
+fn copy_refused_error(status: StatusCode, code: Option<&str>, message: String) -> ProviderError {
+    if status == StatusCode::NOT_IMPLEMENTED || code == Some("NotImplemented") {
+        ProviderError::NotSupported(message)
+    } else {
+        ProviderError::ServerError(message)
+    }
 }
 
 /// The `<Code>` of an S3 XML error body, `None` when there is none.
@@ -11048,14 +14270,15 @@ fn is_tls_name_failure(text: &str) -> bool {
     lower.contains("certificate")
         || lower.contains("notvalidforname")
         || lower.contains("not valid for name")
+        || super::types::os_error_refuses_a_certificate(text)
 }
 
 /// Whether a transport error text is a certificate that does not cover the
 /// host name, in the wording of rustls (`NotValidForName`) and of the native
-/// TLS stacks (OpenSSL "hostname mismatch", Schannel and Secure Transport
-/// "not valid for" / "does not match"). Narrower than
-/// [`is_tls_name_failure`]: it is used where any other certificate problem
-/// must keep its own text.
+/// TLS stacks (OpenSSL "hostname mismatch", Secure Transport "not valid for" /
+/// "does not match"), or by its code on Windows, whose text is translated.
+/// Narrower than [`is_tls_name_failure`]: it is used where any other
+/// certificate problem must keep its own text.
 fn is_tls_hostname_failure(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("notvalidforname")
@@ -11063,6 +14286,7 @@ fn is_tls_hostname_failure(text: &str) -> bool {
         || lower.contains("hostname mismatch")
         || lower.contains("does not match the target host")
         || lower.contains("certificate is not valid for")
+        || super::types::os_error_names_another_host(text)
 }
 
 /// The message for a TLS name failure on a bucket with dots in its name under
@@ -11094,6 +14318,10 @@ fn tigris_dotted_bucket_message(bucket: &str) -> String {
          bucket name without dots, or turn on Path-Style Access for this profile."
     )
 }
+
+#[path = "s3_bucket_location.rs"]
+mod bucket_location;
+pub(crate) use bucket_location::REGION_LOOKUP_LIMIT;
 
 #[cfg(test)]
 mod tests {
@@ -11147,6 +14375,80 @@ mod tests {
         assert!(queries[1].contains("prefix=a/b/"), "{queries:?}");
         for query in &queries[2..] {
             assert!(query.contains("prefix=top/"), "{query}");
+        }
+    }
+
+    /// The body of a refusal is only for its message: one that never ends does
+    /// not keep the folder opening.
+    #[tokio::test]
+    async fn a_refused_s3_folder_does_not_wait_for_a_body_that_never_ends() {
+        let app = axum::Router::new().fallback(|| async {
+            use futures_util::StreamExt;
+            let start = bytes::Bytes::from_static(b"<Error><Code>AccessDenied</Code>");
+            let body = futures_util::stream::iter([Ok::<_, std::io::Error>(start)])
+                .chain(futures_util::stream::pending());
+            (
+                axum::http::StatusCode::FORBIDDEN,
+                axum::body::Body::from_stream(body),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut p = make_provider(Some(&format!("http://{addr}")));
+        p.connected = true;
+        let opened = tokio::time::timeout(std::time::Duration::from_secs(30), p.cd("/cloud")).await;
+        server.abort();
+        assert!(
+            matches!(&opened, Ok(Err(ProviderError::ServerError(e))) if e.contains("403")),
+            "{opened:?}"
+        );
+    }
+
+    /// A refused folder is not a missing one: the folder picker of AeroCloud
+    /// showed an empty tree for it, as for a folder the first sync will make.
+    #[tokio::test]
+    async fn a_refused_s3_folder_is_an_error_and_a_missing_one_is_not_found() {
+        for (status, code) in [(403, "AccessDenied"), (404, "NoSuchBucket")] {
+            // A folder has no object of its own name, so HEAD finds nothing.
+            let app = axum::Router::new().fallback(move |method: axum::http::Method| async move {
+                let status = if method == axum::http::Method::HEAD {
+                    404
+                } else {
+                    status
+                };
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    format!("<Error><Code>{code}</Code><Message>refused</Message></Error>"),
+                )
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mut p = make_provider(Some(&format!("http://{addr}")));
+            p.connected = true;
+            p.current_prefix = "before".to_string();
+            let opened = p.cd("/cloud").await;
+            let picker = crate::walk_cloud_folder_tree(&mut p, "/cloud", 3, &[]).await;
+            server.abort();
+            assert_eq!(p.current_prefix, "before", "{status}");
+            if status == 404 {
+                assert!(
+                    matches!(&opened, Err(ProviderError::NotFound(_))),
+                    "{opened:?}"
+                );
+                assert_eq!(picker, Ok(Vec::new()));
+            } else {
+                assert!(
+                    matches!(&opened, Err(ProviderError::ServerError(e)) if e.contains("403")),
+                    "{opened:?}"
+                );
+                let shown = picker.unwrap_err();
+                assert!(
+                    shown.starts_with("Cannot open the remote folder /cloud: "),
+                    "{shown}"
+                );
+            }
         }
     }
 
@@ -11823,6 +15125,99 @@ mod tests {
         );
     }
 
+    /// The Quick Connect Fetch on a Cloudflare R2 form whose Account ID is
+    /// still empty: no endpoint and region `auto`. Discovery runs before any
+    /// connect, so it skipped the guard `connect` has and dialed
+    /// `s3.auto.amazonaws.com`, a DNS error naming AWS. It must refuse before
+    /// any I/O, with the config error that names the field.
+    #[tokio::test]
+    async fn bucket_discovery_refuses_auto_region_without_endpoint() {
+        let mut provider = cleartext_test_provider("http://unused.invalid", false, None);
+        provider.config.endpoint = None;
+        provider.config.region = "auto".to_string();
+        let err = provider
+            .discover_buckets()
+            .await
+            .expect_err("no endpoint and region auto has no host to ask");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ProviderError::InvalidConfig(_)),
+            "the refusal must be the config one, not a network error: {err:?}"
+        );
+        assert!(msg.contains("Account ID"), "names the R2 field: {msg}");
+        assert!(
+            !msg.contains("amazonaws"),
+            "an AWS host means the request was attempted: {msg}"
+        );
+    }
+
+    /// A loopback endpoint that answers every request with `status` and `body`.
+    async fn spawn_fixed_answer_server(status: u16, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/xml\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// An R2 "Object Read & Write" token limited to one bucket connects to it
+    /// but may not list the account: R2 answers ListBuckets with 403
+    /// AccessDenied, and the error read as wrong credentials. The message now
+    /// says the scope is the cause and what to do instead.
+    #[tokio::test]
+    async fn bucket_discovery_access_denied_names_the_bucket_scope() {
+        let endpoint = spawn_fixed_answer_server(
+            403,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>AccessDenied</Code>\
+             <Message>Access Denied</Message></Error>",
+        )
+        .await;
+        let provider = cleartext_test_provider(&endpoint, true, None);
+        let err = provider
+            .discover_buckets()
+            .await
+            .expect_err("403 is a refusal");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ProviderError::AuthenticationFailed(_)),
+            "{err:?}"
+        );
+        assert!(msg.contains("AccessDenied"), "keeps the server code: {msg}");
+        assert!(
+            msg.contains("type the bucket name"),
+            "says what to do: {msg}"
+        );
+    }
+
+    /// A wrong secret is a real credentials error: no scope hint on it.
+    #[tokio::test]
+    async fn bucket_discovery_bad_signature_gets_no_scope_hint() {
+        let endpoint = spawn_fixed_answer_server(
+            403,
+            "<Error><Code>SignatureDoesNotMatch</Code><Message>bad</Message></Error>",
+        )
+        .await;
+        let provider = cleartext_test_provider(&endpoint, true, None);
+        let msg = provider
+            .discover_buckets()
+            .await
+            .expect_err("403 is a refusal")
+            .to_string();
+        assert!(msg.contains("SignatureDoesNotMatch"), "{msg}");
+        assert!(!msg.contains("type the bucket name"), "{msg}");
+    }
+
     /// A role profile reaches the STS exchange before anything is signed for
     /// S3, so the choke point in `sign_request` is too late for it: the base
     /// key goes to `sts.<region>.amazonaws.com`, an AssumeRole is burnt on
@@ -12323,6 +15718,36 @@ mod tests {
         assert!(
             !sink_saw_token.load(Ordering::SeqCst),
             "the STS session token was replayed to the redirect target"
+        );
+    }
+
+    #[test]
+    fn a_nested_port_suffix_in_an_s3_server_field_reaches_the_gateway_split_once() {
+        // CR13 thread 4905319356: the S3 builder never reads the server field
+        // again, so the field is split once and the request path carries the
+        // gateway path as written before its last `:port`, never the whole
+        // field (`/dav:80:123` would be another path on the gateway).
+        let (host, port) = crate::cloud_provider_factory::parse_server_field_for(
+            crate::providers::ProviderType::S3,
+            "gateway.example.test/dav:80:123",
+        );
+        let config = crate::providers::ProviderConfig {
+            name: "s3".to_string(),
+            provider_type: crate::providers::ProviderType::S3,
+            host,
+            port,
+            username: Some("minioadmin".to_string()),
+            password: Some("minioadmin".to_string()),
+            initial_path: None,
+            extra: [("bucket".to_string(), "b".to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let provider =
+            S3Provider::new(S3Config::from_provider_config(&config).unwrap()).expect("S3 provider");
+        assert_eq!(
+            provider.build_url("k.txt"),
+            "https://gateway.example.test:123/dav:80/b/k.txt"
         );
     }
 
@@ -12975,6 +16400,63 @@ mod tests {
         .expect("Failed to create S3Provider")
     }
 
+    /// Edge Storage answers 400 to the marker of a folder that holds something
+    /// (measured 2026-12-24): the folder is there, so `mkdir` succeeds as it
+    /// does on every other service. A name taken by a file, a 400 for another
+    /// reason and any other refusal stay errors.
+    #[tokio::test]
+    async fn mkdir_of_a_folder_that_holds_something_succeeds_where_its_marker_is_refused() {
+        // (answer to the PUT, keys under the folder, a file has its name, the error)
+        for (put_status, holds_keys, file_there, error) in [
+            (400, true, false, None),
+            (400, false, true, Some("already a file")),
+            (400, false, false, Some("400")),
+            (403, true, false, Some("403")),
+        ] {
+            let app = axum::Router::new().fallback(axum::routing::any(
+                move |req: axum::extract::Request| async move {
+                    let listed = if holds_keys {
+                        "<Contents><Key>d/a.txt</Key><Size>1</Size></Contents>"
+                    } else {
+                        ""
+                    };
+                    let (status, body) = match *req.method() {
+                        Method::PUT => (put_status, String::new()),
+                        Method::HEAD if file_there => (200, "x".to_string()),
+                        Method::HEAD => (404, String::new()),
+                        _ => (
+                            200,
+                            format!(
+                                "<ListBucketResult><IsTruncated>false</IsTruncated>{listed}</ListBucketResult>"
+                            ),
+                        ),
+                    };
+                    axum::http::Response::builder()
+                        .status(status)
+                        .body(axum::body::Body::from(body))
+                        .unwrap()
+                },
+            ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let mut provider = make_provider(Some(&format!("http://{addr}")));
+            provider.connected = true;
+            let result = provider.mkdir("/d").await;
+            server.abort();
+            let case = format!("PUT {put_status}, keys {holds_keys}, file {file_there}");
+            match error {
+                None => assert!(result.is_ok(), "{case}: {result:?}"),
+                Some(text) => {
+                    let err = result.expect_err(&case).to_string();
+                    assert!(err.contains(text), "{case}: {err}");
+                }
+            }
+        }
+    }
+
     /// #368: Filen Desktop's `rclone serve s3` stores `PUT key/` as a zero-byte
     /// file. With `skip_dir_markers`, mkdir must not PUT. A name that is already
     /// a file is refused and left in place. Every other preset still PUTs the
@@ -13205,6 +16687,7 @@ mod tests {
                 file.path().to_str().unwrap(),
                 12 * 1024 * 1024,
                 Some(callback),
+                None,
             )
             .await;
         server.abort();
@@ -13422,8 +16905,9 @@ mod tests {
             assert_eq!(deletes.load(Ordering::SeqCst), 1);
             assert_eq!(
                 reads.load(Ordering::SeqCst),
-                if directory { 5 } else { 6 },
-                "one readiness poll plus classification (files) and copy metadata HEAD"
+                if directory { 6 } else { 7 },
+                "one readiness poll plus classification (files), copy metadata HEAD, and the \
+                 check before the delete"
             );
             assert_eq!(
                 discoveries.load(Ordering::SeqCst),
@@ -14317,6 +17801,35 @@ mod tests {
         server.abort();
     }
 
+    /// A 2xx to a batch delete that is not a `DeleteResult` (the page of a
+    /// proxy, an empty or a cut body) deletes nothing for sure: a delete, a
+    /// purge of the trash and the folder rename that deletes its sources all
+    /// say so, and name no object as failed.
+    #[tokio::test]
+    async fn a_batch_delete_answered_without_a_result_is_not_done() {
+        let bodies: [fn(&str) -> ScriptedAnswer; 3] = [
+            |_| (200, vec![], ""),
+            |_| (200, vec![], "<html><body>ok</body></html>"),
+            |_| (200, vec![], "<DeleteResult>"),
+        ];
+        let objects = [("a.txt".to_string(), None), ("b.txt".to_string(), None)];
+        for answer in bodies {
+            let body = answer("").2;
+            let (provider, log) = scripted_s3(answer).await;
+            let deleted = provider.batch_delete_objects(&objects).await;
+            let moved = provider.batch_delete_confirmed_sources(&objects).await;
+            for error in [deleted.err(), moved.err()] {
+                let error = error.unwrap_or_else(|| panic!("{body:?} was taken for done"));
+                let error = error.to_string();
+                assert!(
+                    error.contains("did not say which of 2 object(s)"),
+                    "{body:?}: {error}"
+                );
+            }
+            assert_eq!(log.lock().unwrap().len(), 2, "one batch each");
+        }
+    }
+
     /// A batch delete answered 200 with per-key errors, after five refreshes
     /// on a sibling clone: the token that signed the request, echoed in the
     /// `Key` and the `Code`, is not in the error.
@@ -14419,6 +17932,7 @@ mod tests {
                             reply(403, String::new())
                         }
                         ("DELETE", _) => reply(204, String::new()),
+                        ("PUT", _) => reply(200, "<CopyObjectResult/>".to_string()),
                         _ => reply(200, String::new()),
                     }
                 }
@@ -14675,6 +18189,9 @@ mod tests {
                                 reply(204, String::new())
                             }
                         }
+                        ("PUT", _) if copy_source.is_some() => {
+                            reply(200, "<CopyObjectResult/>".to_string())
+                        }
                         _ => reply(200, String::new()),
                     }
                 }
@@ -14695,6 +18212,467 @@ mod tests {
             .map(String::as_str)
             .filter(|r| r.starts_with("PUT "))
             .collect()
+    }
+
+    /// CodeRabbit on #1752: a Stop while Coritan refuses the marker's
+    /// CopyObject with 404 writes no marker in its place, and the copy of a
+    /// folder ends as stopped.
+    #[tokio::test]
+    async fn a_stop_during_a_refused_marker_copy_writes_no_marker() {
+        struct StopAtCopy(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+        impl ServerCopyObserver for StopAtCopy {
+            fn planned(&self, _: u64, _: Option<u64>) {}
+            fn object_done(&self, _: &str, _: Option<u64>) {}
+            fn should_stop(&self) -> bool {
+                let log = self.0.lock().unwrap();
+                log.iter().any(|r| r == "PUT /test-bucket/dst/ copy")
+            }
+        }
+        let (mut provider, log) = provider_for_marker_copy(true, false).await;
+        let observer = StopAtCopy(std::sync::Arc::clone(&log));
+        let outcome = provider
+            .server_side_copy_observed("/src/", "/dst/", &observer)
+            .await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+        let log = log.lock().unwrap().clone();
+        assert_eq!(puts(&log), ["PUT /test-bucket/dst/ copy"], "{log:?}");
+    }
+
+    /// The same class for an object past 5 GiB: a Stop during a group of
+    /// parts copies no further one, completes nothing and aborts the upload.
+    #[tokio::test]
+    async fn a_stop_during_a_multipart_copy_aborts_the_upload() {
+        use std::sync::{Arc, Mutex};
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&log);
+        let app =
+            axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let method = req.method().to_string();
+                    let query = req.uri().query().unwrap_or("").to_string();
+                    let body = match method.as_str() {
+                        "POST" if query.contains("uploads") => {
+                            "<InitiateMultipartUploadResult><UploadId>U1</UploadId></InitiateMultipartUploadResult>"
+                        }
+                        "PUT" => "<CopyPartResult><ETag>\"part\"</ETag></CopyPartResult>",
+                        "POST" => "<CompleteMultipartUploadResult><ETag>\"all\"</ETag></CompleteMultipartUploadResult>",
+                        _ => "",
+                    };
+                    let status = if method == "DELETE" { 204 } else { 200 };
+                    seen.lock().unwrap().push(format!("{method} {query}"));
+                    axum::response::Response::builder()
+                        .status(status)
+                        .body(axum::body::Body::from(body))
+                        .unwrap()
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        let group = provider.effective_upload_concurrency();
+        let size = S3Provider::COPY_MULTIPART_PART_SIZE * (group as u64 * 2);
+
+        struct StopAtPart(Arc<Mutex<Vec<String>>>, bool);
+        impl ServerCopyObserver for StopAtPart {
+            fn planned(&self, _: u64, _: Option<u64>) {}
+            fn object_done(&self, _: &str, _: Option<u64>) {}
+            fn should_stop(&self) -> bool {
+                self.1 && self.0.lock().unwrap().iter().any(|r| r.starts_with("PUT"))
+            }
+        }
+        for stops in [false, true] {
+            log.lock().unwrap().clear();
+            let outcome = provider
+                .server_side_copy_multipart(
+                    "big",
+                    "copy",
+                    size,
+                    &HashMap::new(),
+                    &StopAtPart(Arc::clone(&log), stops),
+                )
+                .await;
+            let log = log.lock().unwrap().clone();
+            let count = |method: &str| log.iter().filter(|r| r.starts_with(method)).count();
+            if stops {
+                assert!(
+                    matches!(outcome, Err(ProviderError::Cancelled)),
+                    "{outcome:?}"
+                );
+                assert_eq!(
+                    (count("PUT"), count("POST"), count("DELETE")),
+                    (group, 1, 1)
+                );
+            } else {
+                outcome.expect("whole copy");
+                assert_eq!(
+                    (count("PUT"), count("POST"), count("DELETE")),
+                    (group * 2, 2, 0)
+                );
+            }
+        }
+    }
+
+    /// Greptile on #1752: the abort of a multipart copy's upload was taken for
+    /// done whatever the server answered. A refused one is an error, so a
+    /// checkpoint keeps the upload to abort later, and the copy says that
+    /// parts may remain; a 404 means that nothing does.
+    #[tokio::test]
+    async fn an_abort_the_server_refuses_is_told() {
+        use crate::providers::copy_stop::fixture;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Watch(std::sync::Arc<fixture::Seen>, AtomicBool);
+        impl ServerCopyObserver for Watch {
+            fn planned(&self, _: u64, _: Option<u64>) {}
+            fn object_done(&self, _: &str, _: Option<u64>) {}
+            fn should_stop(&self) -> bool {
+                self.0.count("PUT") > 0
+            }
+            fn unfinished_upload_remains(&self) {
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+        for (answer, remains) in [(204, false), (404, false), (403, true)] {
+            let (base, seen) = fixture::serve(move |request, _| {
+                if request.starts_with("POST") {
+                    return fixture::reply(
+                        200,
+                        "<InitiateMultipartUploadResult><UploadId>U1</UploadId></InitiateMultipartUploadResult>",
+                    );
+                }
+                if request.starts_with("DELETE") {
+                    return fixture::reply(answer, "");
+                }
+                fixture::reply(200, "<CopyPartResult><ETag>\"part\"</ETag></CopyPartResult>")
+            })
+            .await;
+            let mut provider = make_provider(Some(&base));
+            provider.connected = true;
+            let size = S3Provider::COPY_MULTIPART_PART_SIZE
+                * (provider.effective_upload_concurrency() as u64 * 2);
+            let watch = Watch(std::sync::Arc::clone(&seen), AtomicBool::new(false));
+            let outcome = provider
+                .server_side_copy_multipart("big", "copy", size, &HashMap::new(), &watch)
+                .await;
+            assert!(
+                matches!(outcome, Err(ProviderError::Cancelled)),
+                "{outcome:?}"
+            );
+            assert_eq!(watch.1.load(Ordering::SeqCst), remains, "{answer}");
+            let handle = MultipartHandle {
+                upload_id: "U1".to_string(),
+                remote_path: "/big".to_string(),
+            };
+            let aborted = provider.abort_multipart_upload(handle).await;
+            assert_eq!(aborted.is_err(), remains, "{answer}: {aborted:?}");
+        }
+    }
+
+    /// CodeRabbit on #1752: an `UploadId` can repeat the session token, and an
+    /// abort that never reaches the server names its URL in the error.
+    #[tokio::test]
+    async fn an_abort_that_is_not_answered_withholds_the_session_token() {
+        const TOKEN: &str = "tok-SECRET-123456";
+        let closed = crate::providers::http_retry::refusal::BoundRefusal::bind();
+        let mut provider = make_provider(Some(&format!("http://{}", closed.addr())));
+        provider.config.session_token = Some(secrecy::SecretString::from(TOKEN));
+        let error = provider
+            .abort_multipart_upload_internal("big", TOKEN)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("parts may remain"), "{error}");
+        assert!(error.contains("uploadId="), "{error}");
+        assert!(!error.contains(TOKEN), "{error}");
+    }
+
+    /// The values an event of a copy must not show: this session's token, and
+    /// nothing checkable once one it sent is no longer known.
+    #[test]
+    fn the_session_values_are_the_tokens_sent() {
+        let mut provider = make_provider(None);
+        assert_eq!(provider.session_values(), Some(Vec::new()));
+        provider.config.session_token = Some(secrecy::SecretString::from("tok/en=="));
+        assert_eq!(
+            provider.session_values(),
+            Some(vec!["tok/en==".to_string()])
+        );
+        provider.retired_session_tokens.lock().unwrap().lost = true;
+        assert_eq!(provider.session_values(), None);
+    }
+
+    /// A Stop while refused parts wait to be sent again sends none of them
+    /// again, and the abort of the upload is still repeated until it is taken.
+    #[tokio::test]
+    async fn a_stop_during_refused_parts_aborts_the_upload() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) = fixture::serve(|request, nth| {
+            if request.starts_with("POST") {
+                return fixture::reply(
+                    200,
+                    "<InitiateMultipartUploadResult><UploadId>U1</UploadId></InitiateMultipartUploadResult>",
+                );
+            }
+            let aborted = request.starts_with("DELETE") && nth > 1;
+            fixture::reply(if aborted { 204 } else { 429 }, "")
+        })
+        .await;
+        let mut provider = make_provider(Some(&base));
+        provider.connected = true;
+        let group = provider.effective_upload_concurrency();
+        let size = S3Provider::COPY_MULTIPART_PART_SIZE * (group as u64 * 2);
+        seen.stop_on(Some("PUT"));
+        let carried = HashMap::new();
+        let copy =
+            provider.server_side_copy_multipart("big", "copy", size, &carried, seen.as_ref());
+        let outcome = stoppable(seen.as_ref(), copy).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.count("partNumber=1&"), 1);
+        assert!(seen.count("PUT") <= group);
+        assert_eq!(seen.count("DELETE"), 2);
+    }
+
+    /// The parts of an upload go out on tasks of their own. A Stop while a
+    /// refused one waits to be sent again reaches it: the part is not sent
+    /// again and the upload is removed. Fastly's 408 has a wait of its own.
+    #[tokio::test]
+    async fn a_stop_during_a_refused_part_of_an_upload_removes_the_upload() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"contents").unwrap();
+        let path = file.path().to_str().unwrap();
+        for (fastly, refused) in [(false, 429), (true, 408)] {
+            let (base, seen) = fixture::serve(move |request, nth| {
+                if request.starts_with("POST") && request.contains("uploadId=") {
+                    return fixture::reply(200, "<CompleteMultipartUploadResult/>");
+                }
+                if request.starts_with("POST") {
+                    let id = "<UploadId>U1</UploadId>";
+                    let xml = format!(
+                        "<InitiateMultipartUploadResult>{id}</InitiateMultipartUploadResult>"
+                    );
+                    return fixture::reply(200, xml);
+                }
+                if request.starts_with("DELETE") {
+                    return fixture::reply(204, "");
+                }
+                let mut answer = fixture::reply(if nth == 1 { refused } else { 200 }, "");
+                let tag = axum::http::HeaderValue::from_static("\"e\"");
+                answer.headers_mut().insert("etag", tag);
+                answer
+            })
+            .await;
+            let mut provider = make_provider(Some(&base));
+            provider.connected = true;
+            provider.force_fastly = fastly;
+            for (stop_on, parts, removed) in [(None, 2, 0), (Some("partNumber=1"), 1, 1)] {
+                seen.stop_on(stop_on);
+                let upload = provider.upload_multipart_streaming("big.bin", path, 8, None, None);
+                let outcome = stoppable(seen.as_ref(), upload).await;
+                assert_eq!(seen.count("partNumber=1"), parts, "{refused}: {outcome:?}");
+                assert_eq!(seen.count("DELETE"), removed, "{refused}: {outcome:?}");
+                assert_eq!(outcome.is_ok(), stop_on.is_none(), "{outcome:?}");
+                assert_eq!(
+                    matches!(outcome, Err(ProviderError::Cancelled)),
+                    stop_on.is_some(),
+                    "{refused}: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// A Stop while the refused look at an object of a folder waits to be sent
+    /// again ends the walk as stopped, not as a partial copy, and that object
+    /// is not copied.
+    #[tokio::test]
+    async fn a_stop_during_a_refused_look_at_an_object_of_a_folder_is_a_stop() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) = fixture::serve(|request, _| {
+            if request.starts_with("HEAD /test-bucket/src/b.txt") {
+                return fixture::reply(429, "");
+            }
+            if request.starts_with("HEAD") {
+                let source = request.contains("/src/");
+                return fixture::reply(if source { 200 } else { 404 }, "");
+            }
+            if request.starts_with("PUT") {
+                return fixture::reply(
+                    200,
+                    r#"<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>"#,
+                );
+            }
+            let keys = if request.contains("prefix=src") {
+                "<Contents><Key>src/a.txt</Key><Size>1</Size></Contents>\
+                 <Contents><Key>src/b.txt</Key><Size>1</Size></Contents>"
+            } else {
+                ""
+            };
+            fixture::reply(
+                200,
+                format!(
+                    "<ListBucketResult><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>"
+                ),
+            )
+        })
+        .await;
+        let mut provider = make_provider(Some(&base));
+        provider.connected = true;
+        seen.stop_on(Some("HEAD /test-bucket/src/b.txt"));
+        let copy = provider.server_side_copy_observed("/src/", "/dst/", seen.as_ref());
+        let outcome = stoppable(seen.as_ref(), copy).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.count("PUT /test-bucket/dst/a.txt"), 1);
+        assert_eq!(seen.count("HEAD /test-bucket/src/b.txt"), 1);
+        assert_eq!(seen.count("PUT /test-bucket/dst/b.txt"), 0);
+    }
+
+    /// A server without CopyObject copies through this computer: a Stop
+    /// pressed during the download uploads nothing, for a rename (which
+    /// records its source) as for an object of a folder copy. Without a Stop
+    /// the same copy completes.
+    #[tokio::test]
+    async fn a_stop_during_the_download_of_a_refused_copy_uploads_nothing() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) = fixture::serve(|request, _| {
+            if request.contains("?tagging") {
+                return fixture::reply(501, "");
+            }
+            let source = request.contains("/src/a.txt");
+            if request.starts_with("HEAD") || (request.starts_with("GET") && source) {
+                if !source && !request.contains("/dst/a.txt") {
+                    return fixture::reply(404, "");
+                }
+                let get = request.starts_with("GET");
+                let mut answer = fixture::reply(200, if get { "hello" } else { "" });
+                for (name, value) in [
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                ] {
+                    let value = axum::http::HeaderValue::from_static(value);
+                    answer.headers_mut().insert(name, value);
+                }
+                return answer;
+            }
+            if request.starts_with("PUT") {
+                // The copy request has no body; the upload carries the bytes.
+                let upload = request.ends_with("hello");
+                return fixture::reply(if upload { 200 } else { 501 }, "");
+            }
+            let keys = if request.contains("prefix=src") {
+                "<Contents><Key>src/a.txt</Key><Size>5</Size></Contents>"
+            } else {
+                ""
+            };
+            fixture::reply(
+                200,
+                format!(
+                    "<ListBucketResult><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>"
+                ),
+            )
+        })
+        .await;
+        let mut provider = make_provider(Some(&base));
+        provider.connected = true;
+        for folder in [false, true] {
+            // The space ends the address: the look for tags is another request.
+            for stop in [Some("GET /test-bucket/src/a.txt "), None] {
+                seen.stop_on(stop);
+                let outcome = if folder {
+                    let copy = provider.server_side_copy_observed("/src/", "/dst/", seen.as_ref());
+                    stoppable(seen.as_ref(), copy).await
+                } else {
+                    let (from, to) = ("/src/a.txt", "/dst/a.txt");
+                    let copy = provider.server_side_copy_recorded(from, to, true, seen.as_ref());
+                    stoppable(seen.as_ref(), copy).await
+                };
+                let uploads = seen.count("PUT /test-bucket/dst/a.txt hello");
+                assert_eq!(seen.count("GET /test-bucket/src/a.txt "), 1, "{folder}");
+                if stop.is_some() {
+                    assert!(
+                        matches!(outcome, Err(ProviderError::Cancelled)),
+                        "{folder}: {outcome:?}"
+                    );
+                    assert_eq!(uploads, 0, "{folder}");
+                    assert!(provider.marker_source_validations.is_empty());
+                } else {
+                    assert!(outcome.is_ok(), "{folder}: {outcome:?}");
+                    assert_eq!(uploads, 1, "{folder}");
+                }
+            }
+            provider.marker_source_validations.clear();
+        }
+    }
+
+    /// The marker written in place of a refused copy waits for a HEAD first:
+    /// a Stop pressed during it writes no marker.
+    #[tokio::test]
+    async fn a_stop_during_the_check_of_an_empty_marker_writes_nothing() {
+        use crate::providers::copy_stop::fixture;
+        let (base, seen) = fixture::serve(|request, _| {
+            if request.contains("?tagging") {
+                return fixture::reply(501, "");
+            }
+            let mut answer = fixture::reply(200, "");
+            if request.starts_with("HEAD") {
+                for (name, value) in [("content-length", "0"), ("etag", "\"marker\"")] {
+                    let value = axum::http::HeaderValue::from_static(value);
+                    answer.headers_mut().insert(name, value);
+                }
+            }
+            answer
+        })
+        .await;
+        let mut provider = make_provider(Some(&base));
+        provider.connected = true;
+        for stop in [Some("HEAD /test-bucket/src/"), None] {
+            seen.stop_on(stop);
+            let outcome = provider
+                .copy_empty_marker_without_copy_object("src/", "dst/", true, seen.as_ref())
+                .await;
+            assert_eq!(outcome.is_ok(), stop.is_none(), "{outcome:?}");
+            assert_eq!(seen.count("PUT"), usize::from(stop.is_none()));
+            assert_eq!(
+                provider.marker_source_validations.is_empty(),
+                stop.is_some()
+            );
+        }
+    }
+
+    /// A file copied by download and upload is not sent again after a Stop
+    /// either, when S3 asked to slow down.
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_after_a_slowdown() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) = fixture::serve(|request, _| {
+            if request.starts_with("PUT") {
+                return fixture::reply(503, "<Error><Code>SlowDown</Code></Error>");
+            }
+            fixture::reply(404, "")
+        })
+        .await;
+        let mut provider = make_provider(Some(&base));
+        provider.connected = true;
+        let local = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(local.path(), b"contents").unwrap();
+        seen.stop_on(Some("PUT"));
+        let upload = provider.upload(local.path().to_str().unwrap(), "/a.txt", None);
+        let outcome = stoppable(seen.as_ref(), upload).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.count("PUT"), 1);
     }
 
     /// Coritan answers 404 NoSuchKey to a CopyObject from a folder marker,
@@ -15141,6 +19119,7 @@ mod tests {
     /// prefix, CopyObject copies the stored bytes, and a GET returns them.
     /// `refuse_copy` maps a source key to the status and body its CopyObject
     /// answers instead.
+    #[derive(Clone)]
     struct FolderBucket {
         objects: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
         log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -15722,14 +19701,19 @@ mod tests {
             provider.log_renamed_file("copy+delete", &from, &to),
             provider.log_renamed_file("Tigris rename, Copied", &from, &to),
             provider.log_renamed_folder(1, 1, &from, &to),
+            provider.log_copied_in_parts(&from[1..], &to[1..], 6 << 30, 2),
+            provider.log_filelu_rename_start(&from[1..], &to[1..]),
+            provider.log_rename_check(1, &to[1..], "found via list"),
+            provider.log_marker_not_read(StatusCode::FORBIDDEN, &from[1..]),
             provider.logged_url(&format!(
                 "http://127.0.0.1/test-bucket{from}?prefix=p-{TOKEN}%2F"
             )),
         ];
-        for line in &lines {
-            assert!(!line.contains(TOKEN), "{line}");
-            assert!(line.contains("p-[REDACTED]"), "{line}");
-        }
+        let shown: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains(TOKEN) || !line.contains("p-[REDACTED]"))
+            .collect();
+        assert!(shown.is_empty(), "{shown:#?}");
         // A token holding `/` and `+`: the request URL keeps the slash and
         // encodes the rest, a spelling neither raw nor fully encoded.
         const MIXED: &str = "SESSIONabc/def+TOKEN=";
@@ -15743,6 +19727,24 @@ mod tests {
         provider.config.session_token = Some(secrecy::SecretString::from("docs".to_string()));
         let url = provider.logged_url("http://127.0.0.1/test-bucket/docs/a.txt");
         assert!(url.contains("withheld"), "{url}");
+    }
+
+    /// The value every other log line shows in place of a key, a path or an
+    /// error; `url_text_guard` checks that each line asks for it.
+    #[tokio::test]
+    async fn a_logged_name_or_error_never_shows_a_sent_token() {
+        const TOKEN: &str = "SESSIONabc123token";
+        let (mut provider, _) = folder_bucket_with(&[], &[], FolderBucketQuirks::default()).await;
+        assert_eq!(provider.in_log("docs/a.txt"), "docs/a.txt");
+        provider.config.session_token = Some(secrecy::SecretString::from(TOKEN.to_string()));
+        let key = format!("p-{TOKEN}/a.txt");
+        assert_eq!(provider.in_log(&key), "p-[REDACTED]/a.txt");
+        let error = ProviderError::NetworkError(format!("GET http://127.0.0.1/b/{key} timed out"));
+        let shown = provider.in_log(&error);
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(shown.contains("timed out"), "{shown}");
+        provider.config.session_token = Some(secrecy::SecretString::from("docs".to_string()));
+        assert!(provider.in_log("docs/a.txt").contains("withheld"));
     }
 
     /// The same for a folder rename that stops on a listed key.
@@ -16032,7 +20034,7 @@ mod tests {
     async fn the_copy_dag_copies_an_s3_folder_server_side() {
         let (provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
         let handle =
-            crate::transfer_dag_single_file::CopyProviderHandle::Required(std::sync::Arc::new(
+            crate::transfer_dag_single_file::CopyProviderHandle::required(std::sync::Arc::new(
                 tokio::sync::Mutex::new(Box::new(provider) as Box<dyn StorageProvider>),
             ));
         let outcome = crate::transfer_dag_single_file::execute_copy_dag(
@@ -16056,6 +20058,423 @@ mod tests {
             "{:?}",
             bucket.log()
         );
+    }
+
+    /// What a server copy told its observer: the plans, the objects done in
+    /// order, and a Stop raised once `stop_after` objects are done.
+    #[derive(Default)]
+    struct RecordingCopyObserver {
+        planned: std::sync::Mutex<Vec<(u64, Option<u64>)>>,
+        done: std::sync::Mutex<Vec<(String, Option<u64>)>>,
+        abandoned: std::sync::atomic::AtomicUsize,
+        relayed: std::sync::atomic::AtomicUsize,
+        stop_after: Option<usize>,
+    }
+
+    impl RecordingCopyObserver {
+        fn stopping_after(objects: usize) -> Self {
+            Self {
+                stop_after: Some(objects),
+                ..Self::default()
+            }
+        }
+        fn planned(&self) -> Vec<(u64, Option<u64>)> {
+            self.planned.lock().unwrap().clone()
+        }
+        fn done_keys(&self) -> Vec<String> {
+            self.done
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect()
+        }
+    }
+
+    impl ServerCopyObserver for RecordingCopyObserver {
+        fn planned(&self, objects: u64, bytes: Option<u64>) {
+            self.planned.lock().unwrap().push((objects, bytes));
+        }
+        fn object_done(&self, key: &str, bytes: Option<u64>) {
+            self.done.lock().unwrap().push((key.to_string(), bytes));
+        }
+        fn should_stop(&self) -> bool {
+            self.stop_after
+                .is_some_and(|objects| self.done.lock().unwrap().len() >= objects)
+        }
+        fn count_abandoned(&self) {
+            self.abandoned
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn object_relayed(&self) {
+            self.relayed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A key the server refuses to copy for a capability reason goes through
+    /// download and upload inside the folder copy: still one object of the
+    /// plan, counted once, and the count is never withdrawn.
+    #[tokio::test]
+    async fn a_per_key_fallback_inside_a_folder_copy_counts_each_key_once() {
+        let (mut provider, bucket) = folder_bucket(
+            SOURCE_FOLDER,
+            &[(
+                "docs/sub/b.txt",
+                501,
+                "<Error><Code>NotImplemented</Code><Message>server-side copy not supported</Message></Error>",
+            )],
+        )
+        .await;
+        let observer = RecordingCopyObserver::default();
+        provider
+            .server_side_copy_observed("/docs", "/dest/docs", &observer)
+            .await
+            .expect("folder copy with one fallback");
+        assert_eq!(observer.planned(), [(3, None)], "{:?}", bucket.log());
+        assert_eq!(
+            observer.done_keys(),
+            ["docs/", "docs/a.txt", "docs/sub/b.txt"]
+        );
+        assert_eq!(
+            observer.abandoned.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        // CodeRabbit on #1752: the key that went through this computer is
+        // reported, so the end of the copy does not call it all server-side.
+        assert_eq!(
+            observer.relayed.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    /// External review F3: a folder that is only a gateway's zero-byte marker
+    /// is one object, by either spelling of its name.
+    #[tokio::test]
+    async fn an_empty_folder_marker_copy_reports_one_object() {
+        for (from, to) in [("/empty", "/dest/empty"), ("/empty/", "/dest/empty/")] {
+            let (mut provider, bucket) = folder_bucket_with(
+                &[("empty", b"")],
+                &[],
+                FolderBucketQuirks {
+                    directory_typed: vec!["empty".to_string()],
+                    ..FolderBucketQuirks::default()
+                },
+            )
+            .await;
+            let observer = RecordingCopyObserver::default();
+            provider
+                .server_side_copy_observed(from, to, &observer)
+                .await
+                .expect("marker copy");
+            assert!(
+                bucket.get("dest/empty").is_some(),
+                "{from}: {:?}",
+                bucket.log()
+            );
+            assert_eq!(observer.planned(), [(1, Some(0))], "{from}");
+            assert_eq!(observer.done_keys(), ["empty"], "{from}");
+        }
+    }
+
+    /// External review F2: a file the server refuses to copy goes through
+    /// download and upload in the copy DAG. The count the native attempt
+    /// planned is withdrawn, so the GUI does not show 0 of 1 at the end.
+    #[tokio::test]
+    async fn the_copy_dag_withdraws_the_count_when_it_falls_back_to_a_local_copy() {
+        let (provider, bucket) = folder_bucket(
+            SOURCE_FOLDER,
+            &[(
+                "docs/a.txt",
+                501,
+                "<Error><Code>NotImplemented</Code><Message>server-side copy not supported</Message></Error>",
+            )],
+        )
+        .await;
+        let observer = std::sync::Arc::new(RecordingCopyObserver::default());
+        let handle =
+            crate::transfer_dag_single_file::CopyProviderHandle::required(std::sync::Arc::new(
+                tokio::sync::Mutex::new(Box::new(provider) as Box<dyn StorageProvider>),
+            ))
+            .with_server_copy_observer(std::sync::Arc::clone(&observer) as _);
+        let outcome = crate::transfer_dag_single_file::execute_copy_dag(
+            handle,
+            "/docs/a.txt".to_string(),
+            "/dest/a.txt".to_string(),
+            std::sync::Arc::new(crate::transfer_dag::NoopDagObserver),
+        )
+        .await
+        .expect("copy through download and upload");
+        assert!(
+            matches!(
+                outcome.decision,
+                crate::transfer_dag_single_file::CopyDecision::DownloadUpload { .. }
+            ),
+            "{:?}",
+            outcome.decision
+        );
+        assert_eq!(bucket.get("dest/a.txt").as_deref(), Some(&b"alpha"[..]));
+        assert_eq!(observer.planned(), [(1, Some(5))]);
+        assert!(observer.done_keys().is_empty());
+        assert_eq!(
+            observer.abandoned.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    /// #1633 follow-up: a folder copy announces its keys once, then reports
+    /// each one after the server confirmed it, in the order it copies them.
+    #[tokio::test]
+    async fn server_copy_of_a_folder_reports_its_plan_and_every_key() {
+        let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+        let observer = RecordingCopyObserver::default();
+        provider
+            .server_side_copy_observed("/docs", "/dest/docs", &observer)
+            .await
+            .expect("folder copy");
+        assert_eq!(observer.planned(), [(3, None)], "{:?}", bucket.log());
+        assert_eq!(
+            observer.done_keys(),
+            ["docs/", "docs/a.txt", "docs/sub/b.txt"],
+            "{:?}",
+            bucket.log()
+        );
+        assert_eq!(
+            bucket
+                .log()
+                .iter()
+                .filter(|r| r.starts_with("COPY"))
+                .count(),
+            3,
+            "{:?}",
+            bucket.log()
+        );
+    }
+
+    /// A Stop between keys copies exactly the keys before it, answers
+    /// Cancelled (not a capability refusal a fallback would retry), and
+    /// leaves the source whole.
+    #[tokio::test]
+    async fn a_stop_halts_a_folder_copy_between_keys_and_keeps_the_source() {
+        let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+        let observer = RecordingCopyObserver::stopping_after(2);
+        let err = provider
+            .server_side_copy_observed("/docs", "/dest/docs", &observer)
+            .await
+            .expect_err("stopped copy");
+        assert!(matches!(err, ProviderError::Cancelled), "{err:?}");
+        assert!(!crate::copy_fallback::should_attempt_copy_fallback(&err));
+        assert_eq!(observer.done_keys(), ["docs/", "docs/a.txt"]);
+        let keys = bucket.keys();
+        assert!(keys.contains(&"dest/docs/".to_string()), "{keys:?}");
+        assert!(keys.contains(&"dest/docs/a.txt".to_string()), "{keys:?}");
+        assert!(
+            !keys.contains(&"dest/docs/sub/b.txt".to_string()),
+            "{keys:?}"
+        );
+        for source in ["docs/", "docs/a.txt", "docs/sub/b.txt"] {
+            assert!(keys.contains(&source.to_string()), "{source}: {keys:?}");
+        }
+        let log = bucket.log();
+        assert_eq!(
+            log.iter().filter(|r| r.starts_with("COPY")).count(),
+            2,
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|r| r.starts_with("DELETE")), "{log:?}");
+    }
+
+    /// A Stop raised before the copy began copies nothing.
+    #[tokio::test]
+    async fn a_stop_before_the_first_key_copies_nothing() {
+        let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+        let observer = RecordingCopyObserver::stopping_after(0);
+        let err = provider
+            .server_side_copy_observed("/docs/", "/dest/docs/", &observer)
+            .await
+            .expect_err("stopped copy");
+        assert!(matches!(err, ProviderError::Cancelled), "{err:?}");
+        assert_eq!(observer.planned(), [(3, None)]);
+        assert!(observer.done_keys().is_empty());
+        assert!(
+            !bucket.log().iter().any(|r| r.starts_with("COPY")),
+            "{:?}",
+            bucket.log()
+        );
+    }
+
+    /// CodeRabbit on #1752: a Stop raised before a one-object copy starts
+    /// copies nothing, for a file and for an empty folder marker by either
+    /// spelling (slashless directory object, trailing-slash folder path).
+    #[tokio::test]
+    async fn a_stop_before_a_file_or_marker_copy_copies_nothing() {
+        let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+        let observer = RecordingCopyObserver::stopping_after(0);
+        let err = provider
+            .server_side_copy_observed("/docs/a.txt", "/dest/a.txt", &observer)
+            .await
+            .expect_err("stopped file copy");
+        assert!(matches!(err, ProviderError::Cancelled), "{err:?}");
+        assert!(
+            !bucket.log().iter().any(|r| r.starts_with("COPY")),
+            "{:?}",
+            bucket.log()
+        );
+
+        for from in ["/empty", "/empty/"] {
+            let (mut provider, bucket) = folder_bucket_with(
+                &[("empty", b"")],
+                &[],
+                FolderBucketQuirks {
+                    directory_typed: vec!["empty".to_string()],
+                    ..FolderBucketQuirks::default()
+                },
+            )
+            .await;
+            let observer = RecordingCopyObserver::stopping_after(0);
+            let err = provider
+                .server_side_copy_observed(from, "/dest/empty", &observer)
+                .await
+                .expect_err("stopped marker copy");
+            assert!(matches!(err, ProviderError::Cancelled), "{from}: {err:?}");
+            assert!(
+                bucket.get("dest/empty").is_none(),
+                "{from}: {:?}",
+                bucket.log()
+            );
+        }
+    }
+
+    /// Stops once the bucket has been asked `request`: the Stop arrives while
+    /// that request is being answered.
+    struct StopAtRequest(FolderBucket, &'static str);
+
+    impl ServerCopyObserver for StopAtRequest {
+        fn planned(&self, _: u64, _: Option<u64>) {}
+        fn object_done(&self, _: &str, _: Option<u64>) {}
+        fn should_stop(&self) -> bool {
+            self.0.log().iter().any(|request| request == self.1)
+        }
+    }
+
+    /// CodeRabbit on #1752: a Stop pressed while the destination of an empty
+    /// folder is being looked at copies no marker and is not a success.
+    #[tokio::test]
+    async fn a_stop_during_the_destination_check_copies_no_marker() {
+        for from in ["/empty", "/empty/"] {
+            let (mut provider, bucket) = folder_bucket_with(
+                &[("empty", b"")],
+                &[],
+                FolderBucketQuirks {
+                    directory_typed: vec!["empty".to_string()],
+                    ..FolderBucketQuirks::default()
+                },
+            )
+            .await;
+            let observer = StopAtRequest(bucket.clone(), "LIST dest/empty");
+            let outcome = provider
+                .server_side_copy_observed(from, "/dest/empty", &observer)
+                .await;
+            assert!(
+                matches!(outcome, Err(ProviderError::Cancelled)),
+                "{from}: {outcome:?}"
+            );
+            assert!(bucket.get("dest/empty").is_none(), "{:?}", bucket.log());
+        }
+    }
+
+    /// The same class inside the folder walk: a Stop during the HEAD of a
+    /// key, its refusal, or the download that replaces a refused copy writes
+    /// nothing of that key.
+    #[tokio::test]
+    async fn a_stop_while_a_key_is_handled_writes_nothing_of_it() {
+        let refused = (
+            "docs/sub/b.txt",
+            501,
+            "<Error><Code>NotImplemented</Code><Message>server-side copy not supported</Message></Error>",
+        );
+        let next = [
+            ("HEAD docs/sub/b.txt", "COPY docs/sub/b.txt"),
+            (
+                "COPY docs/sub/b.txt -> dest/docs/sub/b.txt",
+                "GET docs/sub/b.txt",
+            ),
+            ("GET docs/sub/b.txt", "PUT dest/docs/sub/b.txt"),
+        ];
+        for (stop_at, never) in next {
+            let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[refused]).await;
+            let observer = StopAtRequest(bucket.clone(), stop_at);
+            let outcome = provider
+                .server_side_copy_observed("/docs", "/dest/docs", &observer)
+                .await;
+            assert!(
+                matches!(outcome, Err(ProviderError::Cancelled)),
+                "{stop_at}: {outcome:?}"
+            );
+            let log = bucket.log();
+            assert!(log.iter().any(|r| r == stop_at), "{stop_at}: {log:?}");
+            assert!(
+                !log.iter().any(|r| r.starts_with(never)),
+                "{stop_at}: {log:?}"
+            );
+        }
+    }
+
+    /// A file is one object of its HEAD size.
+    #[tokio::test]
+    async fn server_copy_of_a_file_reports_one_object_of_its_size() {
+        let (mut provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+        let observer = RecordingCopyObserver::default();
+        provider
+            .server_side_copy_observed("/docs/a.txt", "/dest/a.txt", &observer)
+            .await
+            .expect("file copy");
+        assert_eq!(observer.planned(), [(1, Some(5))], "{:?}", bucket.log());
+        assert_eq!(
+            observer.done.lock().unwrap().clone(),
+            [("docs/a.txt".to_string(), Some(5))]
+        );
+    }
+
+    /// The GUI path: the observer installed on the copy DAG's handle reaches
+    /// the S3 folder copy, and a Stop through it ends the DAG as Cancelled
+    /// with no download-and-upload fallback.
+    #[tokio::test]
+    async fn the_copy_dag_reports_and_stops_an_s3_folder_copy() {
+        for stop_after in [None, Some(1)] {
+            let (provider, bucket) = folder_bucket(SOURCE_FOLDER, &[]).await;
+            let observer = std::sync::Arc::new(match stop_after {
+                Some(objects) => RecordingCopyObserver::stopping_after(objects),
+                None => RecordingCopyObserver::default(),
+            });
+            let handle =
+                crate::transfer_dag_single_file::CopyProviderHandle::required(std::sync::Arc::new(
+                    tokio::sync::Mutex::new(Box::new(provider) as Box<dyn StorageProvider>),
+                ))
+                .with_server_copy_observer(std::sync::Arc::clone(&observer) as _);
+            let outcome = crate::transfer_dag_single_file::execute_copy_dag(
+                handle,
+                "/docs".to_string(),
+                "/dest/docs".to_string(),
+                std::sync::Arc::new(crate::transfer_dag::NoopDagObserver),
+            )
+            .await;
+            assert_eq!(observer.planned(), [(3, None)], "{:?}", bucket.log());
+            let log = bucket.log();
+            assert!(!log.iter().any(|r| r.starts_with("GET docs")), "{log:?}");
+            match stop_after {
+                None => {
+                    outcome.expect("copy DAG");
+                    assert_eq!(observer.done_keys().len(), 3);
+                }
+                Some(objects) => {
+                    let err = outcome.expect_err("stopped copy DAG");
+                    assert!(matches!(err, ProviderError::Cancelled), "{err:?}");
+                    assert_eq!(observer.done_keys().len(), objects);
+                    assert!(bucket.get("dest/docs/sub/b.txt").is_none(), "{log:?}");
+                }
+            }
+        }
     }
 
     /// A copy (not a rename) through the fallback writes the destination
@@ -16394,8 +20813,12 @@ mod tests {
                                 } else {
                                     "200 OK"
                                 };
+                                let body = match copy_source {
+                                    Some(_) => "<CopyObjectResult/>".to_string(),
+                                    None => String::new(),
+                                };
                                 let out = stream.get_mut();
-                                out.write_all(answer(status, String::new(), "").as_bytes())
+                                out.write_all(answer(status, body, "").as_bytes())
                                     .await
                                     .unwrap();
                             }
@@ -16547,6 +20970,21 @@ mod tests {
         MemObjects,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) {
+        provider_on_memory_bucket_as(objects, false).await
+    }
+
+    /// [`provider_on_memory_bucket`], or with `dosya` one that treats folders
+    /// (keys that end in `/`) as the Dosya gateway did on 2026-12-22: they
+    /// are in no listing, HEAD finds them, a DELETE answers 204 and keeps
+    /// them, and a file is listed as `name/` for the prefix `name/`.
+    async fn provider_on_memory_bucket_as(
+        objects: &[(&str, &str)],
+        dosya: bool,
+    ) -> (
+        S3Provider,
+        MemObjects,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         use std::sync::{Arc, Mutex};
         let bucket: MemObjects = Arc::new(Mutex::new(
             objects
@@ -16607,8 +21045,14 @@ mod tests {
                                 .get("continuation-token")
                                 .and_then(|t| t.parse().ok())
                                 .unwrap_or(0);
-                            let matching: Vec<&String> =
-                                store.keys().filter(|k| k.starts_with(&prefix)).collect();
+                            let mut matching: Vec<&String> = store
+                                .keys()
+                                .filter(|k| k.starts_with(&prefix) && !(dosya && k.ends_with('/')))
+                                .collect();
+                            let file = prefix.strip_suffix('/');
+                            if dosya && file.is_some_and(|file| store.contains_key(file)) {
+                                matching.insert(0, &prefix);
+                            }
                             let page: Vec<&&String> =
                                 matching.iter().skip(skip).take(max).collect();
                             let truncated = skip + page.len() < matching.len();
@@ -16666,7 +21110,9 @@ mod tests {
                             reply(200, &[], b"<CopyObjectResult></CopyObjectResult>".to_vec())
                         }
                         "DELETE" => {
-                            store.remove(&key);
+                            if !(dosya && key.ends_with('/')) {
+                                store.remove(&key);
+                            }
                             reply(204, &[], Vec::new())
                         }
                         _ => reply(405, &[], Vec::new()),
@@ -16680,7 +21126,1166 @@ mod tests {
         });
         let mut provider = make_provider(Some(&format!("http://{addr}")));
         provider.connected = true;
+        provider.force_dosya = dosya;
         (provider, bucket, log)
+    }
+
+    /// Status, headers and body of an answer of a [`scripted_s3`].
+    type ScriptedAnswer = (u16, Vec<(&'static str, &'static str)>, &'static str);
+
+    /// One request a [`scripted_s3`] received.
+    #[derive(Debug, Clone)]
+    struct ScriptedRequest {
+        line: String,
+        headers: HashMap<String, String>,
+    }
+
+    /// A path-style S3 double for `test-bucket` that answers each request,
+    /// given as `METHOD key?query`, with what `answer` returns: a status,
+    /// headers and a body. Returns the provider and the requests.
+    async fn scripted_s3(
+        answer: impl Fn(&str) -> ScriptedAnswer + Clone + Send + Sync + 'static,
+    ) -> (S3Provider, Arc<std::sync::Mutex<Vec<ScriptedRequest>>>) {
+        let log: Arc<std::sync::Mutex<Vec<ScriptedRequest>>> = Arc::default();
+        let seen = Arc::clone(&log);
+        let app =
+            axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
+                let (seen, answer) = (Arc::clone(&seen), answer.clone());
+                async move {
+                    let target = req.uri().to_string();
+                    let line = format!(
+                        "{} {}",
+                        req.method(),
+                        target
+                            .trim_start_matches("/test-bucket")
+                            .trim_start_matches('/')
+                    );
+                    let headers = req
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
+                        .collect();
+                    // The answer goes out once the whole request is in.
+                    let _ = axum::body::to_bytes(req.into_body(), 1 << 20).await;
+                    seen.lock().unwrap().push(ScriptedRequest {
+                        line: line.clone(),
+                        headers,
+                    });
+                    let (status, headers, body) = answer(&line);
+                    let mut response = axum::http::Response::builder().status(status);
+                    for (name, value) in headers {
+                        response = response.header(name, value);
+                    }
+                    response.body(axum::body::Body::from(body)).unwrap()
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        (provider, log)
+    }
+
+    /// Review A1: a rename without CopyObject deletes its source, so the copy
+    /// carries the type, the metadata, the original time and the tags.
+    #[tokio::test]
+    async fn a_copy_by_transfer_keeps_the_type_the_metadata_and_the_tags() {
+        let (mut provider, log) = scripted_s3(|line| match line {
+            "HEAD src.md" | "GET src.md" => (
+                200,
+                vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    ("content-type", "text/markdown"),
+                    ("cache-control", "no-cache"),
+                    ("x-amz-meta-mtime", "1600000000.5"),
+                    ("x-amz-meta-owner", "ale"),
+                    ("x-amz-tagging-count", "1"),
+                ],
+                if line.starts_with("GET") { "hello" } else { "" },
+            ),
+            "GET src.md?tagging=" => (
+                200,
+                vec![],
+                "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>",
+            ),
+            "HEAD dst.bin" => (
+                200,
+                vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    ("x-amz-tagging-count", "1"),
+                ],
+                "",
+            ),
+            _ => (200, vec![], ""),
+        })
+        .await;
+        provider
+            .copy_by_transfer("/src.md", "/dst.bin", 5, &NoopServerCopyObserver)
+            .await
+            .expect("copy");
+        let log = log.lock().unwrap().clone();
+        let put = log
+            .iter()
+            .find(|r| r.line == "PUT dst.bin")
+            .unwrap_or_else(|| panic!("no upload: {log:?}"));
+        for (name, value) in [
+            ("content-type", "text/markdown"),
+            ("cache-control", "no-cache"),
+            ("x-amz-meta-mtime", "1600000000.5"),
+            ("x-amz-meta-owner", "ale"),
+            ("x-amz-tagging", "team=blue"),
+        ] {
+            assert_eq!(put.headers.get(name).map(String::as_str), Some(value));
+        }
+        // Only the upload writes: by then the key may be another client's.
+        let written: Vec<&str> = log
+            .iter()
+            .map(|r| r.line.as_str())
+            .filter(|line| !line.starts_with("HEAD") && !line.starts_with("GET"))
+            .collect();
+        assert_eq!(written, ["PUT dst.bin"]);
+    }
+
+    /// CodeRabbit on #1771: a server can take the tags sent with an upload and
+    /// store none, or not all: the copy is then not whole and the source stays.
+    #[tokio::test]
+    async fn a_rename_by_transfer_whose_copy_shows_other_tags_keeps_its_source() {
+        for shown in [None, Some("0"), Some("1")] {
+            let (mut provider, log) = scripted_s3(move |line| {
+                let head = |count: Option<&'static str>| {
+                    let mut headers = vec![
+                        ("content-length", "5"),
+                        ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    ];
+                    headers.extend(count.map(|count| ("x-amz-tagging-count", count)));
+                    headers
+                };
+                match line {
+                    "HEAD src.md" => (200, head(Some("2")), ""),
+                    "GET src.md" => (200, head(Some("2")), "hello"),
+                    "GET src.md?tagging=" => (
+                        200,
+                        vec![],
+                        "<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag>\
+                         <Tag><Key>b</Key><Value>2</Value></Tag></TagSet></Tagging>",
+                    ),
+                    "HEAD dst.md" => (200, head(shown), ""),
+                    _ => (200, vec![], ""),
+                }
+            })
+            .await;
+            let copied = provider
+                .copy_by_transfer("/src.md", "/dst.md", 5, &NoopServerCopyObserver)
+                .await;
+            let message = copied.expect_err("tags are missing").to_string();
+            assert!(message.contains("does not show its tags"), "{message}");
+            assert!(message.contains("source is kept"), "{message}");
+            // Nothing is recorded for a delete of the source.
+            assert!(provider.marker_source_validations.is_empty(), "{shown:?}");
+            let log = log.lock().unwrap().clone();
+            assert!(!log.iter().any(|r| r.line.starts_with("DELETE")), "{log:?}");
+        }
+    }
+
+    /// A source without tags sends the requests it always did, and no tags:
+    /// on a server that counts none, or on a vendor that has none.
+    #[tokio::test]
+    async fn a_copy_by_transfer_without_tags_asks_and_sends_none() {
+        for count in [None, Some("0")] {
+            let (mut provider, log) = scripted_s3(move |line| {
+                let mut headers = vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                ];
+                headers.extend(count.map(|count| ("x-amz-tagging-count", count)));
+                match line {
+                    "HEAD src.md" | "HEAD dst.md" => (200, headers, ""),
+                    "GET src.md" => (200, headers, "hello"),
+                    _ => (200, vec![], ""),
+                }
+            })
+            .await;
+            provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+                server_copy: count.is_some(),
+                ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+            });
+            provider
+                .copy_by_transfer("/src.md", "/dst.md", 5, &NoopServerCopyObserver)
+                .await
+                .expect("copy");
+            let log = log.lock().unwrap().clone();
+            let lines: Vec<&str> = log.iter().map(|r| r.line.as_str()).collect();
+            assert_eq!(
+                lines,
+                ["HEAD src.md", "GET src.md", "PUT dst.md", "HEAD dst.md"],
+                "{count:?}"
+            );
+            assert!(!log[2].headers.contains_key("x-amz-tagging"), "{count:?}");
+        }
+    }
+
+    /// A rename on a server that refuses CopyObject and counts no tags in
+    /// HEAD: `answer` is what it says when asked for the tags of `src.md`.
+    async fn rename_without_a_tag_count(
+        answer: (u16, &'static str),
+    ) -> (Result<(), ProviderError>, Vec<String>) {
+        let copied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut provider, log) = scripted_s3(move |line| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let found = || {
+                vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                ]
+            };
+            match line {
+                "GET src.md?tagging=" => (answer.0, vec![], answer.1),
+                "HEAD src.md" => (200, found(), ""),
+                "GET src.md" => (200, found(), "hello"),
+                "HEAD dst.md" if copied.load(SeqCst) => (200, found(), ""),
+                "HEAD dst.md" => (404, vec![], ""),
+                // The first PUT is the CopyObject, the second the upload.
+                "PUT dst.md" if !copied.swap(true, SeqCst) => {
+                    (501, vec![], "<Error><Code>NotImplemented</Code></Error>")
+                }
+                "DELETE src.md" => (204, vec![], ""),
+                line if line.starts_with("GET ?") => (
+                    200,
+                    vec![],
+                    "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+                ),
+                _ => (200, vec![], ""),
+            }
+        })
+        .await;
+        let renamed = provider.rename("/src.md", "/dst.md").await;
+        let log = log.lock().unwrap().iter().map(|r| r.line.clone()).collect();
+        (renamed, log)
+    }
+
+    /// Without CopyObject and without a tag count, the rename asks once for
+    /// the tags: it goes on only when the server says there are none.
+    #[tokio::test]
+    async fn a_rename_by_transfer_goes_on_when_the_server_says_there_are_no_tags() {
+        for answer in [
+            (200, "<Tagging><TagSet></TagSet></Tagging>"),
+            (200, "<Tagging><TagSet/></Tagging>"),
+            (404, "<Error><Code>NoSuchTagSet</Code></Error>"),
+            (400, "<Error><Code>NotImplemented</Code></Error>"),
+            (501, ""),
+            (405, ""),
+            (400, "<Error><Code>MethodNotAllowed</Code></Error>"),
+        ] {
+            let (renamed, log) = rename_without_a_tag_count(answer).await;
+            assert!(renamed.is_ok(), "{answer:?}: {renamed:?} {log:?}");
+            assert!(log.iter().any(|l| l == "DELETE src.md"), "{answer:?}");
+            let asked = log.iter().filter(|l| *l == "GET src.md?tagging=");
+            assert_eq!(asked.count(), 1, "{answer:?}: {log:?}");
+        }
+    }
+
+    /// Tags the server keeps but does not count would be lost with the
+    /// source: the rename is refused before anything is written.
+    #[tokio::test]
+    async fn a_rename_by_transfer_is_refused_when_uncounted_tags_are_found() {
+        let (renamed, log) = rename_without_a_tag_count((
+            200,
+            "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>",
+        ))
+        .await;
+        let message = renamed.expect_err("tags would be lost").to_string();
+        assert!(message.contains("src.md has tags"), "{message}");
+        // Of this file only: in a folder, others may be copied already.
+        assert!(message.contains("this file was not copied"), "{message}");
+        assert_only_the_refused_copy_was_written(&log);
+    }
+
+    /// An answer that says nothing about tags is not "no tags": no rights, a
+    /// server error, or the object itself in place of its tags.
+    #[tokio::test]
+    async fn a_rename_by_transfer_is_refused_when_the_tags_cannot_be_read() {
+        for answer in [
+            (403, "<Error><Code>AccessDenied</Code></Error>"),
+            (404, "<Error><Code>NoSuchKey</Code></Error>"),
+            (400, "<Error><Code>InvalidRequest</Code></Error>"),
+            // A 5xx that is not sent again, so the test does not wait.
+            (505, "<Error><Code>InternalError</Code></Error>"),
+            (200, "hello"),
+            (200, ""),
+        ] {
+            let (renamed, log) = rename_without_a_tag_count(answer).await;
+            let message = renamed.expect_err("nothing is known").to_string();
+            assert!(message.contains("did not say whether"), "{message}");
+            assert!(message.contains("this file was not copied"), "{message}");
+            assert!(message.contains(&format!("HTTP {}", answer.0)), "{message}");
+            assert_only_the_refused_copy_was_written(&log);
+        }
+    }
+
+    /// The marker of a folder is written anew on such a server, so tags on it
+    /// would be lost as well: its rename is refused too.
+    #[tokio::test]
+    async fn a_marker_with_uncounted_tags_is_not_written_anew_by_a_rename() {
+        const TAGS: &str =
+            "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>";
+        for (answer, written) in [(TAGS, false), ("<Tagging><TagSet/></Tagging>", true)] {
+            let (mut provider, log) = scripted_s3(move |line| match line {
+                "HEAD src/" => (
+                    200,
+                    vec![("content-length", "0"), ("etag", "\"marker\"")],
+                    "",
+                ),
+                "GET src/?tagging=" => (200, vec![], answer),
+                _ => (200, vec![], ""),
+            })
+            .await;
+            let copied = provider
+                .copy_empty_marker_without_copy_object(
+                    "src/",
+                    "dst/",
+                    true,
+                    &NoopServerCopyObserver,
+                )
+                .await;
+            assert_eq!(copied.is_ok(), written, "{copied:?}");
+            let log = log.lock().unwrap().clone();
+            let puts = log.iter().filter(|r| r.line == "PUT dst/").count();
+            assert_eq!(puts, usize::from(written), "{log:?}");
+        }
+    }
+
+    fn assert_only_the_refused_copy_was_written(log: &[String]) {
+        let writes: Vec<&String> = log
+            .iter()
+            .filter(|l| !l.starts_with("GET") && !l.starts_with("HEAD"))
+            .collect();
+        assert_eq!(writes, ["PUT dst.md"], "{log:?}");
+    }
+
+    /// A server with an object of 6 GiB that has headers, metadata and tags,
+    /// and drops the tags of a copy named `untagged`.
+    fn a_large_tagged_object(line: &str) -> ScriptedAnswer {
+        match line {
+            "HEAD big.bin" => (
+                200,
+                vec![
+                    ("content-length", "6442450944"),
+                    ("etag", "\"src-1\""),
+                    ("last-modified", "Sun, 20 Dec 2026 09:59:00 GMT"),
+                    ("content-type", "video/mp4"),
+                    ("cache-control", "no-cache"),
+                    ("content-disposition", "attachment"),
+                    ("x-amz-meta-mtime", "1600000000.5"),
+                    ("x-amz-meta-owner", "ale"),
+                    ("x-amz-tagging-count", "1"),
+                ],
+                "",
+            ),
+            "GET big.bin?tagging=" => (
+                200,
+                vec![],
+                "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>",
+            ),
+            "HEAD untagged.bin" => (
+                200,
+                vec![("content-length", "6442450944"), ("etag", "\"copy-1\"")],
+                "",
+            ),
+            // The copy, looked for only after it is made: whether the name is
+            // free is asked with a listing.
+            line if line.starts_with("HEAD ") => (
+                200,
+                vec![
+                    ("content-length", "6442450944"),
+                    ("etag", "\"copy-1\""),
+                    ("x-amz-tagging-count", "1"),
+                ],
+                "",
+            ),
+            line if line.starts_with("GET ") => (200, vec![], "<ListBucketResult/>"),
+            line if line.ends_with("?uploads=") => (
+                200,
+                vec![],
+                "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>",
+            ),
+            line if line.contains("partNumber=") => (
+                200,
+                vec![],
+                "<CopyPartResult><ETag>\"part\"</ETag></CopyPartResult>",
+            ),
+            line if line.starts_with("POST ") => {
+                (200, vec![], "<CompleteMultipartUploadResult/>")
+            }
+            line if line.starts_with("DELETE ") => (204, vec![], ""),
+            _ => (200, vec![], ""),
+        }
+    }
+
+    /// Past 5 GiB the copy is made in parts, which carry nothing of the
+    /// source: a rename then deleted the only object with its metadata, its
+    /// headers and its tags. They are sent with the copy, by a rename and by a
+    /// plain copy, and no second request writes the tags.
+    #[tokio::test]
+    async fn a_copy_in_parts_keeps_the_headers_the_metadata_and_the_tags() {
+        for renames in [true, false] {
+            let (mut provider, log) = scripted_s3(a_large_tagged_object).await;
+            let outcome = match renames {
+                true => provider.rename("/big.bin", "/moved.bin").await,
+                false => provider.server_side_copy("/big.bin", "/moved.bin").await,
+            };
+            let log = log.lock().unwrap().clone();
+            outcome.unwrap_or_else(|e| panic!("rename {renames}: {e}: {log:?}"));
+            let begun = log
+                .iter()
+                .find(|r| r.line == "POST moved.bin?uploads=")
+                .unwrap_or_else(|| panic!("no copy in parts: {log:?}"));
+            for (name, value) in [
+                ("content-type", "video/mp4"),
+                ("cache-control", "no-cache"),
+                ("content-disposition", "attachment"),
+                ("x-amz-meta-mtime", "1600000000.5"),
+                ("x-amz-meta-owner", "ale"),
+                ("x-amz-tagging", "team=blue"),
+            ] {
+                assert_eq!(
+                    begun.headers.get(name).map(String::as_str),
+                    Some(value),
+                    "rename {renames}: {name}"
+                );
+            }
+            let at = |line: &str| log.iter().position(|r| r.line == line);
+            assert_eq!(at("PUT moved.bin?tagging="), None, "{log:?}");
+            let checked = at("HEAD moved.bin");
+            assert!(checked.is_some(), "rename {renames}: {log:?}");
+            let deleted = at("DELETE big.bin");
+            assert_eq!(deleted.is_some(), renames, "{log:?}");
+            assert!(!renames || checked < deleted, "{log:?}");
+        }
+    }
+
+    /// Tags the server drops would be lost with the source, so a rename keeps
+    /// it, and says that the copy is there.
+    #[tokio::test]
+    async fn a_large_rename_whose_tags_are_dropped_keeps_its_source() {
+        let (mut provider, log) = scripted_s3(a_large_tagged_object).await;
+        let error = provider
+            .rename("/big.bin", "/untagged.bin")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("does not show its tags there"), "{error}");
+        let log = log.lock().unwrap().clone();
+        assert!(
+            log.iter().any(|r| r.line == "POST untagged.bin?uploads="),
+            "{log:?}"
+        );
+        assert!(
+            !log.iter().any(|r| r.line.starts_with("DELETE ")),
+            "{log:?}"
+        );
+    }
+
+    /// The check of the tags after a large copy gets no answer that says
+    /// anything: the copy is made, so a plain copy is done, and a rename keeps
+    /// its source. Tags the server shows it dropped are an error for both.
+    #[tokio::test]
+    async fn a_large_copy_whose_tags_cannot_be_checked_is_done() {
+        for (renames, to, done) in [
+            (false, "/unread.bin", true),
+            (true, "/unread.bin", false),
+            (false, "/untagged.bin", false),
+        ] {
+            let case = format!("rename {renames}, {to}");
+            let (mut provider, log) = scripted_s3(|line| match line {
+                "HEAD unread.bin" => (403, vec![], ""),
+                line => a_large_tagged_object(line),
+            })
+            .await;
+            let outcome = match renames {
+                true => provider.rename("/big.bin", to).await,
+                false => provider.server_side_copy("/big.bin", to).await,
+            };
+            let log = log.lock().unwrap().clone();
+            assert_eq!(outcome.is_ok(), done, "{case}: {outcome:?}");
+            let read = format!("HEAD {}", to.trim_start_matches('/'));
+            assert!(log.iter().any(|r| r.line == read), "{case}: {log:?}");
+            assert!(
+                !log.iter().any(|r| r.line.starts_with("DELETE ")),
+                "{case}: {log:?}"
+            );
+        }
+    }
+
+    /// Where the HEAD does not count tags, a large rename asks for them before
+    /// it writes: it goes on when there are none, and is refused when there
+    /// are, or when the answer does not tell. A plain copy deletes nothing and
+    /// does not ask.
+    #[tokio::test]
+    async fn a_large_rename_asks_for_tags_that_are_not_counted() {
+        const NONE: &str = "<Tagging><TagSet/></Tagging>";
+        const ONE: &str =
+            "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>";
+        for (renames, status, body, goes_on) in [
+            (true, 200, NONE, true),
+            (true, 501, "", true),
+            (true, 200, ONE, false),
+            (true, 403, "", false),
+            (false, 403, "", true),
+        ] {
+            let case = format!("rename {renames}, HTTP {status} {body}");
+            let (mut provider, log) = scripted_s3(move |line| match line {
+                "GET big.bin?tagging=" => (status, vec![], body),
+                line => {
+                    let (status, mut headers, body) = a_large_tagged_object(line);
+                    headers.retain(|(name, _)| *name != "x-amz-tagging-count");
+                    (status, headers, body)
+                }
+            })
+            .await;
+            let outcome = match renames {
+                true => provider.rename("/big.bin", "/moved.bin").await,
+                false => provider.server_side_copy("/big.bin", "/moved.bin").await,
+            };
+            let log = log.lock().unwrap().clone();
+            assert_eq!(outcome.is_ok(), goes_on, "{case}: {outcome:?}");
+            let sent = |line: &str| log.iter().filter(|r| r.line == line).count();
+            assert_eq!(
+                sent("GET big.bin?tagging="),
+                usize::from(renames),
+                "{case}: {log:?}"
+            );
+            assert_eq!(
+                sent("POST moved.bin?uploads="),
+                usize::from(goes_on),
+                "{case}: {log:?}"
+            );
+            assert_eq!(
+                sent("DELETE big.bin"),
+                usize::from(renames && goes_on),
+                "{case}: {log:?}"
+            );
+        }
+    }
+
+    /// A rename deletes its source after the copy, so every tag arrives as it
+    /// was: spaces at the ends kept, an empty value (`<Value/>`) kept empty.
+    #[tokio::test]
+    async fn a_rename_by_transfer_keeps_each_tag_exactly() {
+        let (mut provider, log) = scripted_s3(|line| match line {
+            "HEAD src.md" | "GET src.md" => (
+                200,
+                vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    ("x-amz-tagging-count", "2"),
+                ],
+                if line.starts_with("GET") { "hello" } else { "" },
+            ),
+            "GET src.md?tagging=" => (
+                200,
+                vec![],
+                "<Tagging>\n <TagSet>\n <Tag><Key> team </Key><Value> a &amp; b </Value></Tag>\n \
+                 <Tag><Key>empty</Key><Value/></Tag>\n </TagSet></Tagging>",
+            ),
+            "HEAD dst.md" => (
+                200,
+                vec![
+                    ("content-length", "5"),
+                    ("etag", "\"5d41402abc4b2a76b9719d911017c592\""),
+                    ("x-amz-tagging-count", "2"),
+                ],
+                "",
+            ),
+            _ => (200, vec![], ""),
+        })
+        .await;
+        provider
+            .copy_by_transfer("/src.md", "/dst.md", 5, &NoopServerCopyObserver)
+            .await
+            .expect("copy");
+        let log = log.lock().unwrap().clone();
+        let put = log
+            .iter()
+            .find(|r| r.line == "PUT dst.md")
+            .unwrap_or_else(|| panic!("no upload: {log:?}"));
+        assert_eq!(
+            put.headers.get("x-amz-tagging").map(String::as_str),
+            Some("%20team%20=%20a%20%26%20b%20&empty=")
+        );
+    }
+
+    /// The whole rename, on a server that answers 501 to CopyObject and keeps
+    /// the tags an upload brings: the tags it then names for the copy are
+    /// those of the source, and the source is gone.
+    #[tokio::test]
+    async fn a_whole_rename_by_transfer_leaves_the_tags_of_the_source_on_the_copy() {
+        const SOURCE_TAGS: &str = "<Tagging>\n <TagSet>\n <Tag><Key> team </Key>\
+             <Value> a &amp; b=c+1 </Value></Tag>\n <Tag><Key>empty</Key><Value/></Tag>\n \
+             </TagSet></Tagging>";
+        // The tag set of each object: all of them hold "hello".
+        let objects = Arc::new(std::sync::Mutex::new(HashMap::from([(
+            "src.md".to_string(),
+            SOURCE_TAGS.to_string(),
+        )])));
+        let held = Arc::clone(&objects);
+        let app =
+            axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
+                let held = Arc::clone(&held);
+                async move {
+                    let (request, body) = req.into_parts();
+                    let _ = axum::body::to_bytes(body, 1 << 20).await;
+                    let path = request.uri.path().trim_start_matches("/test-bucket");
+                    let key = path.trim_start_matches('/').to_string();
+                    let answer = |status: u16, body: &str| {
+                        axum::http::Response::builder()
+                            .status(status)
+                            .body(axum::body::Body::from(body.to_string()))
+                            .unwrap()
+                    };
+                    let mut held = held.lock().unwrap();
+                    if key.is_empty() {
+                        return answer(
+                            200,
+                            "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+                        );
+                    }
+                    if request.method == Method::PUT {
+                        if request.headers.contains_key("x-amz-copy-source") {
+                            return answer(501, "<Error><Code>NotImplemented</Code></Error>");
+                        }
+                        // The header is read as S3 reads it, as a query.
+                        let sent = request.headers.get("x-amz-tagging");
+                        let sent = sent.map_or("", |tags| tags.to_str().unwrap());
+                        let tags: String = url::form_urlencoded::parse(sent.as_bytes())
+                            .map(|(name, value)| {
+                                let text = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;");
+                                let (name, value) = (text(&name), text(&value));
+                                format!("<Tag><Key>{name}</Key><Value>{value}</Value></Tag>")
+                            })
+                            .collect();
+                        let tags = format!("<Tagging><TagSet>{tags}</TagSet></Tagging>");
+                        held.insert(key, tags);
+                        return answer(200, "");
+                    }
+                    let Some(tags) = held.get(&key).cloned() else {
+                        return answer(404, "");
+                    };
+                    if request.method == Method::DELETE {
+                        held.remove(&key);
+                        return answer(204, "");
+                    }
+                    if request.uri.query().unwrap_or("").starts_with("tagging") {
+                        return answer(200, &tags);
+                    }
+                    axum::http::Response::builder()
+                        .header("content-length", "5")
+                        .header("etag", "\"5d41402abc4b2a76b9719d911017c592\"")
+                        .header("x-amz-tagging-count", tags.matches("<Key>").count())
+                        .body(axum::body::Body::from("hello"))
+                        .unwrap()
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        let of_source = provider.get_object_tags("/src.md").await.expect("tags");
+        let expected = [(" team ", " a & b=c+1 "), ("empty", "")];
+        assert_eq!(
+            of_source,
+            HashMap::from(expected.map(|(name, value)| (name.to_string(), value.to_string())))
+        );
+        let renamed = provider.rename("/src.md", "/dst.md").await;
+        assert!(renamed.is_ok(), "{renamed:?}");
+        let of_copy = provider.get_object_tags("/dst.md").await.expect("tags");
+        server.abort();
+        assert_eq!(of_copy, of_source);
+        let left: Vec<String> = objects.lock().unwrap().keys().cloned().collect();
+        assert_eq!(left, ["dst.md"], "the source is deleted");
+    }
+
+    /// A replace on a server without CopyObject, or on FileLu, over a file of
+    /// the size of the source: the source ETag, then the ETag and the age in
+    /// seconds of what each HEAD of the destination finds after the upload
+    /// (the last one repeats). The 200 of the PUT carries `answer`. Returns
+    /// the outcome and the requests.
+    async fn replace_by_transfer(
+        filelu: bool,
+        source: &'static str,
+        answer: &'static str,
+        found: &'static [(&'static str, i64)],
+    ) -> (Result<(), ProviderError>, Vec<String>) {
+        let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lines: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&lines);
+        let app =
+            axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
+                use std::sync::atomic::Ordering;
+                let method = req.method().to_string();
+                let uri = req.uri().to_string();
+                let key = uri
+                    .trim_start_matches("/test-bucket")
+                    .trim_start_matches('/')
+                    .to_string();
+                let line = format!("{method} {key}");
+                log.lock().unwrap().push(line.clone());
+                let reply = axum::http::Response::builder();
+                let object = |etag: &str, age: i64| {
+                    let modified = Utc::now() - chrono::Duration::seconds(age);
+                    axum::http::Response::builder()
+                        .header("ETag", etag)
+                        .header("Content-Length", "5")
+                        .header("x-amz-tagging-count", "1")
+                        .header(
+                            "Last-Modified",
+                            modified.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+                        )
+                };
+                let response = match line.as_str() {
+                    "HEAD src.md" | "HEAD src.md/" | "GET src.md"
+                        if deleted.load(Ordering::SeqCst) =>
+                    {
+                        reply.status(404).body(String::new())
+                    }
+                    // FileLu answers for the file under the other name too.
+                    "HEAD src.md" | "HEAD src.md/" => object(source, 86400).body(String::new()),
+                    "GET src.md" => object(source, 86400).body("hello".to_string()),
+                    "GET src.md?tagging=" => reply.body(
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet>\
+                         </Tagging>"
+                            .to_string(),
+                    ),
+                    "PUT dst.md" => {
+                        written.store(true, Ordering::SeqCst);
+                        reply.body(answer.to_string())
+                    }
+                    "HEAD dst.md" if written.load(Ordering::SeqCst) => {
+                        let read = reads.fetch_add(1, Ordering::SeqCst);
+                        let (etag, age) = found[read.min(found.len() - 1)];
+                        object(etag, age).body(String::new())
+                    }
+                    "HEAD dst.md" => object(found[0].0, 86400).body(String::new()),
+                    "DELETE src.md" => {
+                        deleted.store(true, Ordering::SeqCst);
+                        reply.status(204).body(String::new())
+                    }
+                    // The one listing that finds a key: the file to replace.
+                    _ if key.split(['?', '&']).any(|part| part == "prefix=dst.md") => reply.body(
+                        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents>\
+                         <Key>dst.md</Key><Size>5</Size></Contents></ListBucketResult>"
+                            .to_string(),
+                    ),
+                    _ if method == "GET" => reply.body(
+                        "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+                            .to_string(),
+                    ),
+                    _ => reply.body(String::new()),
+                }
+                .unwrap();
+                async move {
+                    let _ = axum::body::to_bytes(req.into_body(), 1 << 20).await;
+                    response
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        });
+        provider.force_filelu = filelu;
+        let outcome = provider.replace("/src.md", "/dst.md").await;
+        server.abort();
+        let lines = lines.lock().unwrap().clone();
+        (outcome, lines)
+    }
+
+    const HELLO_ETAG: &str = "\"5d41402abc4b2a76b9719d911017c592\"";
+    const OTHER_MD5: &str = "\"7d793037a0760186574b0282f2f435e7\"";
+    const NOT_STORED: &str =
+        "<Error xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Code>InternalError</Code></Error>";
+
+    /// A 200 to the upload of a replace that stored nothing: the older file at
+    /// the destination has the size of the source, but another MD5, or the
+    /// date of yesterday when the source ETag is no MD5. The source, the only
+    /// copy, is kept, and its tags are not written to the older file.
+    #[tokio::test]
+    async fn a_replace_by_transfer_that_was_not_stored_keeps_its_source() {
+        for (source, old) in [
+            // The older file is fresh: only its MD5 tells it apart.
+            (HELLO_ETAG, &[(OTHER_MD5, 0)]),
+            (
+                "\"0f343b0931126a20f133d67c2b018a3b-3\"",
+                &[(OTHER_MD5, 86400)],
+            ),
+        ] {
+            let (replaced, log) = replace_by_transfer(false, source, NOT_STORED, old).await;
+            assert!(log.iter().any(|l| l == "PUT dst.md"), "{source}: {log:?}");
+            let message = replaced.expect_err(source).to_string();
+            assert!(message.contains("was not deleted"), "{source}: {message}");
+            for sent in ["DELETE", "PUT dst.md?tagging"] {
+                assert!(
+                    !log.iter().any(|l| l.starts_with(sent)),
+                    "{source}: {sent} was sent: {log:?}"
+                );
+            }
+        }
+    }
+
+    /// A replace that was stored deletes its source: the copy has the ETag of
+    /// the source, or another one (uploaded in parts) and a new date, or shows
+    /// only at the second read. Its tags came with it: no other write follows.
+    #[tokio::test]
+    async fn a_replace_by_transfer_that_was_stored_deletes_its_source() {
+        const PARTS: &str = "\"0f343b0931126a20f133d67c2b018a3b-3\"";
+        /// The ETag and the age in seconds of each answer.
+        type Found = &'static [(&'static str, i64)];
+        let cases: [(&str, Found, usize); 3] = [
+            // An old date: only the ETag proves this one.
+            ("the same ETag", &[(HELLO_ETAG, 86400)], 1),
+            ("in parts", &[(PARTS, 0)], 1),
+            (
+                "at the second read",
+                &[(OTHER_MD5, 86400), (HELLO_ETAG, 0)],
+                2,
+            ),
+        ];
+        for (case, found, reads) in cases {
+            let (replaced, log) = replace_by_transfer(false, HELLO_ETAG, "", found).await;
+            assert!(replaced.is_ok(), "{case}: {replaced:?}");
+            assert!(log.iter().any(|l| l == "DELETE src.md"), "{case}: {log:?}");
+            let writes = log.iter().filter(|l| l.starts_with("PUT"));
+            assert_eq!(writes.count(), 1, "{case}: {log:?}");
+            let at = |line: &str| log.iter().position(|l| l == line).unwrap();
+            let (put, deleted) = (at("PUT dst.md"), at("DELETE src.md"));
+            // The reads that prove it, the one that finds the copy there, and
+            // the one right before the delete.
+            let read = log[put..deleted].iter().filter(|l| *l == "HEAD dst.md");
+            assert_eq!(read.count(), reads + 2, "{case}: {log:?}");
+        }
+    }
+
+    /// The FileLu replace (GET, PUT, delete) deletes its source only once the
+    /// destination shows the new object: a 200 that carries an `Error` with a
+    /// namespace and stored nothing keeps the source.
+    #[tokio::test]
+    async fn a_filelu_replace_deletes_its_source_only_once_it_is_stored() {
+        let (replaced, log) =
+            replace_by_transfer(true, HELLO_ETAG, NOT_STORED, &[(OTHER_MD5, 0)]).await;
+        assert!(log.iter().any(|l| l == "PUT dst.md"), "{log:?}");
+        let message = replaced.expect_err("not stored").to_string();
+        assert!(message.contains("was not deleted"), "{message}");
+        assert!(!log.iter().any(|l| l.starts_with("DELETE")), "{log:?}");
+
+        let (replaced, log) = replace_by_transfer(true, HELLO_ETAG, "", &[(HELLO_ETAG, 0)]).await;
+        assert!(replaced.is_ok(), "{replaced:?}");
+        assert!(log.iter().any(|l| l == "DELETE src.md"), "{log:?}");
+    }
+
+    /// Another client replaces the copy, with a file of the same size, after
+    /// it was confirmed and before the source is deleted: the source is then
+    /// the only copy left and stays. By transfer and on FileLu.
+    #[tokio::test]
+    async fn a_rename_keeps_its_source_when_the_copy_was_replaced() {
+        for filelu in [false, true] {
+            let found = &[(HELLO_ETAG, 0), (OTHER_MD5, 0)];
+            let (replaced, log) = replace_by_transfer(filelu, HELLO_ETAG, "", found).await;
+            assert!(log.iter().any(|l| l == "PUT dst.md"), "{filelu}: {log:?}");
+            assert!(
+                !log.iter().any(|l| l.starts_with("DELETE")),
+                "{filelu}: {log:?}"
+            );
+            let message = replaced.expect_err("the copy is gone").to_string();
+            assert!(message.contains("taken its place"), "{filelu}: {message}");
+        }
+    }
+
+    /// The same in a folder: the copy of the first file is replaced while the
+    /// second one is copied, and the original of the first stays.
+    #[tokio::test]
+    async fn a_folder_rename_by_transfer_keeps_a_source_whose_copy_was_replaced() {
+        let late = LateWrite::on_put("moved/b.txt", "moved/a.txt", b"XX");
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(late)).await;
+        let seed: &[(&str, &[u8])] = &[("src/d/a.txt", b"aa"), ("src/d/b.txt", b"bb")];
+        let mut provider = no_copy_provider(&endpoint, &objects, seed).await;
+        provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        });
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["moved/a.txt"], b"XX", "{store:?}");
+        assert_eq!(store["src/d/a.txt"], b"aa", "{store:?}");
+        let message = renamed.expect_err("a copy is gone").to_string();
+        assert!(message.contains("taken its place"), "{message}");
+    }
+
+    /// The copy is told by its ETag, or by size and date where the server
+    /// names no ETag; an answer that names neither proves nothing.
+    #[test]
+    fn a_copy_is_recognised_by_its_etag_or_by_its_date() {
+        let head = |fields: &[(&'static str, &'static str)]| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            for (name, value) in fields {
+                headers.insert(*name, reqwest::header::HeaderValue::from_static(value));
+            }
+            headers
+        };
+        let (size, tag) = (("content-length", "5"), ("etag", "\"a\""));
+        let date = ("last-modified", "Sun, 20 Dec 2026 10:00:00 GMT");
+        let later = ("last-modified", "Sun, 20 Dec 2026 11:00:00 GMT");
+        for (made, now, expected) in [
+            (vec![size, tag, date], vec![size, tag, later], Some(true)),
+            (vec![size, tag], vec![size, ("etag", "\"b\"")], Some(false)),
+            (vec![size, tag, date], vec![size, date], None),
+            (vec![size, date], vec![size, date], Some(true)),
+            (vec![size, date], vec![size, later], Some(false)),
+            (vec![size, date], vec![size], None),
+            (vec![size], vec![size], None),
+        ] {
+            let copy = CopyMade::of_head("dst", &head(&made));
+            assert_eq!(copy.is_shown_by(&head(&now)), expected, "{made:?} {now:?}");
+        }
+    }
+
+    /// Review A2: `stat` strips the quotes of an ETag, so a source copied by
+    /// CopyObject is recorded with them; a server that sends none must still
+    /// pass the check before the delete.
+    #[tokio::test]
+    async fn a_copied_source_with_an_unquoted_etag_is_deleted() {
+        let (mut provider, log) = scripted_s3(|line| match line {
+            "HEAD src.txt" => (200, vec![("content-length", "1"), ("etag", "abc")], ""),
+            _ => (204, vec![], ""),
+        })
+        .await;
+        provider
+            .delete_validated_source(
+                "src.txt",
+                &SourceValidation::Copied(tagged("\"abc\"".into())),
+            )
+            .await
+            .expect("delete");
+        let changed = provider
+            .delete_validated_source(
+                "src.txt",
+                &SourceValidation::Copied(tagged("\"old\"".into())),
+            )
+            .await;
+        assert!(changed.is_err(), "{changed:?}");
+        let log = log.lock().unwrap().clone();
+        let deletes = log.iter().filter(|r| r.line == "DELETE src.txt").count();
+        assert_eq!(deletes, 1, "{log:?}");
+    }
+
+    /// A server that does not implement `If-Match` on DELETE answers 501 and
+    /// deletes nothing. The source stays, whichever way it was copied: without
+    /// the condition a version written after the last read would be lost.
+    #[tokio::test]
+    async fn a_server_without_conditional_deletes_keeps_the_source_of_a_rename() {
+        for validation in [
+            transferred("\"abc\"", "\"abc\""),
+            SourceValidation::EmptyMarker("\"abc\"".into()),
+        ] {
+            let mut late = LateWrite::on_put("", "", b"");
+            late.refuse_conditional_delete = true;
+            let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(late)).await;
+            let seed: &[(&str, &[u8])] = &[("src", b"v1"), ("dst", b"v1")];
+            let mut provider = no_copy_provider(&endpoint, &objects, seed).await;
+            let etag = single_strong_etag(
+                provider
+                    .s3_request(Method::HEAD, "src", None, None)
+                    .await
+                    .unwrap()
+                    .headers(),
+            )
+            .unwrap();
+            let changed = provider.delete_validated_source("src", &validation).await;
+            assert!(changed.is_err(), "another tag keeps it: {changed:?}");
+            let now = match validation {
+                SourceValidation::EmptyMarker(_) => SourceValidation::EmptyMarker(etag),
+                _ => transferred(&etag, &etag),
+            };
+            let kept = provider.delete_validated_source("src", &now).await;
+            server.abort();
+            let message = kept.expect_err("not deleted").to_string();
+            assert!(message.contains("original was not deleted"), "{message}");
+            assert_eq!(objects.lock().unwrap()["src"], b"v1");
+        }
+    }
+
+    /// The whole rename there, of a file and of a folder: the copy is made,
+    /// the original stays, and the message names both.
+    #[tokio::test]
+    async fn a_rename_by_transfer_answered_501_leaves_both_names() {
+        for (seed, from, to, copy) in [
+            ("src.txt", "/src.txt", "/dst.txt", "dst.txt"),
+            ("src/d/a.txt", "/src/d", "/moved", "moved/a.txt"),
+        ] {
+            let mut late = LateWrite::on_put("", "", b"");
+            late.refuse_conditional_delete = true;
+            let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(late)).await;
+            let mut provider = no_copy_provider(&endpoint, &objects, &[(seed, b"v1")]).await;
+            let renamed = provider.rename(from, to).await;
+            server.abort();
+            let store = objects.lock().unwrap().clone();
+            assert_eq!(store[seed], b"v1", "{store:?}");
+            assert_eq!(store[copy], b"v1", "{store:?}");
+            let message = renamed.expect_err("the original is there").to_string();
+            assert!(
+                message.contains(&format!("{seed} was copied to {copy}")),
+                "{message}"
+            );
+        }
+    }
+
+    /// Review T1: only a 404 says there is no folder. After any other answer
+    /// a move or a delete went on and reported the folder as gone.
+    #[tokio::test]
+    async fn a_dosya_folder_check_that_fails_is_not_a_no() {
+        let (mut provider, log) = scripted_s3(|line| match line {
+            "HEAD gone/" => (404, vec![], ""),
+            _ => (403, vec![], ""),
+        })
+        .await;
+        provider.force_dosya = true;
+        assert!(!provider.is_dosya_folder("gone/").await.unwrap());
+        assert!(provider.is_dosya_folder("d/").await.is_err());
+        assert!(provider.delete("/d/").await.is_err());
+        let log = log.lock().unwrap().clone();
+        assert!(!log.iter().any(|r| r.line.starts_with("DELETE")), "{log:?}");
+    }
+
+    #[test]
+    fn only_the_dosya_host_is_a_dosya_endpoint() {
+        for endpoint in [
+            "https://api.dosya.dev/s3",
+            "api.dosya.dev/s3",
+            "https://API.dosya.dev",
+            "https://api.dosya.dev./s3",
+        ] {
+            assert!(is_dosya_host(endpoint), "{endpoint}");
+        }
+        for endpoint in [
+            "https://api.dosya.dev.example.com/s3",
+            "https://example.com/api.dosya.dev",
+            "https://notapi.dosya.dev",
+            "https://s3.example.com",
+        ] {
+            assert!(!is_dosya_host(endpoint), "{endpoint}");
+        }
+    }
+
+    /// What a killed process left of a rename by transfer goes when the next
+    /// one starts. A folder still in use stays, and so does one that cannot
+    /// prove it is abandoned.
+    #[test]
+    fn a_rename_by_transfer_clears_what_a_killed_one_left() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str, lock: bool| {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("object"), b"plain").unwrap();
+            if lock {
+                std::fs::write(path.join(COPY_STAGING_LOCK), b"").unwrap();
+            }
+            path
+        };
+        let running = CopyStaging::new(root.path()).unwrap();
+        std::fs::write(running.dir.path().join("object"), b"in use").unwrap();
+        let killed = folder("aeroftp-copy-killed", true);
+        let unproven = folder("aeroftp-copy-unproven", false);
+        let other = folder("another-program", true);
+        #[cfg(unix)]
+        let linked = {
+            let path = folder("aeroftp-copy-linked", false);
+            let lock = path.join(COPY_STAGING_LOCK);
+            std::os::unix::fs::symlink(other.join(COPY_STAGING_LOCK), lock).unwrap();
+            path
+        };
+
+        let next = CopyStaging::new(root.path()).unwrap();
+        #[cfg(unix)]
+        assert!(linked.join("object").exists());
+        assert!(!killed.exists());
+        assert!(running.dir.path().join("object").exists());
+        assert!(unproven.join("object").exists());
+        assert!(other.join("object").exists());
+        let (running_dir, next_dir) = (
+            running.dir.path().to_path_buf(),
+            next.dir.path().to_path_buf(),
+        );
+        drop((running, next));
+        assert!(!running_dir.exists() && !next_dir.exists());
+    }
+
+    /// The file was taken for a folder, and its rename failed on `a.txt/`.
+    #[tokio::test]
+    async fn a_file_on_dosya_is_renamed_as_a_file() {
+        for replace in [false, true] {
+            let (mut provider, bucket, _) =
+                provider_on_memory_bucket_as(&[("d/", ""), ("d/a.txt", "A")], true).await;
+            if replace {
+                provider.replace("/d/a.txt", "/d/b.txt").await.unwrap();
+            } else {
+                provider.rename("/d/a.txt", "/d/b.txt").await.unwrap();
+            }
+            let bucket = bucket.lock().unwrap().clone();
+            assert_eq!(bucket.keys().collect::<Vec<_>>(), ["d/", "d/b.txt"]);
+        }
+    }
+
+    /// Dosya answers success and keeps the folder: a move left it behind and
+    /// a delete was reported as done.
+    #[tokio::test]
+    async fn a_dosya_folder_is_never_reported_as_moved_or_deleted() {
+        let objects = [("d/", ""), ("d/a.txt", "A"), ("d/e/", ""), ("f", "F")];
+        let (mut provider, bucket, log) = provider_on_memory_bucket_as(&objects, true).await;
+        for (outcome, what) in [
+            (provider.rename("/d", "/new").await, "a folder with a file"),
+            (provider.rename("/d/e", "/new").await, "an empty folder"),
+            (provider.rmdir("/d/e").await, "rmdir"),
+            (provider.delete("/d/e/").await, "delete"),
+            (provider.delete("/d/e").await, "delete without the slash"),
+        ] {
+            assert!(
+                matches!(&outcome, Err(ProviderError::NotSupported(why)) if why.contains("nothing was changed")),
+                "{what}: {outcome:?}"
+            );
+        }
+        // The name of an empty folder is taken.
+        let taken = provider.rename("/f", "/d/e").await;
+        assert!(
+            matches!(taken, Err(ProviderError::AlreadyExists(_))),
+            "{taken:?}"
+        );
+        let sent = log.lock().unwrap().clone();
+        assert!(
+            !sent
+                .iter()
+                .any(|r| r.starts_with("PUT") || r.starts_with("DELETE")),
+            "{sent:?}"
+        );
+        assert_eq!(bucket.lock().unwrap().len(), objects.len());
+
+        let outcome = provider.rmdir_recursive("/d").await;
+        assert!(
+            matches!(&outcome, Err(ProviderError::NotSupported(why)) if why.contains("left empty")),
+            "{outcome:?}"
+        );
+        let left = bucket.lock().unwrap().clone();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["d/", "d/e/", "f"]);
     }
 
     // ---- Tigris (preset tests: detector, signed headers, rename, usage) ----
@@ -17027,6 +22632,55 @@ mod tests {
             .collect()
     }
 
+    /// A Tigris profile that carries an SSE setting is told at connect, once,
+    /// that Tigris does not apply it, on the probed connect and on the
+    /// `no_check_bucket` one. A Tigris profile with no SSE setting, and
+    /// another endpoint that asks for SSE-KMS, are told nothing.
+    #[tokio::test]
+    async fn a_tigris_connect_says_an_sse_setting_is_not_applied() {
+        async fn said_at_connect(provider: &mut S3Provider) -> Vec<String> {
+            let warnings = crate::providers::CallWarnings::default();
+            warnings
+                .scope(provider.connect())
+                .await
+                .expect("the double answers the connect probe");
+            warnings.take()
+        }
+
+        let (mut kms, _, _) = tigris_double(&[], TigrisDoubleConfig::default()).await;
+        kms.connected = false;
+        kms.config.sse_mode = Some("aws:kms".to_string());
+        kms.config.sse_kms_key_id = Some("alias/chosen".to_string());
+        let said = said_at_connect(&mut kms).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("SSE-KMS"), "{said:?}");
+        assert!(said[0].contains("not with the chosen KMS key"), "{said:?}");
+
+        let (mut aes, _, _) = tigris_double(&[], TigrisDoubleConfig::default()).await;
+        aes.connected = false;
+        aes.config.sse_mode = Some("AES256".to_string());
+        let said = said_at_connect(&mut aes).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("SSE-S3"), "{said:?}");
+
+        let (mut unchecked, _, _) = tigris_double(&[], TigrisDoubleConfig::default()).await;
+        unchecked.connected = false;
+        unchecked.set_no_check_bucket(true);
+        unchecked.config.sse_mode = Some("aws:kms".to_string());
+        let said = said_at_connect(&mut unchecked).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+
+        let (mut plain, _, _) = tigris_double(&[], TigrisDoubleConfig::default()).await;
+        plain.connected = false;
+        assert!(said_at_connect(&mut plain).await.is_empty());
+
+        let (mut elsewhere, _, _) = tigris_double(&[], TigrisDoubleConfig::default()).await;
+        elsewhere.connected = false;
+        elsewhere.force_tigris = false;
+        elsewhere.config.sse_mode = Some("aws:kms".to_string());
+        assert!(said_at_connect(&mut elsewhere).await.is_empty());
+    }
+
     #[test]
     fn tigris_endpoint_detection_uses_a_domain_boundary() {
         for endpoint in [
@@ -17105,7 +22759,12 @@ mod tests {
             .upload_part_internal("m.bin", "u1", 1, b"part".to_vec())
             .await;
         let _ = provider
-            .complete_multipart_upload_internal("m.bin", "u1", &[(1, "\"part-etag\"".to_string())])
+            .complete_multipart_upload_internal(
+                "m.bin",
+                "u1",
+                &[(1, "\"part-etag\"".to_string())],
+                None,
+            )
             .await;
         let _ = provider
             .upload_part_copy_internal("m2.bin", "u1", 1, "/test-bucket/a.txt", 0, 0, None)
@@ -17444,6 +23103,3957 @@ mod tests {
         let hints = aws.transfer_optimization_hints();
         assert_eq!(hints.multipart_threshold, 200 * 1024 * 1024);
         assert_eq!(hints.multipart_part_size, 16 * 1024 * 1024);
+    }
+
+    /// One limits table drives every vendor's sizing: Scaleway's 1000 parts,
+    /// Dosya's request-body ceiling, Telnyx eu-central-1 without multipart.
+    #[test]
+    fn vendor_limits_drive_upload_sizing_and_the_dag_hints() {
+        let mib = 1024u64 * 1024;
+        let gib = 1024 * mib;
+
+        let scaleway = make_provider(Some("https://s3.fr-par.scw.cloud"));
+        for total in [20 * gib, 100 * gib, 5 * 1024 * gib] {
+            let part = scaleway.part_size_for(total) as u64;
+            assert!(
+                total.div_ceil(part) <= 1_000,
+                "{total} bytes in {part}-byte parts"
+            );
+        }
+        assert_eq!(
+            scaleway.transfer_optimization_hints().multipart_max_parts,
+            Some(1_000)
+        );
+        let aws = make_provider(Some("https://s3.us-east-1.amazonaws.com"));
+        assert_eq!(aws.transfer_optimization_hints().multipart_max_parts, None);
+        assert_eq!(aws.part_size_for(20 * gib), 16 * 1024 * 1024);
+
+        let mut dosya = make_provider(Some("https://api.dosya.dev/s3"));
+        assert_eq!(dosya.multipart_threshold(), 64 * 1024 * 1024);
+        assert_eq!(dosya.effective_part_size(), 16 * 1024 * 1024);
+        dosya.upload_chunk_override = Some(512 * 1024 * 1024);
+        assert_eq!(dosya.effective_part_size(), 95 * 1024 * 1024);
+        let dag_part = dosya.transfer_optimization_hints().multipart_part_size;
+        assert!(
+            dag_part < 100_000_000,
+            "DAG part {dag_part} under the 100 MB gateway ceiling"
+        );
+        assert_eq!(dag_part % super::super::s3_delta_plan::DELTA_PART_SIZE, 0);
+        // How far the DAG may grow a part to keep it on the delta grid.
+        for (provider, max) in [
+            (&scaleway, super::super::s3_delta_plan::S3_PART_MAX),
+            (&dosya, 95 * mib),
+        ] {
+            assert_eq!(
+                provider
+                    .transfer_optimization_hints()
+                    .multipart_delta_part_max,
+                Some(max)
+            );
+        }
+
+        let telnyx_eu = make_provider(Some("https://eu-central-1.telnyxcloudstorage.com"));
+        assert_eq!(telnyx_eu.multipart_threshold(), usize::MAX);
+        assert!(!telnyx_eu.transfer_optimization_hints().supports_multipart);
+        let telnyx_us = make_provider(Some("https://us-central-1.telnyxcloudstorage.com"));
+        assert!(telnyx_us.transfer_optimization_hints().supports_multipart);
+    }
+
+    #[test]
+    fn an_upload_past_the_vendor_ceiling_is_refused_before_it_starts() {
+        const MIB: u64 = 1024 * 1024;
+        let telnyx_eu = make_provider(Some("https://eu-central-1.telnyxcloudstorage.com"));
+        let ceiling = 5_000_000_000;
+        assert!(telnyx_eu.upload_size_refusal("/a.bin", ceiling).is_none());
+        let refusal = telnyx_eu
+            .upload_size_refusal("/a.bin", ceiling + 1)
+            .unwrap();
+        assert!(
+            matches!(refusal, ProviderError::FileTooLarge(_)),
+            "{refusal:?}"
+        );
+        assert!(
+            refusal.to_string().contains("no multipart upload"),
+            "{refusal}"
+        );
+
+        let dosya = make_provider(Some("https://api.dosya.dev/s3"));
+        let parts_cap = 95 * MIB * 10_000;
+        assert!(dosya.upload_size_refusal("/a.bin", parts_cap).is_none());
+        let refusal = dosya.upload_size_refusal("/a.bin", parts_cap + 1).unwrap();
+        assert!(
+            matches!(refusal, ProviderError::FileTooLarge(_)),
+            "{refusal:?}"
+        );
+        assert!(refusal.to_string().contains("10000 parts of"), "{refusal}");
+
+        // No ceiling, no refusal: the S3 specification and Scaleway.
+        let aws = make_provider(Some("https://s3.amazonaws.com"));
+        assert!(aws.upload_size_refusal("/a.bin", u64::MAX).is_none());
+        let scaleway = make_provider(Some("https://s3.fr-par.scw.cloud"));
+        assert!(scaleway.upload_size_refusal("/a.bin", u64::MAX).is_none());
+    }
+
+    #[test]
+    fn vendor_limits_turn_off_copy_and_share_links_where_the_vendor_lacks_them() {
+        let telnyx = make_provider(Some("https://us-east-1.telnyxcloudstorage.com"));
+        assert!(!telnyx.supports_share_links());
+        assert!(!telnyx.supports_server_copy());
+        assert!(!telnyx.supports_server_side_copy());
+
+        let altare = make_provider(Some("https://u3.altare.global"));
+        assert!(altare.supports_share_links());
+        assert!(!altare.supports_server_copy());
+        assert!(!altare.supports_server_side_copy());
+
+        let aws = make_provider(Some("https://s3.us-east-1.amazonaws.com"));
+        assert!(aws.supports_share_links() && aws.supports_server_copy());
+    }
+
+    /// The CLI and MCP reach `create_share_link` without asking
+    /// `supports_share_links`: the refusal must be in the signer itself.
+    #[tokio::test]
+    async fn telnyx_share_link_is_refused_in_the_signer() {
+        let mut telnyx = make_provider(Some("https://us-east-1.telnyxcloudstorage.com"));
+        telnyx.connected = true;
+        let result = telnyx
+            .create_share_link("/file.txt", ShareLinkOptions::default())
+            .await;
+        match result {
+            Err(ProviderError::NotSupported(message)) => {
+                assert!(message.contains("API key"), "{message}");
+            }
+            other => panic!("expected NotSupported, got {other:?}"),
+        }
+    }
+
+    /// A Telnyx profile with an address that is not Telnyx's never gets a
+    /// provider, so its API key reaches no request, link or error. The same
+    /// address with another preset connects and makes links, also when its
+    /// secret is the text that Telnyx profiles sign with.
+    #[tokio::test]
+    async fn the_telnyx_preset_on_another_endpoint_keeps_its_key_secret() {
+        let config = |preset: &str, secret: &str| {
+            S3Config::from_provider_config(&super::super::ProviderConfig {
+                name: "test".to_string(),
+                provider_type: ProviderType::S3,
+                host: "https://gateway.example.com".to_string(),
+                port: None,
+                username: Some("label".to_string()),
+                password: Some(secret.to_string()),
+                initial_path: None,
+                extra: std::collections::HashMap::from([
+                    ("bucket".to_string(), "b".to_string()),
+                    ("provider_id".to_string(), preset.to_string()),
+                ]),
+            })
+        };
+        match config("telnyx", "KEY0123456789SECRET") {
+            Err(ProviderError::InvalidConfig(message)) => {
+                assert!(message.contains("telnyxcloudstorage.com"), "{message}");
+                assert!(!message.contains("KEY0123456789SECRET"), "{message}");
+            }
+            Err(other) => panic!("expected InvalidConfig, got {other:?}"),
+            Ok(_) => panic!("a Telnyx profile was accepted on another address"),
+        }
+
+        let custom = config("custom-s3", super::super::TELNYX_PLACEHOLDER_SECRET).unwrap();
+        assert_eq!(custom.access_key_id, "label");
+        let mut provider = S3Provider::new(custom).unwrap();
+        provider.connected = true;
+        assert!(provider.supports_share_links());
+        let link = provider
+            .create_share_link("/a.txt", ShareLinkOptions::default())
+            .await;
+        assert!(link.is_ok(), "{:?}", link.err());
+    }
+
+    /// Telnyx's access key id is the account API key: an error that echoes
+    /// it never shows it, where another vendor's key id stays readable.
+    #[test]
+    fn telnyx_errors_never_repeat_the_access_key() {
+        let body = "<Error><Code>InvalidAccessKeyId</Code><Message>The key KEY0123456789SECRET is not valid</Message><AWSAccessKeyId>KEY0123456789SECRET</AWSAccessKeyId></Error>";
+        let mut telnyx = make_provider(Some("https://us-central-1.telnyxcloudstorage.com"));
+        telnyx.config.access_key_id = "KEY0123456789SECRET".into();
+        let message = format_s3_error(
+            "List failed",
+            StatusCode::FORBIDDEN,
+            body,
+            None,
+            &telnyx.sent_secrets(),
+        );
+        assert!(!message.contains("KEY0123456789SECRET"), "{message}");
+
+        let mut other = make_provider(Some("https://s3.us-east-1.amazonaws.com"));
+        other.config.access_key_id = "AKIAEXAMPLEKEYID".into();
+        assert!(other.sent_secrets().values.is_empty());
+    }
+
+    /// 501 and the code `NotImplemented` mean "no such operation here"; every
+    /// other failure stays a server error. By status and code, never text.
+    #[test]
+    fn copy_refusals_are_classified_by_status_and_code() {
+        let classify = |status: u16, code: Option<&str>| {
+            copy_refused_error(
+                StatusCode::from_u16(status).unwrap(),
+                code,
+                "Copy failed".to_string(),
+            )
+        };
+        assert!(matches!(
+            classify(501, None),
+            ProviderError::NotSupported(_)
+        ));
+        assert!(matches!(
+            classify(501, Some("NotImplemented")),
+            ProviderError::NotSupported(_)
+        ));
+        assert!(matches!(
+            classify(400, Some("NotImplemented")),
+            ProviderError::NotSupported(_)
+        ));
+        for (status, code) in [
+            (500, None),
+            (503, Some("SlowDown")),
+            (403, Some("AccessDenied")),
+            (404, Some("NoSuchKey")),
+            (400, Some("InvalidRequest")),
+        ] {
+            assert!(
+                matches!(classify(status, code), ProviderError::ServerError(_)),
+                "{status} {code:?}"
+            );
+        }
+    }
+
+    type MemoryObjects = Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>;
+
+    /// A loopback S3 that keeps objects in memory and answers CopyObject with
+    /// 501 NotImplemented, as Altare U3 does (Tier 0, 2026-12-20). Returns the
+    /// endpoint, the objects and the number of copy requests it refused.
+    async fn spawn_no_copy_s3() -> (
+        String,
+        MemoryObjects,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        spawn_no_copy_s3_with(None).await
+    }
+
+    /// A second client's write during a copy: `source` is replaced with
+    /// `data` when the PUT of `upload` lands, or (`upload` empty) when the
+    /// first GET of `source` arrives, which then sends `data`. `then`, when
+    /// set, is written back right after that GET: the source changed while
+    /// it was read and came back to its first content.
+    struct LateWrite {
+        upload: &'static str,
+        source: &'static str,
+        data: &'static [u8],
+        then: Option<&'static [u8]>,
+        /// The status a HEAD of `source` answers, and when.
+        head: Option<(HeadWhen, u16)>,
+        /// ETags that are not the content MD5 (`<md5>-1`), as on a store
+        /// that publishes no digest: the size alone checks a download.
+        opaque: bool,
+        /// The first GET of `source` (with `upload` empty) answers late.
+        stall: bool,
+        /// The PUT of `upload` removes `source` instead of writing it.
+        gone: bool,
+        /// The first GET of `source` sends `data` under the ETag of what is
+        /// stored: bytes that do not match their tag.
+        wrong_body: bool,
+        /// The first GET of `source` sends what is stored with no ETag.
+        no_etag: bool,
+        /// CopyObject works; the copy onto `upload` then writes `data` to
+        /// `source`, as another client would right after the copy.
+        copies: bool,
+        /// The ETag every listed key shows, in place of its own.
+        listed_etag: Option<&'static str>,
+        /// A DELETE that carries `If-Match` is refused with 501, as on a
+        /// server without conditional deletes.
+        refuse_conditional_delete: bool,
+        /// CopyObject from this key answers 501, so it is copied by transfer.
+        refuse_copy_of: Option<&'static str>,
+        /// The DELETE of the first key writes the bytes to the second, as
+        /// another client would while the rename is still deleting.
+        on_delete_write: Option<(&'static str, &'static str, &'static [u8])>,
+        /// The ETags are weak, so no delete can be bound to one.
+        untagged: Option<Untagged>,
+        /// CopyObject answers 200 and stores only the first half.
+        short_copy: bool,
+        /// What CopyObject answers with its 200, in place of a whole result.
+        copy_answer: Option<CopyReply>,
+    }
+
+    /// Whether a server without strong ETags names a `Last-Modified`. When
+    /// it does, `data` written to `source` is an hour newer than the rest.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Untagged {
+        Dated,
+        Undated,
+        /// Dated until this key exists: the check before the delete reads an
+        /// answer that names less than the one before the copy did.
+        DatedUntil(&'static str),
+        /// HEAD names neither a date nor a size.
+        Silent,
+    }
+
+    impl Untagged {
+        fn names_no_date(self, objects: &std::collections::BTreeMap<String, Vec<u8>>) -> bool {
+            match self {
+                Self::Dated => false,
+                Self::Undated | Self::Silent => true,
+                Self::DatedUntil(key) => objects.contains_key(key),
+            }
+        }
+    }
+
+    /// A 200 to CopyObject: whether the copy was made, and the body.
+    #[derive(Clone, Copy, Debug)]
+    struct CopyReply {
+        made: bool,
+        /// `None`: the connection ends in the middle of the body.
+        body: Option<&'static str>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum HeadWhen {
+        /// The `n`th HEAD of the source (1-based).
+        Nth(usize),
+        /// Every HEAD once this key exists: the check before the delete.
+        Exists(&'static str),
+    }
+
+    impl LateWrite {
+        fn on_put(upload: &'static str, source: &'static str, data: &'static [u8]) -> Self {
+            Self {
+                upload,
+                source,
+                data,
+                then: None,
+                head: None,
+                opaque: false,
+                stall: false,
+                gone: false,
+                wrong_body: false,
+                no_etag: false,
+                copies: false,
+                listed_etag: None,
+                refuse_conditional_delete: false,
+                refuse_copy_of: None,
+                on_delete_write: None,
+                untagged: None,
+                short_copy: false,
+                copy_answer: None,
+            }
+        }
+    }
+
+    async fn spawn_no_copy_s3_with(
+        late: Option<LateWrite>,
+    ) -> (
+        String,
+        MemoryObjects,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let late = Arc::new(late);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let heads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let objects: MemoryObjects = Arc::default();
+        let copies = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (store, refused) = (objects.clone(), copies.clone());
+        let app = axum::Router::new().fallback(
+            move |req: axum::extract::Request| {
+                let (store, refused, late) = (store.clone(), refused.clone(), late.clone());
+                let (reads, heads) = (reads.clone(), heads.clone());
+                async move {
+                    let method = req.method().clone();
+                    let path = urlencoding::decode(req.uri().path()).unwrap().into_owned();
+                    let key = path
+                        .strip_prefix("/test-bucket")
+                        .unwrap_or(&path)
+                        .trim_start_matches('/')
+                        .to_string();
+                    let url = reqwest::Url::parse(&format!("http://fixture{}", req.uri())).unwrap();
+                    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+                    let copy = req.headers().contains_key("x-amz-copy-source");
+                    let copy_from = req
+                        .headers()
+                        .get("x-amz-copy-source")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|v| urlencoding::decode(v).unwrap().into_owned())
+                        .map(|v| v.trim_start_matches('/').trim_start_matches("test-bucket/").to_string());
+                    let if_match = req
+                        .headers()
+                        .get("if-match")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let body = axum::body::to_bytes(req.into_body(), 64 << 20).await.unwrap();
+                    let opaque = late.as_ref().as_ref().is_some_and(|l| l.opaque);
+                    let untagged = late.as_ref().as_ref().and_then(|l| l.untagged);
+                    let rewritten = |key: &str, data: &[u8]| {
+                        untagged.is_some()
+                            && late.as_ref().as_ref().is_some_and(|l| {
+                                l.source == key && !l.data.is_empty() && l.data == data
+                            })
+                    };
+                    let etag = |data: &[u8]| {
+                        use md5::{Digest, Md5};
+                        let md5 = hex::encode(Md5::digest(data));
+                        if untagged.is_some() {
+                            format!("W/\"{md5}\"")
+                        } else if opaque {
+                            format!("\"{md5}-1\"")
+                        } else {
+                            format!("\"{md5}\"")
+                        }
+                    };
+                    let reply = |status: u16| axum::http::Response::builder().status(status);
+                    // No object tags, as on Altare U3 (2026-12-25).
+                    if query.contains_key("tagging") {
+                        return reply(501)
+                            .body(axum::body::Body::from("<Error><Code>NotImplemented</Code></Error>"))
+                            .unwrap();
+                    }
+                    // A read that answers late, before the store is locked.
+                    let stalls = late
+                        .as_ref()
+                        .as_ref()
+                        .is_some_and(|l| l.stall && l.upload.is_empty() && l.source == key);
+                    let stalls_put = late
+                        .as_ref()
+                        .as_ref()
+                        .is_some_and(|l| l.stall && !l.upload.is_empty() && l.upload == key);
+                    if stalls_put && method == Method::PUT {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        return reply(500).body(axum::body::Body::empty()).unwrap();
+                    }
+                    if stalls && method == Method::GET && reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        return reply(500).body(axum::body::Body::empty()).unwrap();
+                    }
+                    let mut objects = store.lock().unwrap();
+                    if let (Some(late), true, Some(source)) = (
+                        late.as_ref().as_ref().filter(|l| l.copies && l.refuse_copy_of != copy_from.as_deref()),
+                        method == Method::PUT,
+                        copy_from.as_ref(),
+                    ) {
+                        let Some(data) = objects.get(source).cloned() else {
+                            return reply(404)
+                                .body(axum::body::Body::from("<Error><Code>NoSuchKey</Code></Error>"))
+                                .unwrap();
+                        };
+                        let tag = etag(&data);
+                        if let Some(answer) = late.copy_answer {
+                            if answer.made {
+                                objects.insert(key.clone(), data);
+                            }
+                            return reply(200)
+                                .body(match answer.body {
+                                    Some(body) => axum::body::Body::from(body),
+                                    // The pause sends the 200 and the first bytes
+                                    // before the connection ends.
+                                    None => axum::body::Body::from_stream(futures_util::stream::unfold(
+                                        0,
+                                        |step| async move {
+                                            if step == 1 {
+                                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                            }
+                                            Some((
+                                                match step {
+                                                    0 => Ok(axum::body::Bytes::from_static(b"<CopyObjectResult>")),
+                                                    _ => Err(std::io::Error::other("cut")),
+                                                },
+                                                step + 1,
+                                            ))
+                                        },
+                                    )),
+                                })
+                                .unwrap();
+                        }
+                        let kept = if late.short_copy { data.len() / 2 } else { data.len() };
+                        objects.insert(key.clone(), data[..kept].to_vec());
+                        if late.upload == key {
+                            objects.insert(late.source.to_string(), late.data.to_vec());
+                        }
+                        return reply(200)
+                            .body(axum::body::Body::from(format!(
+                                "<CopyObjectResult><ETag>{}</ETag></CopyObjectResult>",
+                                quick_xml::escape::escape(tag)
+                            )))
+                            .unwrap();
+                    }
+                    if method == Method::PUT && copy {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                        return reply(501)
+                            .body(axum::body::Body::from(
+                                "<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality that is not implemented</Message></Error>",
+                            ))
+                            .unwrap();
+                    }
+                    if method == Method::PUT {
+                        let tag = etag(&body);
+                        if let Some(late) = late.as_ref().as_ref().filter(|l| !l.upload.is_empty() && l.upload == key) {
+                            if late.gone {
+                                objects.remove(late.source);
+                            } else {
+                                objects.insert(late.source.to_string(), late.data.to_vec());
+                            }
+                        }
+                        objects.insert(key, body.to_vec());
+                        return reply(200).header("ETag", tag).body(axum::body::Body::empty()).unwrap();
+                    }
+                    if method == Method::POST && query.contains_key("delete") {
+                        // A test sets this key to make every batch delete fail as a whole.
+                        if objects.contains_key("__refuse_batch__") {
+                            return reply(503).body(axum::body::Body::from("<Error><Code>SlowDown</Code></Error>")).unwrap();
+                        }
+                        // A test stores a key name here: the batch keeps that key and names it as failed.
+                        let keep = objects.get("__batch_keeps__").map(|k| String::from_utf8_lossy(k).into_owned());
+                        let text = String::from_utf8_lossy(&body).into_owned();
+                        let mut deleted = String::new();
+                        for part in text.split("<Key>").skip(1) {
+                            let gone = part.split("</Key>").next().unwrap_or_default();
+                            let gone = quick_xml::escape::unescape(gone).unwrap().into_owned();
+                            if keep.as_deref() == Some(gone.as_str()) {
+                                deleted.push_str(&format!(
+                                    "<Error><Key>{}</Key><Code>AccessDenied</Code></Error>",
+                                    quick_xml::escape::escape(&gone)
+                                ));
+                                continue;
+                            }
+                            objects.remove(&gone);
+                            deleted.push_str(&format!("<Deleted><Key>{}</Key></Deleted>", quick_xml::escape::escape(&gone)));
+                        }
+                        return reply(200)
+                            .body(axum::body::Body::from(format!("<DeleteResult>{deleted}</DeleteResult>")))
+                            .unwrap();
+                    }
+                    if method == Method::GET && (query.contains_key("prefix") || query.contains_key("list-type")) {
+                        // A test sets this key to make every later listing fail.
+                        if objects.contains_key("__fail_listing__") {
+                            return reply(403).body(axum::body::Body::from("<Error><Code>AccessDenied</Code></Error>")).unwrap();
+                        }
+                        let prefix = query.get("prefix").cloned().unwrap_or_default();
+                        let delimiter = query.get("delimiter").cloned().filter(|d| !d.is_empty());
+                        let mut contents = String::new();
+                        let mut folders = std::collections::BTreeSet::new();
+                        let undated = untagged.is_some_and(|u| u.names_no_date(&objects));
+                        for (name, data) in objects.iter().filter(|(name, _)| name.starts_with(&prefix)) {
+                            let rest = &name[prefix.len()..];
+                            if let Some(delimiter) = &delimiter {
+                                if let Some(cut) = rest.find(delimiter.as_str()) {
+                                    folders.insert(format!("{prefix}{}", &rest[..cut + delimiter.len()]));
+                                    continue;
+                                }
+                            }
+                            let modified = match (undated, rewritten(name, data)) {
+                                (true, _) => "",
+                                (_, true) => "<LastModified>2026-12-20T11:00:00.000Z</LastModified>",
+                                _ => "<LastModified>2026-12-20T10:00:00Z</LastModified>",
+                            };
+                            contents.push_str(&format!(
+                                "<Contents><Key>{}</Key><Size>{}</Size><ETag>{}</ETag>{modified}</Contents>",
+                                quick_xml::escape::escape(name),
+                                data.len(),
+                                quick_xml::escape::escape(
+                                    late.as_ref().as_ref().and_then(|l| l.listed_etag).map(str::to_string).unwrap_or_else(|| etag(data))
+                                )
+                            ));
+                        }
+                        let common: String = folders
+                            .iter()
+                            .map(|f| format!("<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>", quick_xml::escape::escape(f)))
+                            .collect();
+                        return reply(200)
+                            .body(axum::body::Body::from(format!(
+                                "<ListBucketResult><IsTruncated>false</IsTruncated>{contents}{common}</ListBucketResult>"
+                            )))
+                            .unwrap();
+                    }
+                    if method == Method::DELETE {
+                        if let Some((_, target, data)) =
+                            late.as_ref().as_ref().and_then(|l| l.on_delete_write).filter(|(on, _, _)| *on == key)
+                        {
+                            objects.insert(target.to_string(), data.to_vec());
+                        }
+                        if if_match.is_some() && late.as_ref().as_ref().is_some_and(|l| l.refuse_conditional_delete) {
+                            return reply(501)
+                                .body(axum::body::Body::from("<Error><Code>NotImplemented</Code></Error>"))
+                                .unwrap();
+                        }
+                        // `If-Match` as S3 applies it: a tag that no longer
+                        // names the object refuses the delete.
+                        if let Some(expected) = &if_match {
+                            if objects.get(&key).map(|data| etag(data)).as_ref() != Some(expected) {
+                                return reply(412).body(axum::body::Body::empty()).unwrap();
+                            }
+                        }
+                        objects.remove(&key);
+                        return reply(204).body(axum::body::Body::empty()).unwrap();
+                    }
+                    if let Some(late) = late.as_ref().as_ref().filter(|l| l.source == key) {
+                        if method == Method::HEAD {
+                            let n = heads.fetch_add(1, Ordering::SeqCst) + 1;
+                            let now = match late.head {
+                                Some((HeadWhen::Nth(at), status)) if at == n => Some(status),
+                                Some((HeadWhen::Exists(other), status)) if objects.contains_key(other) => Some(status),
+                                _ => None,
+                            };
+                            if let Some(status) = now {
+                                return reply(status).body(axum::body::Body::empty()).unwrap();
+                            }
+                        }
+                        if method == Method::GET
+                            && late.upload.is_empty()
+                            && reads.fetch_add(1, Ordering::SeqCst) == 0
+                        {
+                            if late.no_etag {
+                                let stored = objects.get(&key).cloned().unwrap_or_default();
+                                return reply(200)
+                                    .header("Content-Length", stored.len())
+                                    .header("Last-Modified", "Sun, 20 Dec 2026 10:00:00 GMT")
+                                    .body(axum::body::Body::from(stored))
+                                    .unwrap();
+                            }
+                            if late.wrong_body {
+                                let stored = objects.get(&key).cloned().unwrap_or_default();
+                                return reply(200)
+                                    .header("Content-Length", late.data.len())
+                                    .header("ETag", etag(&stored))
+                                    .header("Last-Modified", "Sun, 20 Dec 2026 10:00:00 GMT")
+                                    .body(axum::body::Body::from(late.data.to_vec()))
+                                    .unwrap();
+                            }
+                            let sent = late.data.to_vec();
+                            match late.then {
+                                Some(back) => objects.insert(key.clone(), back.to_vec()),
+                                None => objects.insert(key.clone(), sent.clone()),
+                            };
+                            return reply(200)
+                                .header("Content-Length", sent.len())
+                                .header("ETag", etag(&sent))
+                                .header("Last-Modified", "Sun, 20 Dec 2026 10:00:00 GMT")
+                                .body(axum::body::Body::from(sent))
+                                .unwrap();
+                        }
+                    }
+                    let Some(data) = objects.get(&key).cloned() else {
+                        return reply(404)
+                            .body(axum::body::Body::from(if method == Method::HEAD {
+                                String::new()
+                            } else {
+                                "<Error><Code>NoSuchKey</Code></Error>".to_string()
+                            }))
+                            .unwrap();
+                    };
+                    if method == Method::HEAD && untagged == Some(Untagged::Silent) {
+                        // A stream, or axum would name its length.
+                        let empty = futures_util::stream::empty::<Result<axum::body::Bytes, std::io::Error>>();
+                        return reply(200)
+                            .header("ETag", etag(&data))
+                            .body(axum::body::Body::from_stream(empty))
+                            .unwrap();
+                    }
+                    let mut builder = reply(200)
+                        .header("Content-Length", data.len())
+                        .header("ETag", etag(&data));
+                    if !untagged.is_some_and(|u| u.names_no_date(&objects)) {
+                        let hour = if rewritten(&key, &data) { 11 } else { 10 };
+                        builder = builder
+                            .header("Last-Modified", format!("Sun, 20 Dec 2026 {hour}:00:00 GMT"));
+                    }
+                    if method == Method::HEAD {
+                        builder.body(axum::body::Body::empty()).unwrap()
+                    } else {
+                        builder.body(axum::body::Body::from(data)).unwrap()
+                    }
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), objects, copies, server)
+    }
+
+    async fn no_copy_provider(
+        endpoint: &str,
+        objects: &MemoryObjects,
+        seed: &[(&str, &[u8])],
+    ) -> S3Provider {
+        let mut provider = make_provider(Some(endpoint));
+        provider.connected = true;
+        provider.config.skip_dir_markers = true;
+        let mut store = objects.lock().unwrap();
+        for (key, data) in seed {
+            store.insert((*key).to_string(), data.to_vec());
+        }
+        provider
+    }
+
+    /// The class fix, on a vendor the table does not know: CopyObject answers
+    /// 501, the rename copies by transfer and still completes, where 4.2.9
+    /// failed with a misleading "path does not exist".
+    #[tokio::test]
+    async fn a_rename_completes_when_copy_object_answers_501() {
+        use std::sync::atomic::Ordering;
+        let (endpoint, objects, refused, server) = spawn_no_copy_s3().await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src/a.txt", b"hello")]).await;
+
+        let result = provider.rename("/src/a.txt", "/dst/a.txt").await;
+        // A plain copy hands the 501 back as NotSupported: the caller runs
+        // the transfer as its own steps, nothing is copied inside the provider.
+        let plain = StorageProvider::server_side_copy(&mut provider, "/dst/a.txt", "/c.txt").await;
+        server.abort();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(
+            matches!(plain, Err(ProviderError::NotSupported(_))),
+            "{plain:?}"
+        );
+        let store = objects.lock().unwrap();
+        assert!(!store.contains_key("c.txt"));
+        assert_eq!(
+            store.get("dst/a.txt").map(Vec::as_slice),
+            Some(&b"hello"[..])
+        );
+        assert!(
+            !store.contains_key("src/a.txt"),
+            "the source is gone after the move"
+        );
+        assert_eq!(
+            refused.load(Ordering::SeqCst),
+            2,
+            "one CopyObject refused for the rename, one for the plain copy"
+        );
+    }
+
+    /// A vendor the table marks without CopyObject (Telnyx, Altare) never
+    /// sends one: a folder moves key by key through a transfer copy, and a
+    /// plain copy keeps its source.
+    #[tokio::test]
+    async fn a_vendor_without_copy_object_moves_and_copies_without_sending_one() {
+        use std::sync::atomic::Ordering;
+        let (endpoint, objects, refused, server) = spawn_no_copy_s3().await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/", b""),
+                ("src/d/one.txt", b"one"),
+                ("src/d/two.txt", b"second"),
+            ],
+        )
+        .await;
+        provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        });
+
+        let moved = provider.rename("/src/d", "/moved").await;
+        // A plain server-side copy is refused, so the caller runs the
+        // transfer as its own steps (progress, cancel); the fallback every
+        // copy surface uses then completes it.
+        let direct =
+            StorageProvider::server_side_copy(&mut provider, "/moved/one.txt", "/copy.txt").await;
+        let copied = crate::copy_fallback::server_side_copy_with_fallback(
+            &mut provider,
+            "/moved/one.txt",
+            "/copy.txt",
+        )
+        .await;
+        server.abort();
+        assert!(moved.is_ok(), "{moved:?}");
+        assert!(
+            matches!(direct, Err(ProviderError::NotSupported(_))),
+            "{direct:?}"
+        );
+        assert!(copied.is_ok(), "{copied:?}");
+        let store = objects.lock().unwrap();
+        let keys: Vec<&str> = store.keys().map(String::as_str).collect();
+        // The folder marker moved too, written as a marker.
+        assert_eq!(
+            keys,
+            ["copy.txt", "moved/", "moved/one.txt", "moved/two.txt"]
+        );
+        assert_eq!(store["moved/two.txt"], b"second");
+        assert_eq!(store["copy.txt"], b"one");
+        assert_eq!(
+            refused.load(Ordering::SeqCst),
+            0,
+            "no CopyObject is ever sent"
+        );
+    }
+
+    /// Gral G1: a rename without CopyObject downloads the source and uploads
+    /// it again. A second client that writes the source meanwhile must find
+    /// its version still there: the rename fails and the source is kept,
+    /// for a file and for a file inside a renamed folder.
+    #[tokio::test]
+    async fn a_rename_by_transfer_keeps_a_source_written_during_the_copy() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        // A file. The late write has the length of the original, so the
+        // size read back cannot tell the versions apart.
+        let (endpoint, objects, _refused, server) =
+            spawn_no_copy_s3_with(Some(LateWrite::on_put("dst.txt", "src.txt", b"v2v2"))).await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        assert!(renamed.is_err(), "{renamed:?}");
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store["src.txt"], b"v2v2",
+            "the version written during the copy is kept"
+        );
+        assert_eq!(store["dst.txt"], b"v1v1");
+
+        // A file inside a folder renamed key by key.
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite::on_put(
+            "moved/one.txt",
+            "src/d/one.txt",
+            b"two",
+        )))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/one.txt", b"one"), ("src/d/other.txt", b"other")],
+        )
+        .await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        assert!(renamed.is_err(), "{renamed:?}");
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store["src/d/one.txt"], b"two",
+            "the version written during the copy is kept"
+        );
+        assert_eq!(store["moved/one.txt"], b"one");
+    }
+
+    /// Gral R3: the GET of a rename by transfer is bound to the ETag the
+    /// HEAD read. A source that is another version when the GET arrives and
+    /// back to the first right after (so the HEAD before the delete matches
+    /// again) is not copied, and nothing is deleted: the copied bytes are
+    /// always the version the delete is bound to.
+    #[tokio::test]
+    async fn a_rename_by_transfer_copies_only_the_version_its_delete_is_bound_to() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"v2v2",
+            then: Some(b"v1v1"),
+            head: None,
+            opaque: true,
+            stall: false,
+            gone: false,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store.get("src.txt").map(Vec::as_slice),
+            Some(b"v1v1".as_slice()),
+            "the source is kept"
+        );
+        assert!(
+            !store.contains_key("dst.txt"),
+            "nothing was copied: {store:?}"
+        );
+        let message = renamed.unwrap_err().to_string();
+        assert!(
+            message.contains("nothing was copied or deleted"),
+            "{message}"
+        );
+    }
+
+    /// Gral R4: a HEAD before the delete that cannot be read proves no
+    /// change. The source is kept, and the message says the state is
+    /// unknown rather than that the source changed.
+    #[tokio::test]
+    async fn an_unreadable_check_before_the_delete_is_not_reported_as_a_change() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"v1v1",
+            then: None,
+            head: Some((HeadWhen::Exists("dst.txt"), 403)),
+            opaque: false,
+            stall: false,
+            gone: false,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("could not be checked again"), "{message}");
+        assert!(message.contains("unknown"), "{message}");
+        assert!(!message.contains("changed after"), "{message}");
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["src.txt"], b"v1v1", "the source is kept");
+        assert_eq!(store["dst.txt"], b"v1v1");
+
+        // A first HEAD that fails is that failure, not a missing ETag.
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"v1v1",
+            then: None,
+            head: Some((HeadWhen::Nth(1), 403)),
+            opaque: false,
+            stall: false,
+            gone: false,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let copied = provider
+            .copy_by_transfer("/src.txt", "/dst.txt", 4, &NoopServerCopyObserver)
+            .await;
+        server.abort();
+        let error = copied.unwrap_err();
+        assert!(
+            !matches!(error, ProviderError::NotSupported(_)),
+            "{error:?}"
+        );
+        assert!(
+            !error.to_string().contains("no single strong ETag"),
+            "{error}"
+        );
+        assert!(!objects.lock().unwrap().contains_key("dst.txt"));
+    }
+
+    /// The GET of a rename by transfer is bound to an ETag passed with the
+    /// call, never kept on the provider: a rename cancelled while it reads
+    /// leaves the next download of the same provider unbound.
+    #[tokio::test]
+    async fn a_cancelled_rename_by_transfer_leaves_the_next_download_unbound() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"v1v1",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: true,
+            gone: false,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src.txt", b"v1v1"), ("other.txt", b"other")],
+        )
+        .await;
+        provider.force_vendor_limits = Some(no_copy);
+        let staging = tempfile::tempdir().unwrap();
+        provider.transfer_temp_dir = Some(staging.path().to_path_buf());
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            provider.rename("/src.txt", "/dst.txt"),
+        )
+        .await;
+        assert!(cancelled.is_err(), "the rename was still reading");
+        let left: Vec<_> = std::fs::read_dir(staging.path()).unwrap().collect();
+        assert!(left.is_empty(), "the staged file is removed: {left:?}");
+        let local = tempfile::NamedTempFile::new().unwrap();
+        provider
+            .download("/other.txt", local.path().to_str().unwrap(), None)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(std::fs::read(local.path()).unwrap(), b"other");
+
+        // Cancelled while it uploads, with the whole object staged.
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "dst.txt",
+            source: "src.txt",
+            data: b"v1v1",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: true,
+            gone: false,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        provider.transfer_temp_dir = Some(staging.path().to_path_buf());
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            provider.rename("/src.txt", "/dst.txt"),
+        )
+        .await;
+        server.abort();
+        assert!(cancelled.is_err(), "the rename was still uploading");
+        let left: Vec<_> = std::fs::read_dir(staging.path()).unwrap().collect();
+        assert!(left.is_empty(), "the staged file is removed: {left:?}");
+        assert_eq!(objects.lock().unwrap()["src.txt"], b"v1v1");
+    }
+
+    /// The bytes a rename by transfer downloads are checked against the
+    /// pinned ETag when it is the content MD5: bytes of the same length that
+    /// do not match it are not uploaded, and the source is kept.
+    #[tokio::test]
+    async fn a_rename_by_transfer_refuses_bytes_that_do_not_match_their_etag() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"XXXX",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: false,
+            gone: false,
+            wrong_body: true,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store.get("src.txt").map(Vec::as_slice),
+            Some(b"v1v1".as_slice())
+        );
+        assert!(
+            !store.contains_key("dst.txt"),
+            "nothing was uploaded: {store:?}"
+        );
+        let error = renamed.unwrap_err();
+        for shown in [error.to_string(), format!("{error:?}")] {
+            assert!(shown.contains("nothing was uploaded"), "{shown}");
+            // Neither digest: the ETag of v1v1 nor that of the bytes read.
+            assert!(!shown.contains("8d8c0fbcc727"), "{shown}");
+            assert!(!shown.contains("ad347226dcc1"), "{shown}");
+        }
+    }
+
+    /// A source another client removed after it was copied is a rename
+    /// done, not a failure: a folder rename goes on and deletes the other
+    /// sources it copied.
+    #[tokio::test]
+    async fn a_source_removed_after_its_copy_does_not_stop_the_cleanup() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "moved/one.txt",
+            source: "src/d/one.txt",
+            data: b"",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: false,
+            gone: true,
+            wrong_body: false,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/one.txt", b"one"), ("src/d/other.txt", b"other")],
+        )
+        .await;
+        provider.force_vendor_limits = Some(no_copy);
+        provider.rename("/src/d", "/moved").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert!(!store.keys().any(|k| k.starts_with("src/d/")), "{store:?}");
+        assert_eq!(store["moved/one.txt"], b"one");
+        assert_eq!(store["moved/other.txt"], b"other");
+    }
+
+    /// The debug log of a request masks the credentials and withholds any
+    /// other header value that repeats one this session sent, such as an
+    /// `If-Match` with an ETag a server built from the session token.
+    #[test]
+    fn the_logged_headers_withhold_a_value_this_session_sent() {
+        let sent = SentSecrets {
+            values: vec!["SESSIONTOKEN123456".into()],
+            missing_token: false,
+        };
+        let headers: HashMap<String, String> = [
+            ("Authorization", "AWS4-HMAC-SHA256 Credential=x"),
+            ("x-amz-security-token", "SESSIONTOKEN123456"),
+            ("if-match", "\"SESSIONTOKEN123456\""),
+            ("x-amz-copy-source-if-match", "\"SESSIONTOKEN123456\""),
+            ("x-amz-date", "20261221T000000Z"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let logged = format!("{:?}", logged_headers(&headers, &sent));
+        assert!(!logged.contains("SESSIONTOKEN123456"), "{logged}");
+        assert!(!logged.contains("Credential=x"), "{logged}");
+        assert!(logged.contains("20261221T000000Z"), "{logged}");
+    }
+
+    /// A metadata name comes from the server too, and a copy by transfer sends
+    /// it again: neither the log nor the refusal shows a token in it.
+    #[test]
+    fn a_header_name_never_shows_a_value_this_session_sent() {
+        // Sent in capitals, repeated as HTTP writes a name.
+        let sent = SentSecrets::of(&["SessionToken123456"]);
+        let name = "x-amz-meta-sessiontoken123456";
+        let headers = HashMap::from([(name.to_string(), "blue".to_string())]);
+        let logged = format!("{:?}", logged_headers(&headers, &sent));
+        assert!(!logged.contains("sessiontoken123456"), "{logged}");
+        assert!(logged.contains("blue"), "{logged}");
+
+        let mut source = reqwest::header::HeaderMap::new();
+        source.insert(
+            reqwest::header::HeaderName::from_static("x-amz-meta-sessiontoken123456"),
+            reqwest::header::HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        let refused = carried_object_headers(&source, &sent)
+            .expect_err("not text")
+            .to_string();
+        assert!(!refused.contains("sessiontoken123456"), "{refused}");
+        assert!(refused.contains("header of the source"), "{refused}");
+    }
+
+    /// What the FileLu double keeps, with its content type: every object under
+    /// its slashless name, as FileLu did (measured live, 2026-12-25), or a
+    /// folder under `name/` (`FileluDouble::slash_folders`).
+    type FileluObjects =
+        std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (String, Vec<u8>)>>>;
+
+    /// How the FileLu double answers beside its defaults.
+    #[derive(Clone, Copy, Default)]
+    struct FileluDouble {
+        /// Rows of one listing page; 0 is a single page.
+        page: usize,
+        /// Every listing answers 403.
+        refuse_listings: bool,
+        /// The batch delete answers 501, so the provider deletes key by key.
+        refuse_batch: bool,
+        /// The copy of this key answers 403.
+        refuse_copy_of: Option<&'static str>,
+        /// Another client writes this key right before its DELETE arrives.
+        late_write: Option<&'static str>,
+        /// What a DELETE with `If-Match` does.
+        if_match: IfMatch,
+        /// A folder is the object `name/`, no flat listing names it, and its
+        /// DELETE leaves it while it holds something (measured live,
+        /// 2026-12-26). A file `name` answers a HEAD of `name/`.
+        slash_folders: bool,
+        /// A delete of this object answers success and leaves it.
+        keeps: Option<&'static str>,
+        /// What the first delete of this object does.
+        first_delete: Option<(&'static str, FirstDelete)>,
+        /// Once something was deleted, every read answers 403.
+        unread_after_delete: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum FirstDelete {
+        /// It answers success, and an older copy of the object, one second
+        /// before it, takes its place (measured live, 2026-12-26).
+        ShowsAnOlderCopy,
+        /// The same, and another client removes `moved/a.txt` meanwhile.
+        ShowsAnOlderCopyAndLosesTheMovedOne,
+        /// It removes the object, and another client writes `newer` there at
+        /// once.
+        IsFollowedByAWrite,
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    enum IfMatch {
+        #[default]
+        Ignored,
+        Honored,
+        /// 501.
+        Refused,
+    }
+
+    /// FileLu's S3 gateway as measured: HEAD, GET, PUT and DELETE take
+    /// `name/` and `name` for the same object, listings name it `name`, the
+    /// batch delete removes the exact key only, and a DELETE ignores
+    /// `If-Match`.
+    async fn spawn_filelu_s3(
+        double: FileluDouble,
+        seed: &[(&str, &str, &[u8])],
+    ) -> (S3Provider, FileluObjects, tokio::task::JoinHandle<()>) {
+        let objects: FileluObjects = Default::default();
+        for (key, content_type, data) in seed {
+            objects
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), (content_type.to_string(), data.to_vec()));
+        }
+        let store = std::sync::Arc::clone(&objects);
+        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let first_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app =
+            axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
+                let store = std::sync::Arc::clone(&store);
+                let deleted = std::sync::Arc::clone(&deleted);
+                let first_done = std::sync::Arc::clone(&first_done);
+                async move {
+                    let (head, body) = req.into_parts();
+                    let method = head.method.clone();
+                    let url = reqwest::Url::parse(&format!("http://fixture{}", head.uri)).unwrap();
+                    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+                    if method == Method::DELETE || query.contains_key("delete") {
+                        deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    } else if double.unread_after_delete
+                        && deleted.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return axum::http::Response::builder()
+                            .status(403)
+                            .body(axum::body::Body::empty())
+                            .unwrap();
+                    }
+                    let named = |path: &str| {
+                        let path = urlencoding::decode(path).unwrap().into_owned();
+                        let path = path.trim_start_matches('/');
+                        path.strip_prefix("test-bucket")
+                            .unwrap_or(path)
+                            .trim_matches('/')
+                            .to_string()
+                    };
+                    let key = named(url.path());
+                    let header = |name: &str| {
+                        head.headers
+                            .get(name)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string)
+                    };
+                    let copy_from = header("x-amz-copy-source").map(|source| named(&source));
+                    let content_type = header("content-type")
+                        .unwrap_or_else(|| "application/octet-stream".to_string());
+                    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                    let etag = |data: &[u8]| {
+                        use md5::{Digest, Md5};
+                        format!("\"{}\"", hex::encode(Md5::digest(data)))
+                    };
+                    let answer = |status: u16, body: String| {
+                        axum::http::Response::builder()
+                            .status(status)
+                            .body(axum::body::Body::from(body))
+                            .unwrap()
+                    };
+                    // When the object was stored, as HEAD and listings say it.
+                    let stored_at = |name: &str, data: &[u8]| {
+                        let seeded = chrono::DateTime::parse_from_rfc3339("2026-12-20T10:00:00Z")
+                            .unwrap()
+                            .with_timezone(&Utc);
+                        let older = double.first_delete
+                            == Some((name, FirstDelete::ShowsAnOlderCopy))
+                            && first_done.load(std::sync::atomic::Ordering::SeqCst);
+                        match data == b"newer" {
+                            true => Utc::now(),
+                            false => seeded - chrono::Duration::seconds(older.into()),
+                        }
+                    };
+                    let first_delete_of = |name: &str| {
+                        double
+                            .first_delete
+                            .filter(|(key, _)| *key == name)
+                            .filter(|_| !first_done.swap(true, std::sync::atomic::Ordering::SeqCst))
+                            .map(|(_, does)| does)
+                    };
+                    let mut store = store.lock().unwrap();
+                    let folder = format!("{key}/");
+                    let names_a_folder =
+                        double.slash_folders && !key.is_empty() && url.path().ends_with('/');
+                    let answers_as_file =
+                        method != Method::PUT && method != Method::DELETE && store.contains_key(&key);
+                    let key = match names_a_folder && !answers_as_file {
+                        true => folder,
+                        false => key,
+                    };
+                    match method {
+                        Method::GET if key.is_empty() => {
+                            if double.refuse_listings {
+                                return answer(403, "<Error><Code>AccessDenied</Code></Error>".into());
+                            }
+                            let prefix = query.get("prefix").cloned().unwrap_or_default();
+                            let delimited = query.get("delimiter").is_some_and(|d| d == "/");
+                            // (name, row): an object sorts before the folder
+                            // of the same name, so a page can end between them.
+                            let mut rows = std::collections::BTreeMap::new();
+                            for (name, (_, data)) in store.iter() {
+                                let Some(rest) = name.strip_prefix(&prefix) else {
+                                    continue;
+                                };
+                                match rest.find('/').filter(|_| delimited) {
+                                    Some(cut) => {
+                                        let folder = format!("{prefix}{}/", &rest[..cut]);
+                                        let row = format!(
+                                            "<CommonPrefixes><Prefix>{folder}</Prefix></CommonPrefixes>"
+                                        );
+                                        rows.insert(folder, row);
+                                    }
+                                    None if name.ends_with('/') => {}
+                                    None => {
+                                        let row = format!(
+                                            "<Contents><Key>{name}</Key><Size>{}</Size>\
+                                             <ETag>{}</ETag>\
+                                             <LastModified>{}</LastModified>\
+                                             </Contents>",
+                                            data.len(),
+                                            quick_xml::escape::escape(etag(data)),
+                                            stored_at(name, data).format("%Y-%m-%dT%H:%M:%S.000Z")
+                                        );
+                                        rows.insert(name.clone(), row);
+                                    }
+                                }
+                            }
+                            let from: usize = query
+                                .get("continuation-token")
+                                .and_then(|token| token.parse().ok())
+                                .unwrap_or(0);
+                            let page = match double.page {
+                                0 => rows.len().max(1),
+                                page => page,
+                            };
+                            let next = match from + page < rows.len() {
+                                true => format!(
+                                    "<NextContinuationToken>{}</NextContinuationToken>",
+                                    from + page
+                                ),
+                                false => String::new(),
+                            };
+                            let shown: String = rows.into_values().skip(from).take(page).collect();
+                            answer(
+                                200,
+                                format!("<ListBucketResult>{shown}{next}</ListBucketResult>"),
+                            )
+                        }
+                        Method::POST if query.contains_key("delete") => {
+                            if double.refuse_batch {
+                                return answer(501, "<Error><Code>NotImplemented</Code></Error>".into());
+                            }
+                            let body = String::from_utf8_lossy(&body).into_owned();
+                            let named: Vec<String> = store
+                                .keys()
+                                .filter(|name| body.contains(&format!("<Key>{name}</Key>")))
+                                .filter(|name| double.keeps != Some(name.as_str()))
+                                .cloned()
+                                .collect();
+                            for name in named {
+                                match first_delete_of(&name) {
+                                    Some(FirstDelete::ShowsAnOlderCopy) => {}
+                                    Some(FirstDelete::ShowsAnOlderCopyAndLosesTheMovedOne) => {
+                                        store.remove("moved/a.txt");
+                                    }
+                                    Some(FirstDelete::IsFollowedByAWrite) => {
+                                        store.get_mut(&name).unwrap().1 = b"newer".to_vec();
+                                    }
+                                    None => {
+                                        store.remove(&name);
+                                    }
+                                }
+                            }
+                            answer(200, "<DeleteResult/>".into())
+                        }
+                        Method::PUT => {
+                            let (stored, reply) = match copy_from {
+                                Some(source) if double.refuse_copy_of == Some(source.as_str()) => {
+                                    return answer(
+                                        403,
+                                        "<Error><Code>AccessDenied</Code></Error>".into(),
+                                    );
+                                }
+                                Some(source) => {
+                                    let Some(copied) = store.get(&source).cloned() else {
+                                        return answer(
+                                            404,
+                                            "<Error><Code>NoSuchKey</Code></Error>".into(),
+                                        );
+                                    };
+                                    let reply = format!(
+                                        "<CopyObjectResult><ETag>{}</ETag></CopyObjectResult>",
+                                        quick_xml::escape::escape(etag(&copied.1))
+                                    );
+                                    (copied, reply)
+                                }
+                                None => ((content_type, body.to_vec()), String::new()),
+                            };
+                            let tag = etag(&stored.1);
+                            store.insert(key, stored);
+                            axum::http::Response::builder()
+                                .status(200)
+                                .header("ETag", tag)
+                                .body(axum::body::Body::from(reply))
+                                .unwrap()
+                        }
+                        Method::DELETE => {
+                            if double.late_write == Some(key.as_str()) {
+                                store.insert(key.clone(), (content_type, b"late".to_vec()));
+                            }
+                            if let Some(expected) = header("if-match") {
+                                let now = store.get(&key).map(|(_, data)| etag(data));
+                                match double.if_match {
+                                    IfMatch::Refused => return answer(501, String::new()),
+                                    IfMatch::Honored if now.as_ref() != Some(&expected) => {
+                                        return answer(412, String::new());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            match first_delete_of(&key) {
+                                Some(FirstDelete::ShowsAnOlderCopy) => {
+                                    return answer(204, String::new());
+                                }
+                                Some(FirstDelete::ShowsAnOlderCopyAndLosesTheMovedOne) => {
+                                    store.remove("moved/a.txt");
+                                    return answer(204, String::new());
+                                }
+                                Some(FirstDelete::IsFollowedByAWrite) => {
+                                    if let Some((_, data)) = store.get_mut(&key) {
+                                        *data = b"newer".to_vec();
+                                    }
+                                    return answer(204, String::new());
+                                }
+                                None => {}
+                            }
+                            let holds = key.ends_with('/')
+                                && store.keys().any(|name| *name != key && name.starts_with(&key));
+                            if !holds && double.keeps != Some(key.as_str()) {
+                                store.remove(&key);
+                            }
+                            answer(204, String::new())
+                        }
+                        _ => {
+                            let Some((content_type, data)) = store.get(&key).cloned() else {
+                                return answer(404, String::new());
+                            };
+                            let sent = match method == Method::HEAD {
+                                true => Vec::new(),
+                                false => data.clone(),
+                            };
+                            axum::http::Response::builder()
+                                .status(200)
+                                .header("Content-Type", content_type)
+                                .header("Content-Length", data.len())
+                                .header("ETag", etag(&data))
+                                .header(
+                                    "Last-Modified",
+                                    stored_at(&key, &data)
+                                        .format("%a, %d %b %Y %H:%M:%S GMT")
+                                        .to_string(),
+                                )
+                                .body(axum::body::Body::from(sent))
+                                .unwrap()
+                        }
+                    }
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        provider.force_filelu = true;
+        (provider, objects, server)
+    }
+
+    fn filelu_names(objects: &FileluObjects) -> Vec<String> {
+        objects.lock().unwrap().keys().cloned().collect()
+    }
+
+    const FILELU_FOLDER: &str = "application/x-directory";
+    const FILELU_PLAIN: &str = "application/octet-stream";
+
+    /// FileLu answers HEAD of a folder's name with its zero-byte marker.
+    /// `stat` called that a file, so `rm` and `rm -r` removed the marker,
+    /// said the folder was deleted and left what it held.
+    #[tokio::test]
+    async fn a_filelu_folder_is_removed_with_what_it_holds() {
+        for (case, content_type) in [("mkdir", FILELU_FOLDER), ("no type", FILELU_PLAIN)] {
+            let seed: &[(&str, &str, &[u8])] = &[
+                ("docs", content_type, b""),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ("docs/sub/b.txt", FILELU_PLAIN, b"b"),
+                ("docs.txt", FILELU_PLAIN, b"kept"),
+            ];
+            let (mut provider, objects, server) =
+                spawn_filelu_s3(FileluDouble::default(), seed).await;
+            assert!(provider.stat("/docs").await.unwrap().is_dir, "{case}");
+            // Without `-r` a folder that holds something is refused.
+            let refused = crate::providers::delete_non_recursive(&mut provider, "/docs").await;
+            assert!(refused.is_err(), "{case}: {refused:?}");
+            assert_eq!(filelu_names(&objects).len(), 4, "{case}: nothing deleted");
+            let refused = crate::providers::delete_file_only(&mut provider, "/docs").await;
+            assert!(refused.is_err(), "{case}: {refused:?}");
+            assert_eq!(filelu_names(&objects).len(), 4, "{case}: nothing deleted");
+
+            // A marker without the directory type can be an empty file: it
+            // stays, and the removal says so.
+            let typed = content_type == FILELU_FOLDER;
+            let removed = crate::providers::delete_recursive(&mut provider, "/docs").await;
+            server.abort();
+            assert_eq!(removed.is_ok(), typed, "{case}: {removed:?}");
+            let left: &[&str] = match typed {
+                true => &["docs.txt"],
+                false => &["docs", "docs.txt"],
+            };
+            assert_eq!(filelu_names(&objects), left, "{case}");
+        }
+    }
+
+    /// An empty FileLu folder is a folder, and a real empty file, which
+    /// differs from it by its content type only, stays a file.
+    #[tokio::test]
+    async fn an_empty_filelu_folder_and_an_empty_file_are_told_apart() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble::default(),
+            &[
+                ("empty", FILELU_FOLDER, b""),
+                ("empty.txt", FILELU_PLAIN, b""),
+                ("kept.txt", FILELU_PLAIN, b"kept"),
+            ],
+        )
+        .await;
+        assert!(provider.stat("/empty").await.unwrap().is_dir);
+        let file = provider.stat("/empty.txt").await.unwrap();
+        assert!(!file.is_dir, "an empty file is a file");
+        assert_eq!(file.size, 0);
+        crate::providers::delete_recursive(&mut provider, "/empty")
+            .await
+            .unwrap();
+        assert_eq!(filelu_names(&objects), ["empty.txt", "kept.txt"]);
+        crate::providers::delete_file_only(&mut provider, "/empty.txt")
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(filelu_names(&objects), ["kept.txt"]);
+    }
+
+    /// The listing that tells an untyped FileLu marker from an empty file
+    /// fails: `stat` fails with it, and nothing is deleted. Answering "a
+    /// file" would bring the false success back.
+    #[tokio::test]
+    async fn a_filelu_name_that_cannot_be_checked_is_an_error_and_deletes_nothing() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble {
+                refuse_listings: true,
+                ..FileluDouble::default()
+            },
+            &[
+                ("docs", FILELU_PLAIN, b""),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+            ],
+        )
+        .await;
+        let described = provider.stat("/docs").await;
+        assert!(described.is_err(), "{described:?}");
+        let deleted = crate::providers::delete_recursive(&mut provider, "/docs").await;
+        assert!(deleted.is_err(), "{deleted:?}");
+        let deleted = crate::providers::delete_non_recursive(&mut provider, "/docs").await;
+        assert!(deleted.is_err(), "{deleted:?}");
+        // A file with bytes needs no listing.
+        assert_eq!(provider.stat("/docs/a.txt").await.unwrap().size, 1);
+        server.abort();
+        assert_eq!(filelu_names(&objects), ["docs", "docs/a.txt"]);
+    }
+
+    /// Elsewhere an object `docs` and a folder `docs/` are two things: the
+    /// FileLu rule must not take the folder for the object.
+    #[tokio::test]
+    async fn an_object_named_like_a_folder_stays_a_file_off_filelu() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble::default(),
+            &[
+                ("docs", FILELU_PLAIN, b""),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+            ],
+        )
+        .await;
+        provider.force_filelu = false;
+        assert!(!provider.stat("/docs").await.unwrap().is_dir);
+        crate::providers::delete_recursive(&mut provider, "/docs")
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(filelu_names(&objects), ["docs/a.txt"]);
+    }
+
+    /// FileLu takes a DELETE of `docs/` for the object `docs`. When its batch
+    /// delete is refused and the keys go one by one, the removal of the
+    /// folder must not take a file of the same name with it.
+    #[tokio::test]
+    async fn a_filelu_folder_removal_keeps_a_file_of_the_same_name() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble {
+                refuse_batch: true,
+                ..FileluDouble::default()
+            },
+            &[
+                ("docs", FILELU_PLAIN, b"a file"),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+            ],
+        )
+        .await;
+        provider.rmdir_recursive("/docs/").await.unwrap();
+        server.abort();
+        assert_eq!(filelu_names(&objects), ["docs"]);
+        assert_eq!(objects.lock().unwrap()["docs"].1, b"a file");
+    }
+
+    /// A FileLu folder whose marker carries no directory type was copied as
+    /// that one empty object, and the copy was reported as done.
+    #[tokio::test]
+    async fn a_filelu_folder_is_copied_with_what_it_holds() {
+        for (case, content_type) in [("mkdir", FILELU_FOLDER), ("no type", FILELU_PLAIN)] {
+            let (mut provider, objects, server) = spawn_filelu_s3(
+                FileluDouble::default(),
+                &[
+                    ("docs", content_type, b""),
+                    ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ],
+            )
+            .await;
+            StorageProvider::server_side_copy(&mut provider, "/docs", "/copy")
+                .await
+                .unwrap();
+            server.abort();
+            assert_eq!(
+                filelu_names(&objects),
+                ["copy", "copy/a.txt", "docs", "docs/a.txt"],
+                "{case}"
+            );
+            assert_eq!(objects.lock().unwrap()["copy/a.txt"].1, b"a", "{case}");
+        }
+    }
+
+    /// FileLu lists the marker of a folder as an empty file beside the folder
+    /// of the same name, so a download of the parent refused the two. One row
+    /// stays, whatever page each comes in; other files stay as they are.
+    #[tokio::test]
+    async fn a_filelu_folder_is_listed_once() {
+        let seed: &[(&str, &str, &[u8])] = &[
+            ("top/sub", FILELU_FOLDER, b""),
+            ("top/sub/x.txt", FILELU_PLAIN, b"x"),
+            // Sorts between `sub` and `sub/`: the pages below part the two.
+            ("top/sub-1.txt", FILELU_PLAIN, b"1"),
+            // Empty files, one of them named like the start of the folder.
+            ("top/su", FILELU_PLAIN, b""),
+            ("top/empty.txt", FILELU_PLAIN, b""),
+            // A file with bytes beside a folder of its name is a real file.
+            ("top/both", FILELU_PLAIN, b"bytes"),
+            ("top/both/y.txt", FILELU_PLAIN, b"y"),
+        ];
+        for page in [0, 1, 2, 3] {
+            let double = FileluDouble {
+                page,
+                ..FileluDouble::default()
+            };
+            let (mut provider, _objects, server) = spawn_filelu_s3(double, seed).await;
+            let rows = |entries: Vec<RemoteEntry>| {
+                let mut rows: Vec<(String, bool)> =
+                    entries.into_iter().map(|e| (e.path, e.is_dir)).collect();
+                rows.sort();
+                rows
+            };
+            let row = |path: &str, is_dir: bool| (path.to_string(), is_dir);
+            assert_eq!(
+                rows(provider.list("/top").await.unwrap()),
+                [
+                    row("/top/both", false),
+                    row("/top/both", true),
+                    row("/top/empty.txt", false),
+                    row("/top/su", false),
+                    row("/top/sub", true),
+                    row("/top/sub-1.txt", false),
+                ],
+                "page of {page}"
+            );
+            // The flat listing a sync scan reads: the marker is the folder.
+            let (flat, truncated) = provider.list_recursive("/top").await.unwrap();
+            assert!(!truncated);
+            assert_eq!(
+                rows(flat),
+                [
+                    row("/top/both", false),
+                    row("/top/both/y.txt", false),
+                    row("/top/empty.txt", false),
+                    row("/top/su", false),
+                    row("/top/sub", true),
+                    row("/top/sub-1.txt", false),
+                    row("/top/sub/x.txt", false),
+                ],
+                "page of {page}"
+            );
+            assert_eq!(
+                rows(provider.find("/top", "su*").await.unwrap()),
+                [row("/top/su", false), row("/top/sub-1.txt", false)],
+                "page of {page}"
+            );
+            // Another server can hold both, and both stay listed.
+            provider.force_filelu = false;
+            let kept = rows(provider.list("/top").await.unwrap());
+            assert!(kept.contains(&row("/top/sub", false)), "{kept:?}");
+            assert!(kept.contains(&row("/top/sub", true)), "{kept:?}");
+            server.abort();
+        }
+    }
+
+    /// A folder rename on FileLu moved the files and left the old folder
+    /// behind, empty: its marker is not among the keys under it. It moves
+    /// too, and it is the last thing deleted. One without the directory type
+    /// can be an empty file: it stays, and the rename says so.
+    #[tokio::test]
+    async fn a_filelu_folder_rename_leaves_no_empty_folder_behind() {
+        for (case, content_type) in [("mkdir", FILELU_FOLDER), ("no type", FILELU_PLAIN)] {
+            let (mut provider, objects, server) = spawn_filelu_s3(
+                FileluDouble::default(),
+                &[
+                    ("docs", content_type, b""),
+                    ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ("docs/sub", FILELU_FOLDER, b""),
+                    ("docs/sub/b.txt", FILELU_PLAIN, b"b"),
+                ],
+            )
+            .await;
+            let typed = content_type == FILELU_FOLDER;
+            let renamed = provider.rename("/docs", "/moved").await;
+            server.abort();
+            assert_eq!(renamed.is_ok(), typed, "{case}: {renamed:?}");
+            let marker = if typed { "moved" } else { "docs" };
+            assert_eq!(
+                filelu_names(&objects),
+                [marker, "moved/a.txt", "moved/sub", "moved/sub/b.txt"],
+                "{case}"
+            );
+            let objects = objects.lock().unwrap();
+            assert_eq!(objects[marker], (content_type.to_string(), Vec::new()));
+            assert_eq!(objects["moved/sub/b.txt"].1, b"b", "{case}");
+        }
+    }
+
+    /// A removal that deletes the files one by one and then the folder (one
+    /// with a filter does): with no file under it, a marker without the
+    /// directory type looks like an empty file, so it stays and the removal
+    /// says so. A folder that holds something is refused, and a file with bytes
+    /// at its name stays.
+    #[tokio::test]
+    async fn a_filelu_folder_emptied_file_by_file_is_removed() {
+        for (case, content_type, data, left, done) in [
+            ("mkdir", FILELU_FOLDER, b"".as_slice(), false, true),
+            ("no type", FILELU_PLAIN, b"".as_slice(), true, false),
+            ("a file", FILELU_PLAIN, b"a file".as_slice(), true, true),
+        ] {
+            let (mut provider, objects, server) = spawn_filelu_s3(
+                FileluDouble::default(),
+                &[
+                    ("docs", content_type, data),
+                    ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ],
+            )
+            .await;
+            assert!(provider.rmdir("/docs").await.is_err(), "{case}: not empty");
+            assert_eq!(filelu_names(&objects), ["docs", "docs/a.txt"], "{case}");
+            let mut worker = provider.clone_for_transfer().unwrap();
+            worker.delete("/docs/a.txt").await.unwrap();
+            let removed = provider.rmdir("/docs").await;
+            server.abort();
+            assert_eq!(removed.is_ok(), done, "{case}: {removed:?}");
+            assert_eq!(
+                objects
+                    .lock()
+                    .unwrap()
+                    .get("docs")
+                    .map(|(_, data)| data.as_slice()),
+                left.then_some(data),
+                "{case}"
+            );
+        }
+    }
+
+    /// The folders inside go first. An empty file is no folder: a client of
+    /// `serve` can ask to remove one by its name, and it stays.
+    #[tokio::test]
+    async fn a_filelu_folder_removal_never_takes_an_empty_file() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble::default(),
+            &[
+                ("docs", FILELU_FOLDER, b""),
+                ("docs/empty.txt", FILELU_PLAIN, b""),
+                ("docs/sub", FILELU_FOLDER, b""),
+                ("docs/sub/b.txt", FILELU_PLAIN, b"b"),
+            ],
+        )
+        .await;
+        assert!(provider.rmdir("/docs/empty.txt").await.is_err());
+        assert!(provider.rmdir_recursive("/docs/empty.txt").await.is_err());
+        assert_eq!(filelu_names(&objects).len(), 4, "an empty file stays");
+        provider.delete("/docs/sub/b.txt").await.unwrap();
+        provider.rmdir("/docs/sub").await.unwrap();
+        assert_eq!(filelu_names(&objects), ["docs", "docs/empty.txt"]);
+        provider.delete("/docs/empty.txt").await.unwrap();
+        provider.rmdir("/docs").await.unwrap();
+        server.abort();
+        assert_eq!(filelu_names(&objects), Vec::<String>::new());
+    }
+
+    /// An empty file at the name of a folder this session emptied is a file,
+    /// whoever writes it: another client, or this session by an upload, a copy
+    /// or a rename. A removal of the folder of that name leaves it.
+    #[tokio::test]
+    async fn a_filelu_folder_name_taken_by_an_empty_file_is_a_file() {
+        for slash_folders in [false, true] {
+            for writer in ["another client", "upload", "copy", "rename"] {
+                let case = format!("{writer}, slash {slash_folders}");
+                let marker = if slash_folders { "docs/" } else { "docs" };
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        slash_folders,
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        (marker, FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                        ("empty.txt", FILELU_PLAIN, b""),
+                    ],
+                )
+                .await;
+                provider.delete("/docs/a.txt").await.unwrap();
+                match writer {
+                    "another client" => {
+                        let file = (FILELU_PLAIN.to_string(), Vec::new());
+                        objects.lock().unwrap().insert("docs".into(), file);
+                    }
+                    "upload" => {
+                        let empty = tempfile::NamedTempFile::new().unwrap();
+                        let path = empty.path().to_str().unwrap();
+                        provider.upload(path, "/docs", None).await.unwrap();
+                    }
+                    _ => {
+                        provider.rmdir("/docs").await.unwrap();
+                        match writer {
+                            "rename" => provider.rename("/empty.txt", "/docs").await.unwrap(),
+                            _ => StorageProvider::server_side_copy(
+                                &mut provider,
+                                "/empty.txt",
+                                "/docs",
+                            )
+                            .await
+                            .unwrap(),
+                        }
+                    }
+                }
+                assert!(provider.rmdir("/docs").await.is_err(), "{case}");
+                assert!(provider.rmdir_recursive("/docs").await.is_err(), "{case}");
+                server.abort();
+                let objects = objects.lock().unwrap();
+                let (content_type, data) = objects.get("docs").expect("the file stays");
+                assert_ne!(content_type, FILELU_FOLDER, "{case}");
+                assert!(data.is_empty(), "{case}");
+            }
+        }
+    }
+
+    /// FileLu keeps a folder as `name/` since 2026-12-26: the DELETE of `name`
+    /// answered 204 and left it, so `rm` said the folder was deleted. A folder
+    /// goes with the empty ones inside it; without `-r` only an empty one goes.
+    #[tokio::test]
+    async fn a_filelu_folder_kept_under_its_slash_is_removed() {
+        let double = FileluDouble {
+            slash_folders: true,
+            ..FileluDouble::default()
+        };
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            double,
+            &[
+                ("top/", FILELU_FOLDER, b""),
+                ("top/a.txt", FILELU_PLAIN, b"a"),
+                ("top/void/", FILELU_FOLDER, b""),
+                ("top/void/deep/", FILELU_FOLDER, b""),
+                ("top.txt", FILELU_PLAIN, b"kept"),
+                ("void/", FILELU_FOLDER, b""),
+            ],
+        )
+        .await;
+        crate::providers::delete_non_recursive(&mut provider, "/void")
+            .await
+            .unwrap();
+        assert!(!filelu_names(&objects).contains(&"void/".to_string()));
+        assert!(!provider.exists("/void").await.unwrap());
+        provider.mkdir("/void").await.unwrap();
+        assert!(provider.stat("/void").await.unwrap().is_dir);
+        crate::providers::delete_recursive(&mut provider, "/void")
+            .await
+            .unwrap();
+        assert!(!filelu_names(&objects).contains(&"void/".to_string()));
+        let refused = crate::providers::delete_non_recursive(&mut provider, "/top").await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(filelu_names(&objects).len(), 5, "nothing deleted");
+        // FileLu answers 204 to this one too, and keeps the folder.
+        assert!(provider.rmdir("/top/void").await.is_err());
+        assert!(provider.delete("/top/void").await.is_err());
+        assert_eq!(filelu_names(&objects).len(), 5, "nothing deleted");
+        crate::providers::delete_recursive(&mut provider, "/top")
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(filelu_names(&objects), ["top.txt"]);
+    }
+
+    /// The rename of such a folder takes the empty folders inside it along and
+    /// leaves nothing behind; an empty folder is renamed too, and a taken name
+    /// is refused even when the folder there is empty.
+    #[tokio::test]
+    async fn a_filelu_folder_kept_under_its_slash_is_renamed() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble {
+                slash_folders: true,
+                ..FileluDouble::default()
+            },
+            &[
+                ("docs/", FILELU_FOLDER, b""),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ("docs/void/", FILELU_FOLDER, b""),
+                ("taken/", FILELU_FOLDER, b""),
+            ],
+        )
+        .await;
+        let refused = provider.rename("/docs", "/taken").await;
+        assert!(
+            matches!(refused, Err(ProviderError::AlreadyExists(_))),
+            "{refused:?}"
+        );
+        provider.rename("/docs", "/moved").await.unwrap();
+        provider.rename("/taken", "/free").await.unwrap();
+        server.abort();
+        assert_eq!(
+            filelu_names(&objects),
+            ["free/", "moved/", "moved/a.txt", "moved/void/"]
+        );
+        assert_eq!(objects.lock().unwrap()["moved/a.txt"].1, b"a");
+    }
+
+    /// The copy of such a folder holds its files and the empty folders inside
+    /// it, asked with or without the slash; an empty folder is copied too.
+    #[tokio::test]
+    async fn a_filelu_folder_kept_under_its_slash_is_copied() {
+        for slash in ["", "/"] {
+            let (mut provider, objects, server) = spawn_filelu_s3(
+                FileluDouble {
+                    slash_folders: true,
+                    ..FileluDouble::default()
+                },
+                &[
+                    ("docs/", FILELU_FOLDER, b""),
+                    ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ("docs/void/", FILELU_FOLDER, b""),
+                ],
+            )
+            .await;
+            for (from, to) in [("/docs", "/copy"), ("/docs/void", "/void")] {
+                let from = format!("{from}{slash}");
+                StorageProvider::server_side_copy(&mut provider, &from, to)
+                    .await
+                    .unwrap();
+            }
+            server.abort();
+            assert_eq!(
+                filelu_names(&objects),
+                [
+                    "copy/",
+                    "copy/a.txt",
+                    "copy/void/",
+                    "docs/",
+                    "docs/a.txt",
+                    "docs/void/",
+                    "void/"
+                ],
+                "slash {slash:?}"
+            );
+        }
+    }
+
+    /// FileLu answered that a file was deleted and still had it, so a move was
+    /// reported as done with the file under both names (measured live,
+    /// 2026-12-26). A delete, a removal and a rename read the name again.
+    #[tokio::test]
+    async fn a_filelu_delete_that_removes_nothing_is_not_a_success() {
+        for slash_folders in [false, true] {
+            let marker = if slash_folders { "docs/" } else { "docs" };
+            for keeps in ["docs/a.txt", marker] {
+                for operation in ["remove", "rename"] {
+                    let case = format!("{operation}, keeps {keeps}");
+                    let (mut provider, objects, server) = spawn_filelu_s3(
+                        FileluDouble {
+                            slash_folders,
+                            keeps: Some(keeps),
+                            ..FileluDouble::default()
+                        },
+                        &[
+                            (marker, FILELU_FOLDER, b""),
+                            ("docs/a.txt", FILELU_PLAIN, b"a"),
+                        ],
+                    )
+                    .await;
+                    let done = match operation {
+                        "remove" => provider.rmdir_recursive("/docs").await,
+                        _ => provider.rename("/docs", "/moved").await,
+                    };
+                    assert!(done.is_err(), "{case}");
+                    assert!(
+                        filelu_names(&objects).contains(&keeps.to_string()),
+                        "{case}"
+                    );
+                    if keeps == "docs/a.txt" {
+                        assert!(provider.delete("/docs/a.txt").await.is_err(), "{case}");
+                        let moved = provider.rename("/docs/a.txt", "/b.txt").await;
+                        assert!(moved.is_err(), "{case}: {moved:?}");
+                        assert_eq!(objects.lock().unwrap()["docs/a.txt"].1, b"a", "{case}");
+                    }
+                    server.abort();
+                }
+            }
+        }
+    }
+
+    /// The four ways a file of FileLu is deleted: alone, with its folder, and
+    /// as the source of a move of the file or of the folder.
+    const FILELU_DELETES: [&str; 4] = ["rm", "rm -r", "mv file", "mv folder"];
+
+    async fn filelu_delete(provider: &mut S3Provider, how: &str) -> Result<(), ProviderError> {
+        match how {
+            "rm" => provider.delete("/docs/a.txt").await,
+            "rm -r" => provider.rmdir_recursive("/docs").await,
+            "mv file" => provider.rename("/docs/a.txt", "/moved/a.txt").await,
+            _ => provider.rename("/docs", "/moved").await,
+        }
+    }
+
+    /// FileLu answers that a file is deleted and an older copy of it shows up
+    /// (7 of 309, live, 2026-12-26): one more delete removes it.
+    #[tokio::test]
+    async fn a_filelu_file_kept_by_its_delete_is_deleted_once_more() {
+        for refuse_batch in [false, true] {
+            for how in FILELU_DELETES {
+                let case = format!("{how}, no batch {refuse_batch}");
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        slash_folders: true,
+                        refuse_batch,
+                        first_delete: Some(("docs/a.txt", FirstDelete::ShowsAnOlderCopy)),
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        ("docs/", FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ],
+                )
+                .await;
+                let done = filelu_delete(&mut provider, how).await;
+                server.abort();
+                assert!(done.is_ok(), "{case}: {done:?}");
+                let store = objects.lock().unwrap();
+                assert!(!store.contains_key("docs/a.txt"), "{case}");
+                let moved = store.get("moved/a.txt").map(|(_, data)| data.as_slice());
+                let expected = how.starts_with("mv").then_some(b"a".as_slice());
+                assert_eq!(moved, expected, "{case}");
+            }
+        }
+    }
+
+    /// The file there after the delete is one that another client wrote since:
+    /// it is not deleted, and the removal or the move is not a success.
+    #[tokio::test]
+    async fn a_filelu_file_written_after_its_delete_is_not_deleted_again() {
+        for refuse_batch in [false, true] {
+            for how in FILELU_DELETES {
+                let case = format!("{how}, no batch {refuse_batch}");
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        slash_folders: true,
+                        refuse_batch,
+                        first_delete: Some(("docs/a.txt", FirstDelete::IsFollowedByAWrite)),
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        ("docs/", FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ],
+                )
+                .await;
+                let done = filelu_delete(&mut provider, how).await;
+                server.abort();
+                assert!(done.is_err(), "{case}");
+                let store = objects.lock().unwrap();
+                assert_eq!(store["docs/a.txt"].1, b"newer", "{case}");
+                assert_eq!(
+                    store.contains_key("moved/a.txt"),
+                    how.starts_with("mv"),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// The file is still there after its delete, and another client has
+    /// removed the copy: the original is the only one left, and it stays.
+    #[tokio::test]
+    async fn a_filelu_file_whose_copy_is_gone_is_not_deleted_again() {
+        for refuse_batch in [false, true] {
+            for how in ["mv file", "mv folder"] {
+                let case = format!("{how}, no batch {refuse_batch}");
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        slash_folders: true,
+                        refuse_batch,
+                        first_delete: Some((
+                            "docs/a.txt",
+                            FirstDelete::ShowsAnOlderCopyAndLosesTheMovedOne,
+                        )),
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        ("docs/", FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ],
+                )
+                .await;
+                let done = filelu_delete(&mut provider, how).await;
+                server.abort();
+                assert!(done.is_err(), "{case}");
+                let store = objects.lock().unwrap();
+                assert_eq!(store["docs/a.txt"].1, b"a", "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_filelu_retry_requires_both_sizes_even_when_both_are_missing() {
+        let listed = |size| ListedState {
+            etag: Some("same".to_string()),
+            facts: ObjectFacts {
+                size,
+                modified: Some(123),
+            },
+        };
+        let missing = listed(None);
+        let empty = listed(Some(0));
+        assert!(!missing.is_copy_or_older(&missing));
+        assert!(!missing.is_copy_or_older(&empty));
+        assert!(!empty.is_copy_or_older(&missing));
+        assert!(empty.is_copy_or_older(&empty));
+    }
+
+    /// Only the same object, or an older copy of it, is deleted a second time.
+    /// The same bytes written later, and a listing that does not say, are not.
+    #[test]
+    fn a_later_write_of_the_same_bytes_is_not_an_older_copy() {
+        let state = |etag: &str, size: &str, modified: &str| ListedState {
+            etag: Some(etag.to_string()).filter(|etag| !etag.is_empty()),
+            facts: ObjectFacts::of_listing(size, modified),
+        };
+        let before = state("\"a\"", "1", "2026-12-26T04:54:15.000Z");
+        for (now, same) in [
+            (state("\"a\"", "1", "2026-12-26T04:54:15.000Z"), true),
+            (state("a", "1", "2026-12-26T04:54:14.000Z"), true),
+            (state("\"a\"", "1", "2026-12-26T04:54:16.000Z"), false),
+            (state("\"b\"", "1", "2026-12-26T04:54:14.000Z"), false),
+            (state("\"a\"", "2", "2026-12-26T04:54:14.000Z"), false),
+            (state("", "1", "2026-12-26T04:54:14.000Z"), false),
+            (state("\"a\"", "1", ""), false),
+        ] {
+            assert_eq!(before.is_copy_or_older(&now), same, "{now:?}");
+        }
+        assert!(!state("", "1", "2026-12-26T04:54:15.000Z").is_copy_or_older(&before));
+    }
+
+    /// The files have moved and the old name cannot be read again: the error
+    /// says so, and nothing sends the move a second time.
+    #[tokio::test]
+    async fn a_filelu_move_that_cannot_be_checked_says_it_was_made() {
+        for (from, to, moved) in [
+            ("/docs", "/moved", "moved/a.txt"),
+            ("/docs/a.txt", "/b.txt", "b.txt"),
+        ] {
+            let (mut provider, objects, server) = spawn_filelu_s3(
+                FileluDouble {
+                    unread_after_delete: true,
+                    ..FileluDouble::default()
+                },
+                &[("docs/a.txt", FILELU_PLAIN, b"a")],
+            )
+            .await;
+            let error = provider.rename(from, to).await.unwrap_err();
+            server.abort();
+            assert!(crate::providers::was_applied(&error), "{from}: {error}");
+            assert!(
+                error.to_string().contains("could not be read again"),
+                "{error}"
+            );
+            assert_eq!(filelu_names(&objects), [moved], "{from}");
+        }
+    }
+
+    /// A file at the name of a folder answers for it, empty or not. It is never
+    /// deleted with the folder, and a folder it hides is not reported as gone.
+    #[tokio::test]
+    async fn a_filelu_file_named_like_a_folder_is_never_removed_with_it() {
+        for data in [b"".as_slice(), b"a file".as_slice()] {
+            for renames in [false, true] {
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        slash_folders: true,
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        ("docs", FILELU_PLAIN, data),
+                        ("docs/", FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ],
+                )
+                .await;
+                let done = match renames {
+                    true => provider.rename("/docs", "/moved").await,
+                    false => provider.rmdir_recursive("/docs").await,
+                };
+                server.abort();
+                assert!(done.is_err(), "the folder is still there");
+                assert_eq!(objects.lock().unwrap()["docs"].1, data);
+            }
+        }
+    }
+
+    /// Another client writes a file at the name of a folder's marker after it
+    /// was read as empty: the delete is for the empty object, so where the
+    /// server checks it the file stays. Where it refuses the check the marker
+    /// stays, and the error says so. By a rename and by a removal.
+    #[tokio::test]
+    async fn a_filelu_marker_that_became_a_file_is_kept() {
+        for if_match in [IfMatch::Honored, IfMatch::Refused] {
+            for renames in [true, false] {
+                let case = format!("{if_match:?}, rename {renames}");
+                let honored = if_match == IfMatch::Honored;
+                let (mut provider, objects, server) = spawn_filelu_s3(
+                    FileluDouble {
+                        late_write: honored.then_some("docs"),
+                        if_match,
+                        ..FileluDouble::default()
+                    },
+                    &[
+                        ("docs", FILELU_FOLDER, b""),
+                        ("docs/a.txt", FILELU_PLAIN, b"a"),
+                    ],
+                )
+                .await;
+                let done = match renames {
+                    true => provider.rename("/docs", "/moved").await,
+                    false => provider.rmdir_recursive("/docs").await,
+                };
+                server.abort();
+                assert_eq!(done.is_ok(), honored, "{case}: {done:?}");
+                let objects = objects.lock().unwrap();
+                let expected: &[u8] = if honored { b"late" } else { b"" };
+                assert_eq!(
+                    objects.get("docs").map(|(_, data)| data.as_slice()),
+                    Some(expected),
+                    "{case}"
+                );
+                assert!(!objects.contains_key("docs/a.txt"), "{case}");
+                assert_eq!(objects.contains_key("moved/a.txt"), renames, "{case}");
+            }
+        }
+    }
+
+    /// A folder with no marker of its own gets none, and a file of the
+    /// folder's name is not a marker: it stays, with its bytes.
+    #[tokio::test]
+    async fn a_filelu_folder_rename_moves_only_a_marker() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble::default(),
+            &[
+                ("docs", FILELU_PLAIN, b"a file"),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ("virtual/b.txt", FILELU_PLAIN, b"b"),
+            ],
+        )
+        .await;
+        provider.rename("/docs", "/moved").await.unwrap();
+        provider.rename("/virtual", "/shown").await.unwrap();
+        server.abort();
+        assert_eq!(
+            filelu_names(&objects),
+            ["docs", "moved/a.txt", "shown/b.txt"]
+        );
+        assert_eq!(objects.lock().unwrap()["docs"].1, b"a file");
+    }
+
+    /// A FileLu folder rename that fails halfway keeps the old folder with
+    /// everything in it, and a taken destination is refused as before.
+    #[tokio::test]
+    async fn a_failed_filelu_folder_rename_keeps_the_old_folder() {
+        let (mut provider, objects, server) = spawn_filelu_s3(
+            FileluDouble {
+                refuse_copy_of: Some("docs/b.txt"),
+                ..FileluDouble::default()
+            },
+            &[
+                ("docs", FILELU_FOLDER, b""),
+                ("docs/a.txt", FILELU_PLAIN, b"a"),
+                ("docs/b.txt", FILELU_PLAIN, b"b"),
+                ("taken", FILELU_FOLDER, b""),
+            ],
+        )
+        .await;
+        let refused = provider.rename("/docs", "/taken").await;
+        assert!(
+            matches!(refused, Err(ProviderError::AlreadyExists(_))),
+            "{refused:?}"
+        );
+        assert_eq!(
+            filelu_names(&objects),
+            ["docs", "docs/a.txt", "docs/b.txt", "taken"]
+        );
+        let failed = provider.rename("/docs", "/moved").await;
+        assert!(failed.is_err(), "{failed:?}");
+        server.abort();
+        let names = filelu_names(&objects);
+        for kept in ["docs", "docs/a.txt", "docs/b.txt"] {
+            assert!(names.iter().any(|name| name == kept), "{names:?}");
+        }
+    }
+
+    /// Gral R1: the FileLu rename (GET, PUT, delete) binds its delete to the
+    /// ETag of the bytes it read, so a version written to the source after
+    /// the GET is kept, not deleted uncopied.
+    #[tokio::test]
+    async fn the_filelu_rename_keeps_a_source_written_during_the_copy() {
+        let (endpoint, objects, _refused, server) =
+            spawn_no_copy_s3_with(Some(LateWrite::on_put("dst.txt", "src.txt", b"v2v2"))).await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_filelu = true;
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        assert!(renamed.is_err(), "{renamed:?}");
+        {
+            let store = objects.lock().unwrap();
+            assert_eq!(
+                store["src.txt"], b"v2v2",
+                "the version written during the copy is kept"
+            );
+            assert_eq!(store["dst.txt"], b"v1v1");
+        }
+        // Unchanged, the FileLu rename goes through.
+        objects
+            .lock()
+            .unwrap()
+            .insert("b.txt".into(), b"b".to_vec());
+        provider.rename("/b.txt", "/c.txt").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap();
+        assert!(!store.contains_key("b.txt"));
+        assert_eq!(store["c.txt"], b"b");
+    }
+
+    /// A double where CopyObject works, a server without conditional
+    /// deletes, and (when `upload` is set) another client writing `data` to
+    /// `source` right after the copy onto `upload`.
+    fn copying(upload: &'static str, source: &'static str, data: &'static [u8]) -> LateWrite {
+        LateWrite {
+            copies: true,
+            refuse_conditional_delete: true,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put(upload, source, data)
+        }
+    }
+
+    /// Gral T2: a rename by CopyObject reads the source again before its
+    /// delete, so a version another client writes after the copy is kept.
+    /// The delete carries no `If-Match`, which some servers refuse.
+    #[tokio::test]
+    async fn a_rename_by_copy_object_keeps_a_source_written_after_the_copy() {
+        let (endpoint, objects, refused, server) =
+            spawn_no_copy_s3_with(Some(copying("dst.txt", "src.txt", b"v2v2"))).await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        {
+            let store = objects.lock().unwrap();
+            assert_eq!(store["src.txt"], b"v2v2", "the later version is kept");
+            assert_eq!(store["dst.txt"], b"v1v1");
+        }
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("changed after it was copied"), "{message}");
+        assert!(message.contains("compare the two"), "{message}");
+        // Unchanged, the rename goes through on a server that refuses
+        // conditional deletes.
+        objects
+            .lock()
+            .unwrap()
+            .insert("b.txt".into(), b"b".to_vec());
+        provider.rename("/b.txt", "/c.txt").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap();
+        assert!(!store.contains_key("b.txt"));
+        assert_eq!(store["c.txt"], b"b");
+        assert_eq!(refused.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Gral T2: a folder rename by CopyObject checks its sources against one
+    /// fresh listing before the batch delete: a key written after its copy
+    /// is kept, and the error names it. Like a validated marker, a kept
+    /// source stops the rename before the batch deletes anything.
+    #[tokio::test]
+    async fn a_folder_rename_by_copy_object_keeps_a_key_written_after_its_copy() {
+        let (endpoint, objects, _refused, server) =
+            spawn_no_copy_s3_with(Some(copying("moved/one.txt", "src/d/one.txt", b"v2v2"))).await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/one.txt", b"v1v1"),
+                ("src/d/other.txt", b"other"),
+                ("src/d/z.txt", b"z"),
+            ],
+        )
+        .await;
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["src/d/one.txt"], b"v2v2", "{store:?}");
+        assert_eq!(store["moved/one.txt"], b"v1v1");
+        assert_eq!(store["moved/other.txt"], b"other");
+        assert_eq!(store["moved/z.txt"], b"z");
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("src/d/one.txt"), "{message}");
+        assert!(message.contains("the rename is incomplete"), "{message}");
+        assert!(message.contains("changed after it was copied"), "{message}");
+    }
+
+    fn tagged(etag: String) -> TaggedSource {
+        TaggedSource { etag, size: None }
+    }
+
+    /// A source copied by transfer to `dst`, where that copy has `copy`.
+    fn transferred(etag: &str, copy: &str) -> SourceValidation {
+        let copy = CopyMade {
+            key: "dst".into(),
+            etag: Some(copy.into()),
+            facts: ObjectFacts::default(),
+            tags: None,
+        };
+        SourceValidation::Transferred(tagged(etag.into()), copy)
+    }
+
+    /// The bodies of a 200 that do not say that a copy was made.
+    const UNCONFIRMED_COPIES: [Option<&str>; 4] = [
+        Some(""),
+        Some("<CopyObjectResult><ETag>"),
+        Some("<html>proxy</html>"),
+        None,
+    ];
+
+    /// A 200 with an empty, cut or unreadable body is not a copy that was
+    /// made: with nothing written at the destination, no original is deleted.
+    /// A file, a folder, a replace over a file of the same size, by the plain
+    /// copy and by a Tigris rename.
+    #[tokio::test]
+    async fn a_copy_answered_without_a_result_and_not_made_deletes_nothing() {
+        for body in UNCONFIRMED_COPIES {
+            for tigris in [false, true] {
+                for (from, to, source, replace) in [
+                    ("/src.txt", "/dst.txt", "src.txt", false),
+                    ("/src/d", "/moved", "src/d/one.txt", false),
+                    ("/src.txt", "/dst.txt", "src.txt", true),
+                ] {
+                    let case = format!("{body:?}, {from}, replace {replace}, tigris {tigris}");
+                    let (endpoint, objects, _refused, server) =
+                        spawn_no_copy_s3_with(Some(LateWrite {
+                            copy_answer: Some(CopyReply { made: false, body }),
+                            ..copying("", "", b"")
+                        }))
+                        .await;
+                    let mut provider =
+                        no_copy_provider(&endpoint, &objects, &[(source, b"new!")]).await;
+                    if replace {
+                        objects
+                            .lock()
+                            .unwrap()
+                            .insert("dst.txt".into(), b"old!".to_vec());
+                    }
+                    provider.force_tigris = tigris;
+                    let before = objects.lock().unwrap().clone();
+                    let moved = if replace {
+                        provider.replace(from, to).await
+                    } else {
+                        provider.rename(from, to).await
+                    };
+                    server.abort();
+                    assert_eq!(*objects.lock().unwrap(), before, "{case}: nothing changed");
+                    let message = moved.expect_err(&case).to_string();
+                    assert!(message.contains("was not deleted"), "{case}: {message}");
+                }
+            }
+        }
+    }
+
+    /// Some servers answer an empty body to a copy they made: the copy is
+    /// looked for and found, and the rename completes.
+    #[tokio::test]
+    async fn a_copy_answered_without_a_result_completes_once_it_is_seen() {
+        for body in UNCONFIRMED_COPIES {
+            let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+                copy_answer: Some(CopyReply { made: true, body }),
+                ..copying("", "", b"")
+            }))
+            .await;
+            let mut provider = no_copy_provider(
+                &endpoint,
+                &objects,
+                &[
+                    ("src.txt", b"file"),
+                    ("new.txt", b"new!"),
+                    ("live.txt", b"old!"),
+                    ("src/d/", b""),
+                    ("src/d/one.txt", b"one"),
+                ],
+            )
+            .await;
+            let file = provider.rename("/src.txt", "/dst.txt").await;
+            let replaced = provider.replace("/new.txt", "/live.txt").await;
+            let folder = provider.rename("/src/d", "/moved").await;
+            server.abort();
+            assert!(file.is_ok(), "{body:?}: {file:?}");
+            assert!(replaced.is_ok(), "{body:?}: {replaced:?}");
+            assert!(folder.is_ok(), "{body:?}: {folder:?}");
+            let store = objects.lock().unwrap().clone();
+            assert_eq!(
+                store.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["dst.txt", "live.txt", "moved/", "moved/one.txt"],
+                "{body:?}"
+            );
+            assert_eq!(store["live.txt"], b"new!");
+        }
+    }
+
+    /// A folder rename looks at every copy before it deletes an original,
+    /// on a server with strong ETags too: one that says it copied a key and
+    /// did not keeps the whole folder.
+    #[tokio::test]
+    async fn a_folder_rename_deletes_nothing_when_a_copy_is_not_there() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            copy_answer: Some(CopyReply {
+                made: false,
+                body: Some("<CopyObjectResult><ETag>&quot;e&quot;</ETag></CopyObjectResult>"),
+            }),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/one.txt", b"one"), ("src/d/two.txt", b"two")],
+        )
+        .await;
+        let before = objects.lock().unwrap().clone();
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        assert_eq!(*objects.lock().unwrap(), before);
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("could not be confirmed"), "{message}");
+    }
+
+    /// What proves that an object is the copy just made: its size with the
+    /// ETag of the source, or with a date of now when the ETag cannot tell.
+    #[test]
+    fn only_the_new_copy_is_taken_for_the_copy() {
+        const A: &str = "\"0cc175b9c0f1b6a831c399e269772661\"";
+        const B: &str = "\"92eb5ffee6ae2fec3ad71c777531578f\"";
+        const OLD: &str = "Sun, 20 Dec 2026 09:59:00 GMT";
+        const NEW: &str = "Sun, 20 Dec 2026 10:00:03 GMT";
+        const NOW: &str = "Sun, 20 Dec 2026 10:00:04 GMT";
+        let mut source = RemoteEntry::file("src.txt".into(), "/src.txt".into(), 4);
+        source
+            .metadata
+            .insert("etag".into(), A.trim_matches('"').into());
+        source
+            .metadata
+            .insert("md5".into(), A.trim_matches('"').into());
+        type Fields<'a> = &'a [(&'a str, &'a str)];
+        let cases: [(&str, Fields, bool); 9] = [
+            (
+                "same ETag, old date",
+                &[("etag", A), ("last-modified", OLD), ("date", NOW)],
+                true,
+            ),
+            ("same ETag, no dates", &[("etag", A)], true),
+            (
+                "another MD5, new date",
+                &[("etag", B), ("last-modified", NEW), ("date", NOW)],
+                false,
+            ),
+            (
+                "made in parts, new date",
+                &[("etag", "\"x-2\""), ("last-modified", NEW), ("date", NOW)],
+                true,
+            ),
+            (
+                "made in parts, old date",
+                &[("etag", "\"x-2\""), ("last-modified", OLD), ("date", NOW)],
+                false,
+            ),
+            (
+                "a date after now",
+                &[("last-modified", NOW), ("date", OLD)],
+                false,
+            ),
+            (
+                "no ETag, new date",
+                &[("last-modified", NEW), ("date", NOW)],
+                true,
+            ),
+            ("no ETag, no server time", &[("last-modified", NEW)], false),
+            ("nothing named", &[], false),
+        ];
+        for (case, fields, expected) in cases {
+            for (length, sized) in [("4", true), ("5", false)] {
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert("content-length", length.parse().unwrap());
+                for (name, value) in fields {
+                    headers.insert(
+                        reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                        value.parse().unwrap(),
+                    );
+                }
+                let shown = shows_a_new_copy(
+                    &headers,
+                    4,
+                    Some(&source),
+                    std::time::Duration::from_millis(900),
+                );
+                assert_eq!(shown, expected && sized, "{case}, {length} bytes");
+            }
+        }
+    }
+
+    /// A copy made in parts and the upload of a rename by transfer end with
+    /// CompleteMultipartUpload: an empty 200 there counts only when the
+    /// object is seen and is new, and the answer of a gateway not even then.
+    /// Otherwise the end is unconfirmed, and the upload is not aborted: the
+    /// server may still be making the object.
+    #[tokio::test]
+    async fn a_multipart_copy_completed_without_a_result_must_be_seen() {
+        const SIZE: u64 = 6 << 30;
+        for (status, result, new, done) in [
+            (200, "", true, true),
+            (200, "", false, false),
+            (200, "<CompleteMultipartUploadResult/>", false, true),
+            // The size and the date of an object another client can have
+            // written: a gateway that gave up says nothing for it.
+            (504, "<html>late</html>", true, false),
+        ] {
+            let aborts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = Arc::clone(&aborts);
+            let app = axum::Router::new().fallback(axum::routing::any(
+                move |req: axum::extract::Request| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        let query = req.uri().query().unwrap_or("").to_string();
+                        let big = req.uri().path().ends_with("/big");
+                        let method = req.method().clone();
+                        let mut reply = axum::http::Response::builder();
+                        if method == Method::HEAD {
+                            let modified = if new {
+                                Utc::now().to_rfc2822().replace("+0000", "GMT")
+                            } else {
+                                "Sun, 20 Dec 2026 09:59:00 GMT".to_string()
+                            };
+                            return reply
+                                .header("content-length", if big { SIZE } else { 4 })
+                                .header("last-modified", modified)
+                                .header("etag", "\"x-1\"")
+                                .body(axum::body::Body::empty())
+                                .unwrap();
+                        }
+                        if method == Method::DELETE {
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let body = match method.as_str() {
+                            "POST" if query.starts_with("uploads") => {
+                                "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>"
+                            }
+                            "POST" => {
+                                reply = reply.status(status);
+                                result
+                            }
+                            "PUT" => "<CopyPartResult><ETag>\"part\"</ETag></CopyPartResult>",
+                            _ => "",
+                        };
+                        reply
+                            .header("etag", "\"part\"")
+                            .body(axum::body::Body::from(body))
+                            .unwrap()
+                    }
+                },
+            ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mut provider = make_provider(Some(&endpoint));
+            provider.connected = true;
+            let case = format!("{status} {result:?}, new {new}");
+            let copied = provider
+                .server_side_copy_multipart(
+                    "source",
+                    "big",
+                    SIZE,
+                    &HashMap::new(),
+                    &NoopServerCopyObserver,
+                )
+                .await;
+            assert_eq!(copied.is_ok(), done, "{case}: {copied:?}");
+            assert_eq!(
+                copied.as_ref().is_err_and(crate::providers::was_applied),
+                !done,
+                "{case}: {copied:?}"
+            );
+            let local = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(local.path(), b"data").unwrap();
+            let path = local.path().to_str().unwrap();
+            let carried = HashMap::new();
+            let moved = provider
+                .upload_multipart_streaming("small", path, 4, None, Some(&carried))
+                .await;
+            assert_eq!(moved.is_ok(), done, "{case}: {moved:?}");
+            server.abort();
+            let aborts = aborts.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(aborts, 0, "{case}");
+        }
+    }
+
+    /// How the double of [`ending_uploads`] answers CompleteMultipartUpload.
+    #[derive(Debug, Clone, Copy)]
+    enum Ending {
+        Answer(u16, &'static str),
+        /// The request arrives and is never answered.
+        Silence,
+        /// Not even the parts are answered: the end is never asked.
+        NoPart,
+    }
+
+    /// What that double then shows under the key of the upload.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Shown {
+        Nothing,
+        /// Four bytes written now, with an ETag that says nothing.
+        New,
+        /// Four bytes that were there before.
+        Old,
+        /// Four bytes with an old date and the ETag of the uploaded part.
+        OfTheseParts,
+        /// Four bytes written now, with the ETag of the parts of another upload.
+        OfOtherParts,
+        /// The same on a bucket with a key of its own, whose ETags have that
+        /// form and are made of nothing that can be compared.
+        Encrypted,
+    }
+
+    /// An S3 double for uploads of the four bytes `data` in one part, whose
+    /// end goes as `ending` says. Returns the provider and the aborts.
+    async fn ending_uploads(
+        ending: Ending,
+        shown: Shown,
+    ) -> (S3Provider, Arc<std::sync::atomic::AtomicUsize>) {
+        let (provider, aborts, _) = logged_ending_uploads(ending, shown).await;
+        (provider, aborts)
+    }
+
+    /// [`ending_uploads`], with the method and the query of each request the
+    /// double got.
+    async fn logged_ending_uploads(
+        ending: Ending,
+        shown: Shown,
+    ) -> (
+        S3Provider,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let aborts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&aborts);
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = Arc::clone(&log);
+        let app = axum::Router::new().fallback(axum::routing::any(
+            move |req: axum::extract::Request| {
+                let seen = Arc::clone(&seen);
+                let requests = Arc::clone(&requests);
+                async move {
+                    let method = req.method().clone();
+                    let query = req.uri().query().unwrap_or("").to_string();
+                    requests.lock().unwrap().push(format!("{method} {query}"));
+                    let starts = query.starts_with("uploads");
+                    let copies = req.headers().contains_key("x-amz-copy-source");
+                    let _ = axum::body::to_bytes(req.into_body(), 1 << 20).await;
+                    let reply = axum::http::Response::builder();
+                    let body = match method.as_str() {
+                        "HEAD" if shown == Shown::Nothing => {
+                            return reply.status(404).body(axum::body::Body::empty()).unwrap();
+                        }
+                        "HEAD" => {
+                            let modified = match shown {
+                                Shown::New | Shown::OfOtherParts | Shown::Encrypted => {
+                                    Utc::now().to_rfc2822().replace("+0000", "GMT")
+                                }
+                                _ => "Sun, 20 Dec 2026 09:59:00 GMT".to_string(),
+                            };
+                            let etag = match shown {
+                                Shown::OfTheseParts => "\"2068bfdec27f4616282c1124300f0ae6-1\"",
+                                Shown::OfOtherParts | Shown::Encrypted => {
+                                    "\"0cc175b9c0f1b6a831c399e269772661-1\""
+                                }
+                                _ => "\"x-1\"",
+                            };
+                            let reply = match shown {
+                                Shown::Encrypted => {
+                                    reply.header("x-amz-server-side-encryption", "aws:kms")
+                                }
+                                _ => reply,
+                            };
+                            return reply
+                                .header("content-length", 4u64)
+                                .header("last-modified", modified)
+                                .header("etag", etag)
+                                .body(axum::body::Body::empty())
+                                .unwrap();
+                        }
+                        "POST" if starts => {
+                            "<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>"
+                        }
+                        "POST" => match ending {
+                            Ending::Silence | Ending::NoPart => std::future::pending().await,
+                            Ending::Answer(status, body) => {
+                                return reply
+                                    .status(status)
+                                    .body(axum::body::Body::from(body))
+                                    .unwrap();
+                            }
+                        },
+                        "DELETE" => {
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            ""
+                        }
+                        "PUT" if matches!(ending, Ending::NoPart) => std::future::pending().await,
+                        "PUT" if copies => "<CopyPartResult><ETag>\"copy\"</ETag></CopyPartResult>",
+                        _ => "",
+                    };
+                    reply
+                        .header("etag", "\"8d777f385d3dfec8815d20f7496026dc\"")
+                        .body(axum::body::Body::from(body))
+                        .unwrap()
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        let mut provider = make_provider(Some(&endpoint));
+        provider.connected = true;
+        if matches!(ending, Ending::Silence) {
+            provider.client = reqwest::Client::builder()
+                .read_timeout(std::time::Duration::from_secs(1))
+                .build()
+                .unwrap();
+        }
+        (provider, aborts, log)
+    }
+
+    /// The end of an upload in parts that gets no usable answer, or none, does
+    /// not say whether the file is there. The file is looked for: found, the
+    /// upload is done; not found, the end is unconfirmed, and nothing is
+    /// aborted under a server that may still be making it. After a lost answer
+    /// only the ETag of its parts finds it: a file of the same size written
+    /// meanwhile can be that of another client. Only a refusal is a failure.
+    /// By the upload of one file and by the parts of the queue.
+    #[tokio::test]
+    async fn an_upload_in_parts_without_a_usable_last_answer_is_looked_for() {
+        const REFUSED: &str = "<Error><Code>SlowDown</Code></Error>";
+        let cases = [
+            (Ending::Answer(200, ""), Shown::New, "done"),
+            (Ending::Answer(200, ""), Shown::OfTheseParts, "done"),
+            (Ending::Answer(200, ""), Shown::Old, "unconfirmed"),
+            (Ending::Answer(200, ""), Shown::OfOtherParts, "unconfirmed"),
+            (Ending::Answer(200, ""), Shown::Encrypted, "done"),
+            (Ending::Silence, Shown::Encrypted, "unconfirmed"),
+            (
+                Ending::Answer(200, "<html>ok</html>"),
+                Shown::Nothing,
+                "unconfirmed",
+            ),
+            (
+                Ending::Answer(200, "<html>ok</html>"),
+                Shown::New,
+                "unconfirmed",
+            ),
+            (
+                Ending::Answer(504, "<html>late</html>"),
+                Shown::New,
+                "unconfirmed",
+            ),
+            (
+                Ending::Answer(504, "<html>late</html>"),
+                Shown::OfOtherParts,
+                "unconfirmed",
+            ),
+            (
+                Ending::Answer(504, "<html>late</html>"),
+                Shown::OfTheseParts,
+                "done",
+            ),
+            (
+                Ending::Answer(504, "<html>late</html>"),
+                Shown::Nothing,
+                "unconfirmed",
+            ),
+            (Ending::Silence, Shown::New, "unconfirmed"),
+            (Ending::Silence, Shown::OfTheseParts, "done"),
+            (Ending::Silence, Shown::Nothing, "unconfirmed"),
+            (Ending::Answer(503, REFUSED), Shown::New, "refused"),
+        ];
+        let named = |end: &Result<(), ProviderError>| match end {
+            Ok(()) => "done",
+            Err(e) if crate::providers::was_applied(e) => "unconfirmed",
+            Err(_) => "refused",
+        };
+        let runs = cases.map(|(ending, shown, expected)| async move {
+            let case = format!("{ending:?}, {shown:?}");
+            let local = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(local.path(), b"data").unwrap();
+            let path = local.path().to_str().unwrap();
+            let (mut provider, aborts) = ending_uploads(ending, shown).await;
+            let whole = provider
+                .upload_multipart_streaming("small", path, 4, None, None)
+                .await;
+            assert_eq!(named(&whole), expected, "{case}, one file: {whole:?}");
+            assert_eq!(
+                aborts.load(std::sync::atomic::Ordering::SeqCst),
+                usize::from(expected == "refused"),
+                "{case}"
+            );
+            assert_eq!(
+                provider.finish_was_in_flight(),
+                expected == "unconfirmed",
+                "{case}"
+            );
+            let handle = provider
+                .begin_multipart_upload("/small", 4, None, None)
+                .await
+                .unwrap();
+            let part = provider
+                .upload_part(&handle, 1, b"data".to_vec())
+                .await
+                .unwrap();
+            let queued = provider.complete_multipart_upload(handle, vec![part]).await;
+            assert_eq!(named(&queued), expected, "{case}, queue: {queued:?}");
+        });
+        futures_util::future::join_all(runs).await;
+    }
+
+    /// The future `work` is dropped, as a Stop does, once the double got a
+    /// request that starts with `reached`.
+    async fn stopped_at<T: std::fmt::Debug>(
+        work: impl std::future::Future<Output = T>,
+        log: &std::sync::Mutex<Vec<String>>,
+        reached: &str,
+    ) {
+        let arrived = async {
+            while !log.lock().unwrap().iter().any(|r| r.starts_with(reached)) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = arrived => {}
+            ended = work => panic!("over before {reached:?}: {ended:?}"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                panic!("no {reached:?}: {:?}", log.lock().unwrap())
+            }
+        }
+    }
+
+    /// A Stop, or a timeout, drops the upload of a file. While its parts are
+    /// sent the upload is aborted. Once its end was asked, and while the object
+    /// is looked for after a lost answer, the server may be making it: nothing
+    /// is aborted, and the session says so until the next upload. The same for
+    /// a delta, which copies the part of the file that did not change.
+    #[tokio::test]
+    async fn a_stop_while_an_upload_in_parts_ends_aborts_nothing() {
+        const COPIED: u64 = 10 << 20;
+        let endings = [
+            (Ending::NoPart, "PUT", true),
+            (Ending::Silence, "POST uploadId", false),
+            (Ending::Answer(504, "<html>late</html>"), "HEAD", false),
+        ];
+        for (delta, (ending, reached, aborted)) in [false, true]
+            .into_iter()
+            .flat_map(|d| endings.map(|e| (d, e)))
+        {
+            let case = format!("{ending:?}, delta {delta}");
+            let (mut provider, aborts, log) = logged_ending_uploads(ending, Shown::Nothing).await;
+            let size = if delta { COPIED + 4 } else { 4 };
+            let local = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(local.path(), vec![b'd'; size as usize]).unwrap();
+            // A delta reads the time of the file twice, and refuses a change.
+            let written = filetime::FileTime::from_unix_time(1_700_000_000, 0);
+            filetime::set_file_mtime(local.path(), written).unwrap();
+            let path = local.path().to_str().unwrap();
+            let upload = async {
+                if !delta {
+                    return provider
+                        .upload_multipart_streaming("small", path, size, None, None)
+                        .await;
+                }
+                let grid = crate::providers::s3_delta_plan::S3_PART_MIN;
+                let same = [(0, 0, COPIED)];
+                let sent = provider
+                    .upload_delta_multipart("small", path, size, &same, grid, "old", None, None)
+                    .await?;
+                assert!(sent.is_some(), "setup: no delta was planned");
+                Ok(())
+            };
+            stopped_at(upload, &log, reached).await;
+            // One part copied and one sent: the end asked is that of a delta.
+            let parts = log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("PUT"))
+                .count();
+            assert!(
+                aborted || parts == if delta { 2 } else { 1 },
+                "{case}: {parts}"
+            );
+            // An abort is spawned when the upload is dropped.
+            let mut waited = 0;
+            while aborts.load(std::sync::atomic::Ordering::SeqCst) == 0 && waited < 100 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                waited += 1;
+            }
+            assert_eq!(
+                aborts.load(std::sync::atomic::Ordering::SeqCst),
+                usize::from(aborted),
+                "{case}: {:?}",
+                log.lock().unwrap()
+            );
+            assert_eq!(provider.finish_was_in_flight(), !aborted, "{case}");
+            assert!(
+                !provider
+                    .clone_for_transfer()
+                    .unwrap()
+                    .finish_was_in_flight(),
+                "{case}: another session has an end of its own"
+            );
+            provider
+                .begin_multipart_upload("/next", 4, None, None)
+                .await
+                .unwrap();
+            assert!(!provider.finish_was_in_flight(), "{case}: next upload");
+        }
+    }
+
+    /// The end of an upload that the server refuses (429) is sent again after a
+    /// wait. A Stop during it finds nothing on its way: the upload is aborted,
+    /// and neither the session nor the queue takes it for one that may be there.
+    #[tokio::test]
+    async fn a_stop_while_a_refused_end_waits_aborts_the_upload() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let (mut provider, aborts, log) =
+            logged_ending_uploads(Ending::Answer(429, ""), Shown::Nothing).await;
+        let queue = Arc::new(AtomicBool::new(false));
+        provider.set_finish_dispatch_signal(Some(Arc::clone(&queue)));
+        let mark = Arc::clone(&provider.finish_in_flight);
+        let local = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(local.path(), b"data").unwrap();
+        let path = local.path().to_str().unwrap();
+        let asked = |log: &[String]| log.iter().any(|r| r.starts_with("POST uploadId"));
+        let refused = async {
+            while !asked(&log.lock().unwrap()) || mark.load(SeqCst) || queue.load(SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = refused => {}
+            ended = provider.upload_multipart_streaming("small", path, 4, None, None) => {
+                panic!("over before the Stop: {ended:?}")
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                panic!("the refused end still counts as sent: {:?}", log.lock().unwrap())
+            }
+        }
+        // The abort is spawned when the upload is dropped.
+        let mut waited = 0;
+        while aborts.load(SeqCst) == 0 && waited < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            waited += 1;
+        }
+        assert_eq!(aborts.load(SeqCst), 1, "{:?}", log.lock().unwrap());
+        assert!(!provider.finish_was_in_flight());
+    }
+
+    /// The queue is told that an end was refused for good as soon as that is
+    /// known, before anything is cleaned up: a Stop during the clean-up is a
+    /// cancellation. An end with no known outcome stays marked.
+    #[tokio::test]
+    async fn a_refused_end_is_not_on_its_way_while_it_is_cleaned_up() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        const REFUSED: &str = "<Error><Code>InvalidPart</Code></Error>";
+        for (ending, pending) in [
+            (Ending::Answer(400, REFUSED), false),
+            (Ending::Answer(504, "<html>late</html>"), true),
+        ] {
+            let (mut provider, _aborts, _log) = logged_ending_uploads(ending, Shown::Nothing).await;
+            let queue = Arc::new(AtomicBool::new(false));
+            provider.set_finish_dispatch_signal(Some(Arc::clone(&queue)));
+            let parts = [(1, "\"part\"".to_string())];
+            let ended = provider
+                .complete_multipart_upload_internal("small", "up", &parts, None)
+                .await;
+            assert!(ended.is_err(), "{ending:?}");
+            assert_eq!(queue.load(SeqCst), pending, "{ending:?}");
+            assert_eq!(provider.finish_was_in_flight(), pending, "{ending:?}");
+        }
+    }
+
+    /// The same Stop in the queue, whose executor holds the upload: it is told
+    /// the moment the end is asked, reports it as unconfirmed and keeps the
+    /// upload. A refused end is an error, and the upload can be aborted.
+    #[tokio::test]
+    async fn a_stop_while_the_queue_ends_an_upload_in_parts_is_unconfirmed() {
+        use crate::provider_transfer_executor::{
+            ProviderExecutorSessionModel, ProviderUploadExecutor,
+        };
+        use crate::transfer_domain::{TransferEntry, TransferFailureKind};
+        use crate::transfer_orchestrator::TransferExecutor;
+        use crate::transfer_settings::{ResolvedDownloadSegments, ResolvedTransferSettings};
+        const REFUSED: &str = "<Error><Code>InvalidPart</Code></Error>";
+        for (ending, reached) in [
+            (Ending::Silence, Some("POST uploadId")),
+            (Ending::Answer(504, "<html>late</html>"), Some("HEAD")),
+            (Ending::Answer(400, REFUSED), None),
+        ] {
+            let (provider, aborts, log) = logged_ending_uploads(ending, Shown::Nothing).await;
+            let stop = tokio_util::sync::CancellationToken::new();
+            let caps = provider.transfer_capabilities();
+            let executor = ProviderUploadExecutor::new(
+                Arc::new(crate::transfer_event_sink::NoopTransferSink),
+                Arc::new(tokio::sync::Mutex::new(Some(
+                    Box::new(provider) as Box<dyn StorageProvider>
+                ))),
+                ResolvedTransferSettings {
+                    requested_max_concurrent: 1,
+                    max_concurrent: 1,
+                    retry_count: 0,
+                    timeout_seconds: 30,
+                    download_segments: ResolvedDownloadSegments::explicit(1),
+                    sftp_download_preset: None,
+                },
+                None,
+                stop.clone(),
+                ProviderExecutorSessionModel::locked(Some(ProviderType::S3)),
+                caps,
+            );
+            let entry = TransferEntry {
+                id: "e1".to_string(),
+                display_name: "small".to_string(),
+                local_path: "small".to_string(),
+                remote_path: "/small".to_string(),
+                size: 4,
+                modified: None,
+            };
+            let handle = MultipartHandle {
+                upload_id: "u1".to_string(),
+                remote_path: "small".to_string(),
+            };
+            let parts = vec![UploadedPart {
+                part_number: 1,
+                etag: "\"8d777f385d3dfec8815d20f7496026dc\"".to_string(),
+            }];
+            let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let end = executor.multipart_complete_tracked(&entry, handle, parts, Arc::clone(&sent));
+            let stopping = async {
+                let Some(reached) = reached else { return };
+                while !log.lock().unwrap().iter().any(|r| r.starts_with(reached)) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                stop.cancel();
+            };
+            let (failure, ()) = tokio::join!(end, stopping);
+            let failure = failure.unwrap_err();
+            assert_eq!(
+                failure.kind == TransferFailureKind::SessionUnconfirmed,
+                reached.is_some(),
+                "{ending:?}: {failure:?}"
+            );
+            assert_eq!(
+                sent.load(std::sync::atomic::Ordering::SeqCst),
+                reached.is_some(),
+                "{ending:?}: the batch aborts what it drops while this is false"
+            );
+            assert_eq!(aborts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+    }
+
+    /// An upload in parts taken up again after a restart does not know when it
+    /// began, so a date proves nothing: only the ETag of its own parts does.
+    #[tokio::test]
+    async fn a_resumed_upload_in_parts_is_known_by_the_etag_of_its_parts() {
+        for (shown, done) in [(Shown::OfTheseParts, true), (Shown::New, false)] {
+            let (mut provider, _) = ending_uploads(Ending::Answer(200, ""), shown).await;
+            let handle = MultipartHandle {
+                upload_id: "u1".to_string(),
+                remote_path: "small".to_string(),
+            };
+            let part = provider
+                .upload_part(&handle, 1, b"data".to_vec())
+                .await
+                .unwrap();
+            let ended = provider.complete_multipart_upload(handle, vec![part]).await;
+            assert_eq!(ended.is_ok(), done, "{shown:?}: {ended:?}");
+            assert_eq!(
+                ended.as_ref().is_err_and(crate::providers::was_applied),
+                !done,
+                "{shown:?}: {ended:?}"
+            );
+        }
+        assert_eq!(etag_of_parts(&[]), None);
+        assert_eq!(etag_of_parts(&[(1, "\"opaque\"".to_string())]), None);
+    }
+
+    /// [`copying`] on a server whose ETags are weak.
+    fn copying_untagged(
+        dates: Untagged,
+        upload: &'static str,
+        source: &'static str,
+        data: &'static [u8],
+    ) -> LateWrite {
+        LateWrite {
+            untagged: Some(dates),
+            ..copying(upload, source, data)
+        }
+    }
+
+    /// A rename of a file and of a folder: from, to, the source key and the
+    /// key of its copy.
+    const UNTAGGED_RENAMES: [(&str, &str, &str, &str); 2] = [
+        ("/src.txt", "/dst.txt", "src.txt", "dst.txt"),
+        ("/src/d", "/moved", "src/d/one.txt", "moved/one.txt"),
+    ];
+
+    /// A copy shorter than its source, on a server without strong ETags: the
+    /// source is the only whole one, so it is not deleted, and the error
+    /// says why. By the plain copy and by a Tigris rename the gateway
+    /// answered with a copy.
+    #[tokio::test]
+    async fn a_rename_without_a_strong_etag_keeps_the_source_of_a_short_copy() {
+        for (from, to, source, copy) in UNTAGGED_RENAMES {
+            for tigris in [false, true] {
+                let (endpoint, objects, _refused, server) =
+                    spawn_no_copy_s3_with(Some(LateWrite {
+                        short_copy: true,
+                        ..copying_untagged(Untagged::Dated, "", "", b"")
+                    }))
+                    .await;
+                let mut provider =
+                    no_copy_provider(&endpoint, &objects, &[(source, b"v1v1")]).await;
+                provider.force_tigris = tigris;
+                let renamed = provider.rename(from, to).await;
+                server.abort();
+                let store = objects.lock().unwrap().clone();
+                assert_eq!(store[copy], b"v1", "the double cut the copy: {store:?}");
+                assert_eq!(
+                    store.get(source).map(Vec::as_slice),
+                    Some(b"v1v1".as_slice()),
+                    "{from}, tigris {tigris}: the only whole object is kept"
+                );
+                let message = renamed.unwrap_err().to_string();
+                assert!(
+                    message.contains("does not have the size of its source"),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    /// Another client writes the source right after its copy, on a server
+    /// without strong ETags: a new size shows it, and so does a new date
+    /// when the size is the same. The later version is kept.
+    #[tokio::test]
+    async fn a_rename_without_a_strong_etag_keeps_a_source_rewritten_during_the_copy() {
+        let writes: [(Untagged, &'static [u8]); 3] = [
+            (Untagged::Dated, b"longer"),
+            (Untagged::Undated, b"longer"),
+            (Untagged::Dated, b"v2v2"),
+        ];
+        for (from, to, source, copy) in UNTAGGED_RENAMES {
+            for (dates, written) in writes {
+                for tigris in [false, true] {
+                    let case = format!("{from}, {dates:?}, {written:?}, tigris {tigris}");
+                    let (endpoint, objects, _refused, server) =
+                        spawn_no_copy_s3_with(Some(copying_untagged(dates, copy, source, written)))
+                            .await;
+                    let mut provider =
+                        no_copy_provider(&endpoint, &objects, &[(source, b"v1v1")]).await;
+                    provider.force_tigris = tigris;
+                    let renamed = provider.rename(from, to).await;
+                    server.abort();
+                    let store = objects.lock().unwrap().clone();
+                    assert_eq!(store[copy], b"v1v1", "{case}");
+                    assert_eq!(
+                        store.get(source).map(Vec::as_slice),
+                        Some(written),
+                        "{case}: the later version is kept"
+                    );
+                    let message = renamed.unwrap_err().to_string();
+                    assert!(
+                        message.contains("changed after it was copied"),
+                        "{case}: {message}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The source had a date before its copy and the answer before its delete
+    /// names none, on a server without strong ETags: the size alone no longer
+    /// says it is the object that was copied, so it is kept and the error says
+    /// its state is unknown, not that it changed.
+    #[tokio::test]
+    async fn a_rename_without_a_strong_etag_keeps_a_source_that_lost_its_date() {
+        for (from, to, source, copy) in UNTAGGED_RENAMES {
+            for tigris in [false, true] {
+                let case = format!("{from}, tigris {tigris}");
+                let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(
+                    copying_untagged(Untagged::DatedUntil(copy), "", "", b""),
+                ))
+                .await;
+                let mut provider =
+                    no_copy_provider(&endpoint, &objects, &[(source, b"v1v1")]).await;
+                provider.force_tigris = tigris;
+                let renamed = provider.rename(from, to).await;
+                server.abort();
+                let store = objects.lock().unwrap().clone();
+                assert_eq!(store[copy], b"v1v1", "{case}");
+                assert_eq!(
+                    store.get(source).map(Vec::as_slice),
+                    Some(b"v1v1".as_slice()),
+                    "{case}: a source nothing confirms is kept"
+                );
+                let message = renamed.unwrap_err().to_string();
+                assert!(
+                    message.contains("the answer no longer names its size or its date"),
+                    "{case}: {message}"
+                );
+            }
+        }
+    }
+
+    /// A server whose HEAD names neither a strong ETag, nor a size, nor a
+    /// date: nothing could tell the source that was copied from a later one,
+    /// so a rename leaves it where it is, copies nothing and names it. A
+    /// plain copy deletes nothing, and still works.
+    #[tokio::test]
+    async fn a_rename_of_a_source_that_cannot_be_checked_again_is_refused() {
+        for (from, to, source, copy) in UNTAGGED_RENAMES {
+            for tigris in [false, true] {
+                let case = format!("{from}, tigris {tigris}");
+                let (endpoint, objects, _refused, server) =
+                    spawn_no_copy_s3_with(Some(copying_untagged(Untagged::Silent, "", "", b"")))
+                        .await;
+                let mut provider =
+                    no_copy_provider(&endpoint, &objects, &[(source, b"v1v1")]).await;
+                provider.force_tigris = tigris;
+                let renamed = provider.rename(from, to).await;
+                let copied = provider
+                    .server_copy(&format!("/{source}"), "/plain.txt")
+                    .await;
+                server.abort();
+                let store = objects.lock().unwrap().clone();
+                assert_eq!(
+                    store.get(source).map(Vec::as_slice),
+                    Some(b"v1v1".as_slice()),
+                    "{case}: a source nothing can confirm is kept"
+                );
+                assert!(!store.contains_key(copy), "{case}: {store:?}");
+                let message = renamed.unwrap_err().to_string();
+                assert!(
+                    message.contains("names no usable ETag, size or date")
+                        && message.contains(source),
+                    "{case}: {message}"
+                );
+                assert!(copied.is_ok(), "{case}: {copied:?}");
+                assert_eq!(store["plain.txt"], b"v1v1", "{case}");
+            }
+        }
+    }
+
+    /// The checks above stop no valid rename, with or without dates. For a
+    /// folder the listings answer for every key: a HEAD of the source after
+    /// its copy would get a 500 here.
+    #[tokio::test]
+    async fn a_rename_without_a_strong_etag_completes_and_checks_a_folder_by_listing() {
+        for dates in [Untagged::Dated, Untagged::Undated] {
+            let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+                head: Some((HeadWhen::Exists("moved/one.txt"), 500)),
+                ..copying_untagged(dates, "", "src/d/one.txt", b"")
+            }))
+            .await;
+            let mut provider = no_copy_provider(
+                &endpoint,
+                &objects,
+                &[
+                    ("src.txt", b"file"),
+                    ("src/d/one.txt", b"one"),
+                    ("src/d/other.txt", b"other"),
+                ],
+            )
+            .await;
+            let file = provider.rename("/src.txt", "/dst.txt").await;
+            let folder = provider.rename("/src/d", "/moved").await;
+            server.abort();
+            assert!(file.is_ok(), "{dates:?}: {file:?}");
+            assert!(folder.is_ok(), "{dates:?}: {folder:?}");
+            let store = objects.lock().unwrap().clone();
+            assert!(!store.keys().any(|k| k.starts_with("src")), "{store:?}");
+            assert_eq!(store["dst.txt"], b"file");
+            assert_eq!(store["moved/one.txt"], b"one");
+            assert_eq!(store["moved/other.txt"], b"other");
+        }
+    }
+
+    /// Review S3-1: in a folder rename the keys a fresh listing confirmed
+    /// are deleted right after it, before the keys that each need their own
+    /// check: a write landing on a confirmed key while those run is a write
+    /// after the rename, and it stays.
+    #[tokio::test]
+    async fn a_write_during_the_per_key_deletes_is_not_lost_to_the_batch() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            refuse_copy_of: Some("src/d/a.txt"),
+            on_delete_write: Some(("src/d/a.txt", "src/d/b.txt", b"v2v2")),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/a.txt", b"a"), ("src/d/b.txt", b"v1v1")],
+        )
+        .await;
+        provider.rename("/src/d", "/moved").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["moved/a.txt"], b"a");
+        assert_eq!(store["moved/b.txt"], b"v1v1");
+        assert!(!store.contains_key("src/d/a.txt"), "{store:?}");
+        assert_eq!(
+            store.get("src/d/b.txt").map(Vec::as_slice),
+            Some(b"v2v2".as_slice()),
+            "the write after the batch is kept: {store:?}"
+        );
+    }
+
+    /// The empty markers of a folder rename are deleted before the fresh
+    /// listing, not after it: a write that lands while they are deleted is
+    /// seen by the listing, and the changed key is kept.
+    #[tokio::test]
+    async fn a_write_while_the_markers_are_deleted_is_seen_by_the_listing() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            refuse_copy_of: Some("src/d/"),
+            on_delete_write: Some(("src/d/", "src/d/b.txt", b"v2v2")),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/", b""), ("src/d/b.txt", b"v1v1")],
+        )
+        .await;
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store.get("src/d/b.txt").map(Vec::as_slice),
+            Some(b"v2v2".as_slice()),
+            "{store:?}"
+        );
+        assert_eq!(store["moved/b.txt"], b"v1v1");
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("changed after it was copied"), "{message}");
+    }
+
+    /// A listing that fails after the empty markers were deleted says the
+    /// markers are gone, not that nothing was deleted.
+    #[tokio::test]
+    async fn a_failed_listing_after_the_markers_names_what_was_deleted() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            refuse_copy_of: Some("src/d/"),
+            on_delete_write: Some(("src/d/", "__fail_listing__", b"")),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/", b""), ("src/d/b.txt", b"b")],
+        )
+        .await;
+        let message = provider
+            .rename("/src/d", "/moved")
+            .await
+            .unwrap_err()
+            .to_string();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert!(!store.contains_key("src/d/"), "{store:?}");
+        assert_eq!(store["src/d/b.txt"], b"b");
+        assert!(
+            message.contains("only its empty folder marker was deleted"),
+            "{message}"
+        );
+        assert!(
+            message.contains("every other original is still there"),
+            "{message}"
+        );
+        assert!(!message.contains("nothing was deleted"), "{message}");
+    }
+
+    /// A batch delete of confirmed rename sources that the server refuses
+    /// as a whole is not followed by unconditional deletes: each key is read
+    /// again by HEAD right before its own delete, so a write landing while
+    /// they run is kept.
+    #[tokio::test]
+    async fn a_refused_batch_of_rename_sources_checks_each_key_again() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            on_delete_write: Some(("src/d/a.txt", "src/d/b.txt", b"v2v2")),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/a.txt", b"a"),
+                ("src/d/b.txt", b"v1v1"),
+                ("__refuse_batch__", b""),
+            ],
+        )
+        .await;
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["moved/a.txt"], b"a");
+        assert_eq!(store["moved/b.txt"], b"v1v1");
+        assert!(!store.contains_key("src/d/a.txt"), "{store:?}");
+        assert_eq!(
+            store.get("src/d/b.txt").map(Vec::as_slice),
+            Some(b"v2v2".as_slice()),
+            "{store:?}"
+        );
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("changed after it was copied"), "{message}");
+    }
+
+    /// A folder marker copied by CopyObject whose batch was refused is
+    /// deleted before a child copied by transfer: deleting the child first
+    /// could rotate the marker's ETag on a directory-backed backend, and the
+    /// marker's own check would then stop the rename.
+    #[tokio::test]
+    async fn a_copied_marker_checked_per_key_still_goes_before_its_children() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            refuse_copy_of: Some("src/d/a.txt"),
+            on_delete_write: Some(("src/d/a.txt", "src/d/", b"rotated")),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/", b""),
+                ("src/d/a.txt", b"a"),
+                ("__refuse_batch__", b""),
+            ],
+        )
+        .await;
+        let renamed = provider.rename("/src/d", "/moved").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        renamed.unwrap_or_else(|e| panic!("{e}: {store:?}"));
+        assert_eq!(store["moved/a.txt"], b"a");
+        assert!(!store.contains_key("src/d/a.txt"), "{store:?}");
+    }
+
+    /// The same refused batch with nothing written meanwhile still completes
+    /// the rename through the per-key checks.
+    #[tokio::test]
+    async fn a_refused_batch_of_rename_sources_still_completes_the_rename() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/a.txt", b"a"),
+                ("src/d/b.txt", b"b"),
+                ("__refuse_batch__", b""),
+            ],
+        )
+        .await;
+        provider.rename("/src/d", "/moved").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert!(!store.keys().any(|k| k.starts_with("src/d/")), "{store:?}");
+        assert_eq!(store["moved/a.txt"], b"a");
+        assert_eq!(store["moved/b.txt"], b"b");
+    }
+
+    /// A batch that fails after the empty markers were deleted says they
+    /// are gone.
+    #[tokio::test]
+    async fn a_failed_batch_after_the_markers_names_them() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            refuse_conditional_delete: false,
+            refuse_copy_of: Some("src/d/"),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[
+                ("src/d/", b""),
+                ("src/d/b.txt", b"b"),
+                ("__batch_keeps__", b"src/d/b.txt"),
+            ],
+        )
+        .await;
+        let message = provider
+            .rename("/src/d", "/moved")
+            .await
+            .unwrap_err()
+            .to_string();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert!(!store.contains_key("src/d/"), "{store:?}");
+        assert_eq!(store["src/d/b.txt"], b"b");
+        assert!(
+            message.contains("deleting the originals failed"),
+            "{message}"
+        );
+        assert!(
+            message.contains("its empty folder marker was already deleted"),
+            "{message}"
+        );
+    }
+
+    /// Review S3-2: a 408 or 429 that outlived the retries on the delete of
+    /// a rename source may come after a gateway passed the DELETE on, so it
+    /// is reported as unconfirmed like a 5xx, never as a plain failure.
+    #[test]
+    fn a_delete_answered_408_or_429_is_unconfirmed() {
+        for validation in [
+            SourceValidation::Copied(tagged("\"e\"".into())),
+            transferred("\"e\"", "\"e\""),
+        ] {
+            for status in [
+                StatusCode::REQUEST_TIMEOUT,
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ] {
+                let message = rename_source_delete_outcome(status, "src.txt".into(), &validation)
+                    .unwrap_err()
+                    .to_string();
+                assert!(message.contains("unconfirmed"), "{status}: {message}");
+                assert!(
+                    message.contains("inspect both folders"),
+                    "{status}: {message}"
+                );
+            }
+            let refused =
+                rename_source_delete_outcome(StatusCode::FORBIDDEN, "src.txt".into(), &validation)
+                    .unwrap_err()
+                    .to_string();
+            assert!(!refused.contains("unconfirmed"), "{refused}");
+        }
+    }
+
+    /// The first Tigris rename of a session probes the rename header; a
+    /// gateway that ignores it copies, and the caller deletes the source.
+    /// That delete is bound to the ETag read before the copy, so a version
+    /// written after it is kept.
+    #[tokio::test]
+    async fn a_tigris_rename_ignored_by_the_gateway_keeps_a_later_write() {
+        let (endpoint, objects, _refused, server) =
+            spawn_no_copy_s3_with(Some(copying("dst.txt", "src.txt", b"v2v2"))).await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_tigris = true;
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(store["src.txt"], b"v2v2", "the later version is kept");
+        assert_eq!(store["dst.txt"], b"v1v1");
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("changed after it was copied"), "{message}");
+    }
+
+    /// A server that lists ETags in another form than HEAD sends them does
+    /// not stop a folder rename: the keys the listing cannot confirm are
+    /// read again by HEAD, and deleted when unchanged.
+    #[tokio::test]
+    async fn a_listing_with_other_etags_still_completes_a_folder_rename() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            listed_etag: Some("\"listed-form\""),
+            ..copying("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(
+            &endpoint,
+            &objects,
+            &[("src/d/one.txt", b"one"), ("src/d/other.txt", b"other")],
+        )
+        .await;
+        provider.rename("/src/d", "/moved").await.unwrap();
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert!(!store.keys().any(|k| k.starts_with("src/d/")), "{store:?}");
+        assert_eq!(store["moved/one.txt"], b"one");
+        assert_eq!(store["moved/other.txt"], b"other");
+    }
+
+    /// Gral T1: the FileLu rename checks the bytes it read against their
+    /// ETag when it is the content MD5: bytes of the same length that do not
+    /// match it are not uploaded, and the source is kept.
+    #[tokio::test]
+    async fn the_filelu_rename_refuses_bytes_that_do_not_match_their_etag() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"XXXX",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: false,
+            gone: false,
+            wrong_body: true,
+            no_etag: false,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_filelu = true;
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store.get("src.txt").map(Vec::as_slice),
+            Some(b"v1v1".as_slice())
+        );
+        assert!(
+            !store.contains_key("dst.txt"),
+            "nothing was uploaded: {store:?}"
+        );
+        let error = renamed.unwrap_err();
+        for shown in [error.to_string(), format!("{error:?}")] {
+            assert!(shown.contains("nothing was uploaded"), "{shown}");
+            assert!(!shown.contains("8d8c0fbcc727"), "{shown}");
+            assert!(!shown.contains("ad347226dcc1"), "{shown}");
+        }
+    }
+
+    /// Gral T3: a pinned GET answered 200 with no ETag proves nothing about
+    /// the version it sent. The rename refuses it as unverifiable, not as a
+    /// source that changed, and copies and deletes nothing.
+    #[tokio::test]
+    async fn a_download_without_an_etag_is_not_reported_as_a_change() {
+        let no_copy = super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        };
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3_with(Some(LateWrite {
+            upload: "",
+            source: "src.txt",
+            data: b"",
+            then: None,
+            head: None,
+            opaque: false,
+            stall: false,
+            gone: false,
+            wrong_body: false,
+            no_etag: true,
+            copies: false,
+            listed_etag: None,
+            refuse_conditional_delete: false,
+            refuse_copy_of: None,
+            on_delete_write: None,
+            ..LateWrite::on_put("", "", b"")
+        }))
+        .await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src.txt", b"v1v1")]).await;
+        provider.force_vendor_limits = Some(no_copy);
+        let renamed = provider.rename("/src.txt", "/dst.txt").await;
+        server.abort();
+        let store = objects.lock().unwrap().clone();
+        assert_eq!(
+            store.get("src.txt").map(Vec::as_slice),
+            Some(b"v1v1".as_slice())
+        );
+        assert!(!store.contains_key("dst.txt"), "{store:?}");
+        let message = renamed.unwrap_err().to_string();
+        assert!(message.contains("names no single strong ETag"), "{message}");
+        assert!(
+            message.contains("nothing was copied or deleted"),
+            "{message}"
+        );
+        assert!(!message.contains("changed"), "{message}");
+    }
+
+    /// A marker copied without CopyObject binds the rename's delete of its
+    /// source to the ETag HEAD validated: content written to the marker after
+    /// that HEAD is refused (412) and kept, never deleted uncopied.
+    #[tokio::test]
+    async fn a_marker_moved_without_copy_object_keeps_a_late_write() {
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3().await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src/d/", b"")]).await;
+        provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        });
+
+        let copied = provider
+            .server_side_copy_recorded("/src/d/", "/moved/", true, &NoopServerCopyObserver)
+            .await;
+        assert!(copied.is_ok(), "{copied:?}");
+        assert!(
+            provider.marker_source_validations.contains_key("src/d/"),
+            "the rename's delete is bound to the validated ETag"
+        );
+        objects
+            .lock()
+            .unwrap()
+            .insert("src/d/".to_string(), b"late".to_vec());
+        let deleted = provider.delete_rename_source("/src/d/").await;
+        server.abort();
+        assert!(deleted.is_err(), "{deleted:?}");
+        assert_eq!(objects.lock().unwrap()["src/d/"], b"late");
+
+        // A marker HEAD cannot prove empty is not written and not bound.
+        let (endpoint, objects, _refused, server) = spawn_no_copy_s3().await;
+        let mut provider = no_copy_provider(&endpoint, &objects, &[("src/full/", b"bytes")]).await;
+        provider.force_vendor_limits = Some(super::super::s3_vendor_limits::S3VendorLimits {
+            server_copy: false,
+            ..super::super::s3_vendor_limits::S3_SPEC_LIMITS
+        });
+        let copied = provider
+            .server_side_copy_recorded("/src/full/", "/moved/", true, &NoopServerCopyObserver)
+            .await;
+        server.abort();
+        assert!(
+            matches!(copied, Err(ProviderError::NotSupported(_))),
+            "{copied:?}"
+        );
+        assert!(provider.marker_source_validations.is_empty());
+        assert!(!objects.lock().unwrap().contains_key("moved/"));
     }
 
     /// An explicit part size (the CLI upload buffer) still wins on Fastly.
@@ -18001,6 +27611,77 @@ mod tests {
         assert!(make_provider(Some("https://s3.us-east-1.amazonaws.com")).supports_versions());
     }
 
+    /// A service with no object versions hides them and refuses every version
+    /// call. The flag hides versions in the file menu and the CLI; the refusal
+    /// answers the callers that reach the provider directly (the trash views,
+    /// `versions trash`, the agent tools). The provider is not connected, so a
+    /// call that is not refused fails here without reaching a server.
+    #[tokio::test]
+    async fn a_service_without_versions_hides_them_and_refuses_every_version_call() {
+        for (service, endpoint) in [
+            ("MEGA S4", "https://s3.eu-central-1.megas4.com"),
+            ("MEGA S4", "https://eu-central-1.s4.mega.io"),
+            ("Filebase", "https://s3.filebase.io"),
+            ("Fastly", "https://us-east.object.fastlystorage.app"),
+            (
+                "Neon",
+                "https://br-quiet-river-a1b2c3d4.storage.c-1.eu-central-1.aws.neon.tech",
+            ),
+            ("Neon", "br-x.storage.c-1.us-east-1.aws.neon.tech"),
+            (
+                "Neon",
+                " HTTPS://BR-X.STORAGE.C-1.US-EAST-1.AWS.NEON.TECH:443/ ",
+            ),
+        ] {
+            let mut provider = make_provider(Some(endpoint));
+            assert!(!provider.supports_versions(), "{endpoint}");
+            assert!(!provider.supports_version_delete(), "{endpoint}");
+            assert!(!provider.supports_version_restore(), "{endpoint}");
+            for (call, result) in [
+                ("list", provider.list_versions("/a.txt").await.map(|_| ())),
+                ("restore", provider.restore_version("/a.txt", "null").await),
+                ("delete", provider.delete_version("/a.txt", "null").await),
+                (
+                    "download",
+                    provider
+                        .download_version("/a.txt", "null", "/nonexistent/never-written.bin")
+                        .await,
+                ),
+                (
+                    "trash",
+                    provider.list_object_versions("/", true).await.map(|_| ()),
+                ),
+                (
+                    "empty trash",
+                    provider
+                        .empty_object_versions("/", true, true)
+                        .await
+                        .map(|_| ()),
+                ),
+            ] {
+                assert!(
+                    matches!(&result, Err(ProviderError::NotSupported(m)) if m.contains(service) && m.contains("versioning")),
+                    "{endpoint} {call}: {result:?}"
+                );
+            }
+        }
+        // Lookalikes and services with versions keep them.
+        for endpoint in [
+            "https://aws.neon.tech.example.com",
+            "https://notaws.neon.tech",
+            "https://s3.us-east-1.amazonaws.com",
+            "https://minio.example.com",
+        ] {
+            let mut provider = make_provider(Some(endpoint));
+            assert!(provider.supports_versions(), "{endpoint}");
+            let result = provider.list_versions("/a.txt").await.map(|_| ());
+            assert!(
+                matches!(result, Err(ProviderError::NotConnected)),
+                "{endpoint}: {result:?}"
+            );
+        }
+    }
+
     /// Copy stays the server-side CopyObject on Fastly (Tier 0, 2026-11-06:
     /// 1 KiB and 24 MiB copies work), and the share link keeps its 7-day cap.
     #[test]
@@ -18060,7 +27741,12 @@ mod tests {
             .upload_part_internal("m.bin", "u1", 1, b"part".to_vec())
             .await;
         let _ = provider
-            .complete_multipart_upload_internal("m.bin", "u1", &[(1, "\"part-etag\"".to_string())])
+            .complete_multipart_upload_internal(
+                "m.bin",
+                "u1",
+                &[(1, "\"part-etag\"".to_string())],
+                None,
+            )
             .await;
         let _ = provider
             .upload_part_copy_internal("m2.bin", "u1", 1, "/test-bucket/a.txt", 0, 0, None)
@@ -18519,9 +28205,6 @@ mod tests {
     async fn tigris_storage_info_without_the_extension_is_not_supported() {
         for stats in [
             None,
-            Some((400, "{}")),
-            Some((401, "{}")),
-            Some((403, "{}")),
             Some((404, "{}")),
             Some((405, "{}")),
             Some((501, "{}")),
@@ -18541,11 +28224,11 @@ mod tests {
         }
     }
 
-    /// A throttled or failing usage endpoint is an operational error, never
-    /// "this account has no usage report".
+    /// A refused key, or a throttled or failing usage endpoint, is an error,
+    /// never "this account has no usage report".
     #[tokio::test]
-    async fn tigris_storage_info_keeps_throttling_and_server_errors_distinct() {
-        for status in [429_u16, 503] {
+    async fn tigris_storage_info_keeps_refusals_and_failures_distinct() {
+        for status in [400_u16, 401, 403, 429, 503] {
             let config = TigrisDoubleConfig {
                 stats: Some((status, "{}")),
                 ..Default::default()
@@ -18553,7 +28236,14 @@ mod tests {
             let (mut provider, _, _) = tigris_double(&[], config).await;
             let outcome = provider.storage_info().await;
             assert!(
-                matches!(outcome, Err(ProviderError::ServerError(ref m)) if m.contains(&status.to_string())),
+                match &outcome {
+                    Err(ProviderError::AuthenticationFailed(m)) =>
+                        status == 401 && m.contains("401"),
+                    Err(ProviderError::PermissionDenied(m)) => status == 403 && m.contains("403"),
+                    Err(ProviderError::ServerError(m)) =>
+                        ![401, 403].contains(&status) && m.contains(&status.to_string()),
+                    _ => false,
+                },
                 "{status}: {outcome:?}"
             );
         }
@@ -18905,6 +28595,32 @@ mod tests {
         assert!(done.is_ok(), "{done:?}");
     }
 
+    /// Requested 141: the size and the date a listing names are what a folder
+    /// rename compares before it deletes a source. Split by a reference each is
+    /// still one value, not its pieces without the character between them.
+    #[tokio::test]
+    async fn a_tagged_listing_joins_values_split_by_a_reference() {
+        let app = axum::Router::new().fallback(|| async {
+            "<ListBucketResult><IsTruncated>false</IsTruncated>\
+             <Contents><Key>d/a.txt</Key>\
+             <LastModified>2026-11-0&#53;T10:00:00.000Z</LastModified>\
+             <ETag>&quot;e1&quot;</ETag><Size>1&#50;3</Size></Contents></ListBucketResult>"
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        let provider = make_provider(Some(&format!("http://{addr}")));
+        let listed = provider.list_tagged_keys_with_prefix("d/").await;
+        server.abort();
+        let listed = listed.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, "d/a.txt");
+        assert_eq!(listed[0].1.facts.size, Some(123));
+        let modified = crate::parse_remote_mtime("2026-11-05T10:00:00.000Z");
+        assert!(modified.is_some());
+        assert_eq!(listed[0].1.facts.modified, modified);
+    }
+
     /// A version listing whose every page is truncated with new markers
     /// ends at the page limit with an error, never a history cut short; a
     /// page that ends before `</ListVersionsResult>` is an error too.
@@ -18951,6 +28667,62 @@ mod tests {
             matches!(&cut, Err(ProviderError::ParseError(m)) if m.contains("before its document closed")),
             "{cut:?}"
         );
+    }
+
+    /// Requested 141: `IsTruncated` and `SoftDeleted` split by a reference are
+    /// one value each. Read as their last piece, the first ended the history at
+    /// its first page and the second listed a deleted object as a version.
+    #[tokio::test]
+    async fn a_version_listing_joins_values_split_by_a_reference() {
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            let row = |id: &str, latest: bool, more: &str| {
+                format!(
+                    "<Version><Key>a.txt</Key><VersionId>{id}</VersionId>\
+                     <IsLatest>{latest}</IsLatest>\
+                     <LastModified>2026-11-05T10:00:00.000Z</LastModified>\
+                     <Size>1</Size>{more}</Version>"
+                )
+            };
+            if uri.query().unwrap_or_default().contains("key-marker=") {
+                format!(
+                    "<ListVersionsResult><IsTruncated>false</IsTruncated>{}{}</ListVersionsResult>",
+                    row("v2", false, "<SoftDeleted>tr&#117;e</SoftDeleted>"),
+                    row("v1", false, "")
+                )
+            } else {
+                format!(
+                    "<ListVersionsResult><IsTruncated>tr&#117;e</IsTruncated>\
+                     <NextKeyMarker>a.txt</NextKeyMarker>\
+                     <NextVersionIdMarker>v3</NextVersionIdMarker>{}</ListVersionsResult>",
+                    row("v3", true, "")
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        let mut provider = make_provider(Some(&format!("http://{addr}")));
+        provider.connected = true;
+        let listed = provider.list_versions("/a.txt").await;
+        server.abort();
+        let ids: Vec<String> = listed.unwrap().into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, ["v3", "v1"]);
+    }
+
+    /// The same for the pages the trash is read from.
+    #[test]
+    fn a_page_of_object_versions_joins_a_truncated_mark_split_by_a_reference() {
+        for (mark, truncated) in [("tr&#117;e", true), ("true", true), ("fals&#101;", false)] {
+            let page = format!(
+                "<ListVersionsResult><IsTruncated>{mark}</IsTruncated>\
+                 <NextKeyMarker>k</NextKeyMarker></ListVersionsResult>"
+            );
+            assert_eq!(
+                parse_object_versions_page(&page).unwrap().1,
+                truncated,
+                "{mark}"
+            );
+        }
     }
 
     /// With the version listing denied the restore has no preflight to
@@ -19582,6 +29354,42 @@ mod tests {
         assert!(tigris.contains("t3.storage.dev"), "{tigris}");
     }
 
+    /// Windows words both refusals in its own language: the code tells the
+    /// name that does not match from every other certificate problem.
+    #[test]
+    fn dotted_bucket_advice_reads_the_windows_code_in_every_language() {
+        let provider = |endpoint: &str| {
+            let mut provider = make_provider(Some(endpoint));
+            provider.config.bucket = "my.bucket".to_string();
+            provider.config.path_style = false;
+            provider
+        };
+        let aws = provider("https://s3.us-east-1.amazonaws.com");
+        let tigris = provider("https://t3.storage.dev");
+        for name in [
+            "Il nome CN del certificato non corrisponde al valore passato. \
+             (os error -2146762481)",
+            "Der CN-Name des Zertifikats stimmt nicht mit dem übergebenen Wert überein. \
+             (os error -2146762481)",
+            "The certificate's CN name does not match the passed value. (os error -2146762481)",
+        ] {
+            assert!(aws.dotted_bucket_error_for(name).is_some(), "{name}");
+            assert!(tigris.dotted_bucket_error_for(name).is_some(), "{name}");
+        }
+        let root = "Eine Zertifikatkette wurde zwar verarbeitet, endete jedoch mit einem \
+                    Stammzertifikat, das beim Vertrauensanbieter nicht als vertrauenswürdig \
+                    gilt. (os error -2146762487)";
+        assert!(aws.dotted_bucket_error_for(root).is_none());
+        assert!(tigris.dotted_bucket_error_for(root).is_some());
+        // CERT_E_INVALID_NAME: a name its issuer may not certify. Path-style
+        // addressing changes nothing there.
+        let constrained = "Il certificato ha un nome non valido. (os error -2146762476)";
+        assert!(aws.dotted_bucket_error_for(constrained).is_none());
+        let refused = "Impossibile stabilire la connessione. (os error 10061)";
+        assert!(aws.dotted_bucket_error_for(refused).is_none());
+        assert!(tigris.dotted_bucket_error_for(refused).is_none());
+    }
+
     #[tokio::test]
     async fn copy_object_preserves_profile_sse_kms_policy() {
         let (mut provider, _, seen) = provider_on_memory_bucket(&[("source.txt", "payload")]).await;
@@ -19696,6 +29504,72 @@ mod tests {
         );
     }
 
+    /// The answers of a server that lists `dst.txt.bak` before `dst.txt`:
+    /// `head` is what it answers to a HEAD of `dst.txt`, `listing` what it
+    /// answers to a listing of every key with that prefix.
+    fn lists_out_of_order(line: &str, head: u16, listing: u16) -> ScriptedAnswer {
+        let xml = match line {
+            "HEAD dst.txt" => return (head, vec![("etag", "\"d\"")], ""),
+            _ if line.starts_with("HEAD ") => return (200, vec![("etag", "\"s\"")], ""),
+            _ if !line.starts_with("GET ") => return (200, vec![], "<CopyObjectResult/>"),
+            _ if line.contains("prefix=src%2F") => "<Contents><Key>src/a.txt</Key></Contents>",
+            _ if line.contains("prefix=dst.txt&") || line.ends_with("prefix=dst.txt") => {
+                if line.contains("max-keys=1&") || line.ends_with("max-keys=1") {
+                    "<Contents><Key>dst.txt.bak</Key></Contents>"
+                } else if listing != 200 {
+                    return (listing, vec![], "<Error><Code>AccessDenied</Code></Error>");
+                } else {
+                    "<Contents><Key>dst.txt.bak</Key></Contents><Contents><Key>dst.txt</Key></Contents>"
+                }
+            }
+            _ => "",
+        };
+        (200, vec![], xml)
+    }
+
+    /// A server that does not list in byte order can name `dst.txt.bak` first
+    /// for the prefix `dst.txt`. The file `dst.txt` is seen all the same: a
+    /// rename onto it is refused, and so is a folder put in its place. When
+    /// neither the HEAD nor the listing can tell, nothing is copied either.
+    #[tokio::test]
+    async fn a_destination_a_server_lists_later_is_not_taken_for_free() {
+        type Answer = fn(&str) -> ScriptedAnswer;
+        let cases: [(&str, Answer, bool); 4] = [
+            ("HEAD finds it", |l| lists_out_of_order(l, 200, 403), true),
+            ("HEAD is refused", |l| lists_out_of_order(l, 403, 200), true),
+            ("HEAD is unknown", |l| lists_out_of_order(l, 405, 200), true),
+            (
+                "nothing can tell",
+                |l| lists_out_of_order(l, 403, 403),
+                false,
+            ),
+        ];
+        for (case, answer, seen) in cases {
+            for (from, replace) in [("/src.txt", false), ("/src", true)] {
+                let (mut provider, log) = scripted_s3(answer).await;
+                let outcome = if replace {
+                    provider.replace(from, "/dst.txt").await
+                } else {
+                    provider.rename(from, "/dst.txt").await
+                };
+                let lines: Vec<String> =
+                    log.lock().unwrap().iter().map(|r| r.line.clone()).collect();
+                assert!(
+                    lines
+                        .iter()
+                        .all(|l| l.starts_with("GET ") || l.starts_with("HEAD ")),
+                    "{case}, {from}: nothing is written or deleted: {lines:?}"
+                );
+                assert_eq!(
+                    matches!(outcome, Err(ProviderError::AlreadyExists(_))),
+                    seen,
+                    "{case}, {from}: {outcome:?}"
+                );
+                assert!(outcome.is_err(), "{case}, {from}");
+            }
+        }
+    }
+
     /// A folder copied halfway leaves copies under the destination, so the
     /// retry is refused as AlreadyExists: the first error has to say so.
     #[tokio::test]
@@ -19727,7 +29601,9 @@ mod tests {
             "{after_moves}"
         );
         assert!(
-            after_moves.contains("delete from /dst only the 1 copies that also exist in /src"),
+            after_moves.contains(
+                "delete from /dst only the 1 copies whose original is still in /src and matches it"
+            ),
             "{after_moves}"
         );
         assert!(!after_moves.contains("cleared"), "{after_moves}");
@@ -19751,9 +29627,22 @@ mod tests {
         assert!(!nothing_done.contains("copies stay"), "{nothing_done}");
         assert!(!nothing_done.contains("removed"), "{nothing_done}");
 
+        // Gral T4: another client may have removed an original after its
+        // copy, so the copy can be the only one left: the advice never says
+        // the originals are all there, nor clears the copies unchecked.
         let copies_only = partial_rename_message(0, 2, 9, "/src", "/dst", "src/x", &"boom");
         assert!(
-            copies_only.contains("originals are all still in /src"),
+            copies_only.contains("deleted nothing from /src"),
+            "{copies_only}"
+        );
+        assert!(
+            copies_only
+                .contains("delete a copy only where its original is still in /src and matches it"),
+            "{copies_only}"
+        );
+        assert!(!copies_only.contains("all still in"), "{copies_only}");
+        assert!(
+            !copies_only.contains("until they are removed"),
             "{copies_only}"
         );
         assert!(!copies_only.contains("moved objects"), "{copies_only}");
@@ -20276,6 +30165,22 @@ mod tests {
         );
     }
 
+    /// An empty key is the bucket, and a link signed for it opens the
+    /// bucket's listing: no link is made for it.
+    #[tokio::test]
+    async fn a_share_link_for_the_bucket_is_refused() {
+        let mut provider = aws_doc_provider(false);
+        for path in ["", "/", "//"] {
+            let refused = provider
+                .create_share_link(path, ShareLinkOptions::default())
+                .await;
+            assert!(
+                matches!(refused, Err(ProviderError::InvalidPath(_))),
+                "{path:?}: {refused:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn share_link_signs_the_path_it_puts_on_the_wire() {
         for path_style in [false, true] {
@@ -20339,6 +30244,29 @@ mod tests {
             );
             assert_eq!(signature, expected, "{endpoint}");
         }
+    }
+
+    /// Metadata copied from a source can hold two spaces in a row: signed as
+    /// they are, the server answers 403.
+    #[test]
+    fn sign_request_signs_a_run_of_spaces_as_one() {
+        let sign = |value: &str| {
+            let mut headers = std::collections::HashMap::new();
+            headers.insert("x-amz-meta-note".to_string(), value.to_string());
+            let auth = aws_doc_provider(false)
+                .sign_request(
+                    "PUT",
+                    "https://examplebucket.s3.amazonaws.com/test.txt",
+                    &mut headers,
+                    EMPTY_PAYLOAD_SHA256,
+                )
+                .expect("sign_request failed");
+            (auth, headers["x-amz-meta-note"].clone())
+        };
+        let (auth, sent) = sign("  a  b   c ");
+        assert_eq!(auth, sign("a b c").0);
+        assert_eq!(sent, "  a  b   c ");
+        assert_ne!(auth, sign("ab c").0);
     }
 
     /// Same check for the Authorization header signer, on the URLs
@@ -20910,13 +30838,17 @@ mod tests {
     /// in the owner-side MinIO smoke documented in the task plan.
     #[test]
     fn plan_copy_parts_returns_empty_for_zero_size_or_part_size() {
-        assert!(plan_copy_parts(0, 100).unwrap().is_empty());
-        assert!(plan_copy_parts(1024, 0).unwrap().is_empty());
+        assert!(plan_copy_parts(0, 100, S3_SPEC_MAX_COPY_PARTS)
+            .unwrap()
+            .is_empty());
+        assert!(plan_copy_parts(1024, 0, S3_SPEC_MAX_COPY_PARTS)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn plan_copy_parts_rejects_more_than_ten_thousand_parts() {
-        let error = plan_copy_parts(10_001, 1).unwrap_err();
+        let error = plan_copy_parts(10_001, 1, S3_SPEC_MAX_COPY_PARTS).unwrap_err();
         assert!(matches!(&error, ProviderError::ServerError(_)));
         let message = error.to_string();
         assert!(message.contains("10001 parts"), "{message}");
@@ -20924,8 +30856,36 @@ mod tests {
     }
 
     #[test]
+    fn copy_part_size_grows_to_fit_the_vendor_part_cap() {
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * MIB;
+        let base = S3Provider::COPY_MULTIPART_PART_SIZE;
+        // Small sources keep the 100 MiB part on every vendor.
+        assert_eq!(copy_part_size(6 * GIB, 10_000), base);
+        assert_eq!(copy_part_size(6 * GIB, 1_000), base);
+        // 200 GiB at Scaleway's 1000 parts: 100 MiB would need 2048 parts.
+        let source = 200 * GIB;
+        let part = copy_part_size(source, 1_000);
+        assert!(part > base && part.is_multiple_of(MIB), "{part}");
+        let plan = plan_copy_parts(source, part, 1_000).unwrap();
+        assert!(plan.len() <= 1_000, "{}", plan.len());
+        assert_eq!(plan.last().unwrap().2, source - 1);
+        // The old fixed part size is refused against the same cap.
+        assert!(plan_copy_parts(source, base, 1_000).is_err());
+        // Never above the 5 GiB part maximum.
+        assert_eq!(copy_part_size(u64::MAX / 2, 1_000), 5 * GIB);
+    }
+
+    #[test]
+    fn plan_copy_parts_rejects_more_parts_than_the_vendor_allows() {
+        let error = plan_copy_parts(1_001, 1, 1_000).unwrap_err();
+        assert!(error.to_string().contains("cap of 1000 parts"), "{error}");
+        assert_eq!(plan_copy_parts(1_000, 1, 1_000).unwrap().len(), 1_000);
+    }
+
+    #[test]
     fn plan_copy_parts_allows_exactly_ten_thousand_parts() {
-        let parts = plan_copy_parts(10_000, 1).unwrap();
+        let parts = plan_copy_parts(10_000, 1, S3_SPEC_MAX_COPY_PARTS).unwrap();
         assert_eq!(parts.len(), 10_000);
         assert_eq!(parts.first(), Some(&(1, 0, 0)));
         assert_eq!(parts.last(), Some(&(10_000, 9_999, 9_999)));
@@ -20933,21 +30893,21 @@ mod tests {
 
     #[test]
     fn plan_copy_parts_rejects_u64_max_before_allocation() {
-        let error = plan_copy_parts(u64::MAX, 1).unwrap_err();
+        let error = plan_copy_parts(u64::MAX, 1, S3_SPEC_MAX_COPY_PARTS).unwrap_err();
         assert!(matches!(&error, ProviderError::ServerError(_)));
         assert!(error.to_string().contains("18446744073709551615 parts"));
     }
 
     #[test]
     fn plan_copy_parts_single_aligned_full_part() {
-        let parts = plan_copy_parts(100, 100).unwrap();
+        let parts = plan_copy_parts(100, 100, S3_SPEC_MAX_COPY_PARTS).unwrap();
         assert_eq!(parts, vec![(1, 0, 99)]);
     }
 
     #[test]
     fn plan_copy_parts_unaligned_tail_under_part_size() {
         // 250 bytes at part size 100 → parts [0-99], [100-199], [200-249]
-        let parts = plan_copy_parts(250, 100).unwrap();
+        let parts = plan_copy_parts(250, 100, S3_SPEC_MAX_COPY_PARTS).unwrap();
         assert_eq!(parts, vec![(1, 0, 99), (2, 100, 199), (3, 200, 249)]);
     }
 
@@ -20957,7 +30917,7 @@ mod tests {
         // Last part covers 44 MiB and 1-indexed numbering caps at 62.
         let six_gib: u64 = 6 * 1024 * 1024 * 1024;
         let hundred_mib: u64 = 100 * 1024 * 1024;
-        let parts = plan_copy_parts(six_gib, hundred_mib).unwrap();
+        let parts = plan_copy_parts(six_gib, hundred_mib, S3_SPEC_MAX_COPY_PARTS).unwrap();
         assert_eq!(parts.len(), 62);
         // Part numbers are contiguous starting at 1.
         for (idx, (pn, _, _)) in parts.iter().enumerate() {
@@ -20986,7 +30946,7 @@ mod tests {
         // emits the obvious one-part plan when called below the cap.
         let four_gib: u64 = 4 * 1024 * 1024 * 1024;
         let huge_part: u64 = 8 * 1024 * 1024 * 1024;
-        let parts = plan_copy_parts(four_gib, huge_part).unwrap();
+        let parts = plan_copy_parts(four_gib, huge_part, S3_SPEC_MAX_COPY_PARTS).unwrap();
         assert_eq!(parts, vec![(1, 0, four_gib - 1)]);
     }
 
@@ -22778,9 +32738,13 @@ mod tests {
         // UploadPartCopy parts: prove the planner really would plan them,
         // then prove the Filebase gate suppresses the whole path.
         assert!(
-            plan_copy_parts(above, S3Provider::COPY_MULTIPART_PART_SIZE)
-                .unwrap()
-                .len()
+            plan_copy_parts(
+                above,
+                S3Provider::COPY_MULTIPART_PART_SIZE,
+                S3_SPEC_MAX_COPY_PARTS
+            )
+            .unwrap()
+            .len()
                 > 1
         );
         assert!(!filebase.copy_via_multipart(below));
@@ -23583,6 +33547,11 @@ mod tests {
         let entry = provider.stat("/with-meta.bin").await.expect("stat");
         assert_eq!(entry.modified.as_deref(), Some("2024-09-06T05:20:00.123Z"));
         assert_eq!(entry.size, 7);
+        assert_eq!(
+            entry.metadata.get(LISTED_TIME_KEY).map(String::as_str),
+            Some("Sun, 06 Sep 2026 20:11:32 GMT"),
+            "the time a listing gives travels beside it"
+        );
     }
 
     #[tokio::test]
@@ -24289,15 +34258,23 @@ mod tests {
     /// through `s3_error_text`, so reflected session tokens are scrubbed there too.
     #[tokio::test]
     async fn s3_http_200_error_bodies_scrub_reflected_tokens() {
+        use axum::response::IntoResponse;
         let app = axum::Router::new().fallback(axum::routing::any(
             |request: axum::extract::Request| async move {
                 if request.method() == axum::http::Method::GET {
-                    return (reqwest::StatusCode::OK, "payload".to_string());
+                    // The FileLu rename binds its delete to this ETag.
+                    return (
+                        reqwest::StatusCode::OK,
+                        [("ETag", "\"321c3cf486ed509164edec1e1981fec8\"")],
+                        "payload".to_string(),
+                    )
+                        .into_response();
                 }
                 (
                     reqwest::StatusCode::OK,
                     "<Error><Code>InvalidToken</Code><Message>x-amz-security-token: &quot;HTTP200SECRET99&quot;</Message></Error>".to_string(),
                 )
+                    .into_response()
             },
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

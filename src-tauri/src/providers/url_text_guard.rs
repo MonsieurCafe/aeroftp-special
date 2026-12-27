@@ -93,6 +93,9 @@ type Reviewed = (
 const BUILDS_A_REQUEST: &str = "builds a request URL or body, not text";
 /// Prints the origin only (scheme, host, port), never a path, query or userinfo.
 const ORIGIN_ONLY: &str = "prints the origin only";
+/// The discovery size limit text: a fixed sentence that names "the server URL"
+/// in words and interpolates no URL, path or server text.
+const DISCOVERY_LIMIT: &str = "a fixed text that names no URL";
 /// The S3 endpoint: no query, fragment or userinfo (refused by
 /// `S3Provider::new`), and S3 authenticates by signed headers, so its path is
 /// a gateway prefix and not a credential.
@@ -124,7 +127,10 @@ const REVIEWED: &[Reviewed] = &[
     ("providers/webdav.rs", "info", "[WEBDAV] Filen bridge reconciled to {}", ", crate::local_bridge::url_origin(live)", ORIGIN_ONLY),
     ("providers/webdav.rs", "info", "[MEGAcmd] bridge serves the account below its root at {}; connecting to the served path", ", crate::local_bridge::url_origin(&url)", ORIGIN_ONLY),
     ("providers/webdav.rs", "warn", "[WEBDAV] Connection uses unencrypted HTTP ({}). Credentials and data will be sent in plaintext.", ", crate::local_bridge::url_origin(&self.config.url)", ORIGIN_ONLY),
-    ("providers/webdav.rs", "info", "[WebDAV] Detected single-file resource at {} ({}, {} bytes); enabling single-file mode", ", crate::local_bridge::url_origin(&self.config.url), entry.name, entry.size", ORIGIN_ONLY),
+    ("providers/webdav.rs", "info", "[WebDAV] Detected single-file resource at {} ({} bytes); enabling single-file mode", ", crate::local_bridge::url_origin(&self.config.url), entry.size", ORIGIN_ONLY),
+    ("providers/webdav.rs", "ProviderError::ServerError", "", "DISCOVERY_BODY_TOO_LARGE.to_string(),", DISCOVERY_LIMIT),
+    ("providers/webdav.rs", "format", "{DISCOVERY_BODY_TOO_LARGE}: the server URL could not be identified as a file or a folder", "", DISCOVERY_LIMIT),
+    ("providers/webdav.rs", "format", "{DISCOVERY_BODY_TOO_LARGE}: the server URL is a file whose size the server does not report", "", DISCOVERY_LIMIT),
     ("providers/s3.rs", "info", "[S3] Filen bridge endpoint reconciled to {}", ", crate::local_bridge::url_origin(&fixed)", ORIGIN_ONLY),
     ("providers/s3.rs", "format", "{}.{}", ", config.bucket, endpoint_host", BUILDS_A_REQUEST),
     ("providers/s3.rs", "debug", "[S3] new(): endpoint={:?} bucket={} region={} path_style={} verify_cert={}", ", config.endpoint, config.bucket, config.region, config.path_style, config.verify_cert,", S3_ENDPOINT),
@@ -137,13 +143,34 @@ const REVIEWED: &[Reviewed] = &[
     ("providers/s3.rs", "format", "{}/?IncludeStats=true", ", self.endpoint()", BUILDS_A_REQUEST),
     ("providers/s3.rs", "format", "https://{endpoint}", "", BUILDS_A_REQUEST),
     ("providers/s3.rs", "ProviderError::NetworkError", "", "error.without_url().to_string()", "the reqwest error with its URL dropped"),
+    ("providers/s3.rs", "ProviderError::NetworkError", "", "listed_key_cause_text(error, &self.sent_secrets())", S3_SENT_REDACTED),
     ("providers/s3.rs", "ProviderError::TransferFailed", "", "e.without_url().to_string()", "the reqwest error with its URL dropped"),
     ("providers/s3.rs", "ProviderError::ParseError", "", "e.without_url().to_string()", "the reqwest error with its URL dropped"),
     ("providers/s3.rs", "format", "{}?{}", ", url, query", BUILDS_A_REQUEST),
     ("providers/s3.rs", "debug", "[S3] {} {} (bucket={} region={} path_style={})", ", method, self.logged_url(&url), self.config.bucket, self.config.region, self.config.path_style", S3_SENT_REDACTED),
     ("providers/s3.rs", "warn", "S3 Response Status: {} for {} {}", ", status, method, self.logged_url(&url)", S3_SENT_REDACTED),
     ("providers/s3.rs", "ProviderError::Other", "", "partial_rename_message( moved, to_delete.len(), keys.len(), &shown_path(from, &self.sent_secrets()), &shown_path(to, &self.sent_secrets()), &listed_key_text(old_key, &self.sent_secrets()), &listed_key_cause_text(&e, &self.sent_secrets()), )", S3_SENT_REDACTED),
-    ("providers/s3.rs", "format", "rename copied {} objects to {}, but deleting the originals failed, \\ so the folder now exists under both names: {}", ", to_delete.len(), shown_path(to, &sent), listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "ProviderError::Other", "", "partial_rename_message( moved, to_delete.len(), keys.len(), &shown_path(from, &sent), &shown_path(to, &sent), &listed_key_text(folder, &sent), &listed_key_cause_text(&e, &sent), )", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "every file of {from} was copied to {to}, but {left} of them \\ are still in {from} after the server answered that they were \\ deleted, and they were not deleted again because a copy could \\ not be confirmed: compare the two folders before deleting \\ either: {e}", ", from = shown_path(from, &sent), to = shown_path(to, &sent), left = left.len(), e = listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "every file of {from} moved to {to}, but the old folder {from} stays, \\ empty: {e}", ", from = shown_path(from, &sent), to = shown_path(to, &sent), e = listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "{from} was copied to {to} and the server accepted its deletion, but {from} could not \\ be read again to check it, so something may still be there: {e}", ", from = shown_path(from, &sent), to = shown_path(to, &sent), e = listed_key_cause_text(e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "HEAD of the folder {} returned status {status}", ", listed_key_text(name, &self.sent_secrets())", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "the server accepted the folder {}, but does not show it", ", listed_key_text(name, &self.sent_secrets())", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "rename copied {} objects to {}, but deleting the originals failed, \\ so the folder now exists under both names{markers}: {}", ", to_delete.len(), shown_path(to, &sent), listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "rename copied {} objects to {}, but listing {} again before \\ deleting the originals failed, so {deleted}: every other \\ original is still there and the folder now exists under both \\ names: {}", ", to_delete.len(), shown_path(to, &sent), shown_path(from, &sent), listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "the copy of {} does not have the size of its source ({copied} bytes, the source \\ {size}), so the source was not deleted: check the copy and remove it before \\ trying again", ", listed_key_text(key, &self.sent_secrets())", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "it could not be read ({})", ", listed_key_cause_text(&e, &self.sent_secrets())", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "reading it answered HTTP {}", ", response.status()", "a status code"),
+    ("providers/s3.rs", "format", "the copy to {} may have been made, but {why}, and {seen}: the source was not \\ deleted, check the destination before trying again", ", listed_key_text(to_key, &self.sent_secrets())", "the key with every sent value redacted, and why and what was seen in our own words: never the server's text"),
+    ("providers/s3.rs", "format", "the server names no usable ETag, size or date for {}, so nothing could show \\ whether it changes before its delete: it was left where it is. Copy it, check \\ the copy, then delete the original", ", listed_key_text(key, &self.sent_secrets())", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "every part of {} was sent, but {why}, and {seen}: refresh the folder and \\ check the file before uploading it again", ", listed_key_text(key, &self.sent_secrets())", "the key with every sent value redacted, and why and what was seen in our own words: never the server's text"),
+    ("providers/s3.rs", "format", "a new check of the copy answered HTTP {}", ", response.status()", "a status code"),
+    ("providers/s3.rs", "format", "the copy could not be checked again ({})", ", listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "{} was copied to {}, but {what}, so the source was not deleted: compare the two \\ before deleting either", ", listed_key_text(key, &sent), listed_key_text(&copy.key, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "rename copied {} objects to {}, but a copy could not be confirmed, so \\ no original was deleted and the folder now exists under both names: {}", ", to_delete.len(), shown_path(to, &sent), listed_key_cause_text(&e, &sent)", S3_SENT_REDACTED),
+    ("providers/s3.rs", "format", "the completion answer could not be read ({})", ", e.without_url()", "the reqwest error with its URL dropped"),
+    ("providers/s3.rs", "format", "the copy answer could not be read ({})", ", e.without_url()", "the reqwest error with its URL dropped"),
+    ("providers/s3.rs", "format", "HTTP {}", ", response.status()", "an HTTP status, no URL"),
     ("providers/s3.rs", "format", "{}/", ", self.endpoint().trim_end_matches('/')", BUILDS_A_REQUEST),
     ("providers/s3.rs", "format", "S3 Storage: {} - Bucket: {}", ", endpoint, self.config.bucket", S3_ENDPOINT),
     ("providers/s3.rs", "format", "{}?{}&X-Amz-Signature={}", ", url, query_params, signature", "the presigned share link, returned to the user who asked for it, never logged"),
@@ -179,12 +206,13 @@ const REVIEWED: &[Reviewed] = &[
     ("bin/aeroftp_cli.rs", "eprintln", "\\x1b[1;37mAeroFTP\\x1b[0m {g}v{}{r} {b}|{r} {} protocols, {} native integrations, {} via direct URL {b}|{r} pget {b}|{r} mcp {b}|{r} ai agent {b}|{r} vault profiles", ", env!(\"CARGO_PKG_VERSION\"), protocols, integrations, supported_url_schemes().len()", "the banner, not a URL"),
     ("bin/aeroftp_cli.rs", "eprintln", "AeroFTP v{} | {} protocols, {} native integrations, {} via direct URL | pget | mcp | ai agent | vault profiles", ", env!(\"CARGO_PKG_VERSION\"), protocols, integrations, supported_url_schemes().len()", "the banner, not a URL"),
     ("providers/webdav.rs", "format", "a reply of {} bytes with no message", ", body.len()", "a length"),
+    ("providers/webdav.rs", "format", "a reply of {body_len} bytes, withheld: its message does not decode", "", "a length"),
+    ("providers/webdav.rs", "format", "a reply of {body_len} bytes, withheld: its message holds an escape", "", "a length"),
     ("providers/webdav.rs", "debug", "[WebDAV] PROPFIND {} answered {}: a pause of {:?} would pass the {:?} listing budget, not retrying", ", path, response.status(), pause, LIST_RETRY_BUDGET", "a status code"),
     ("providers/webdav.rs", "debug", "[WebDAV] PROPFIND {} answered {}, retry {} after {:?}", ", path, response.status(), attempt + 1, pause", "a status code"),
-    ("providers/webdav.rs", "format", "koofr quota api returned {}", ", resp.status()", "a status code"),
     ("providers/webdav.rs", "format", "{}&password={}", ", form_body, urlencoding::encode(&password)", BUILDS_A_REQUEST),
     ("providers/webdav.rs", "format", "OCS share failed: HTTP {} - {}{}", ", status2, server_message(&text2, &self.config.url, &sent), lookup", SERVER_MESSAGE),
-    ("providers/webdav.rs", "format", "OCS share failed: HTTP {} - {}", ", status, server_message(&text, &self.config.url, &self.sent_secrets())", SERVER_MESSAGE),
+    ("providers/webdav.rs", "format", "OCS share failed: HTTP {} - {}", ", status, server_message(&text, &self.config.url, &sent)", SERVER_MESSAGE),
     ("providers/webdav.rs", "format", "Trashbin PROPFIND failed: HTTP {}", ", resp.status()", "a status code"),
     ("providers/webdav.rs", "format", "Restore failed: HTTP {}: {}", ", status, server_message(&body, &self.config.url, &self.sent_secrets())", SERVER_MESSAGE),
     ("providers/webdav.rs", "format", "File id PROPFIND failed: HTTP {}", ", response.status()", "a status code"),
@@ -206,7 +234,6 @@ const REVIEWED: &[Reviewed] = &[
     ("providers/s3.rs", "format", "FileLu safe rename write failed ({}): {}", ", put_status, self.reply_text(&put_body)", S3_MESSAGE),
     ("providers/s3.rs", "format", "Copy failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
     ("providers/s3.rs", "debug", "Parsing S3 ListObjectsV2 XML response, {} bytes", ", xml_str.len()", "a length"),
-    ("providers/s3.rs", "ProviderError::ServerError", "", "format_s3_error( \"Copy failed\", status, &body, retry_header.as_deref(), &self.sent_secrets(), )", S3_MESSAGE),
     ("providers/s3.rs", "format", "HEAD on bridge source '/{key}' returned status {}", ", response.status()", "a status code"),
     ("providers/s3.rs", "debug", "[S3] one-key probe answered {}, probing with the plain listing", ", response.status()", "a status code"),
     ("providers/s3.rs", "format", "S3 auth error: {}", ", self.reply_text(&retry_body)", S3_MESSAGE),
@@ -224,6 +251,7 @@ const REVIEWED: &[Reviewed] = &[
     ("providers/s3.rs", "format", "Restore version failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
     ("providers/s3.rs", "format", "Delete version failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
     ("providers/s3.rs", "format", "ListObjectVersions failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
+    ("providers/s3.rs", "format", "HTTP {}", ", response.status()", "a status code"),
     ("providers/s3.rs", "format", "DELETE returned {}", ", response.status()", "a status code"),
     ("providers/s3.rs", "format", "Change storage class failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
     ("providers/s3.rs", "format", "Glacier restore failed ({}): {}", ", status, self.reply_text(&body)", S3_MESSAGE),
@@ -654,29 +682,24 @@ const REVIEWED_ERRORS: &[ReviewedError] = &[
     ("providers/webdav.rs", "connect", "\"[MEGAcmd] could not auto-start the WebDAV bridge ({}); run `mega-webdav /` manually if the connection fails\", e ),", MEGACMD_OUTPUT),
     ("providers/webdav.rs", "connect", "\"[MEGAcmd] warm-up could not confirm a login session ({}); if this is a fresh setup run `mega-login <email>` then `mega-webdav /` once\", e );", MEGACMD_OUTPUT),
     ("providers/webdav.rs", "download_with_size_hint", "\"Invalid characters in credentials: {}\", e )))", "an InvalidHeaderValue error, whose text is fixed and names no value"),
-    ("providers/s3.rs", "download_with_size_hint", "\"S3: {}; reading the windows again without If-Match\", e );", "a PinRefused verdict, built from the object key, no URL"),
-    ("providers/s3.rs", "download_with_size_hint", "key, e );", S3_ERROR),
     ("providers/s3.rs", "create_multipart_upload_typed", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "copy_object_single_detailed", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))", S3_ERROR),
     ("providers/s3.rs", "object_moved_since", "Err(e) => last_error = Some(e.to_string()),", S3_ERROR),
-    ("providers/s3.rs", "list_keys_for_prefix", ".map_http_err(|e| ProviderError::ParseError(e.to_string()))?;", S3_ERROR),
-    ("providers/s3.rs", "list_keys_for_prefix", "return Err(ProviderError::ParseError(format!(\"xml: {e}\")));", NOT_REQWEST),
+    ("providers/s3.rs", "list_tagged_keys_for_prefix", ".map_http_err(|e| ProviderError::ParseError(e.to_string()))?;", S3_ERROR),
+    ("providers/s3.rs", "list_tagged_keys_for_prefix", "return Err(ProviderError::ParseError(format!(\"xml: {e}\")));", NOT_REQWEST),
     ("providers/s3.rs", "list", ".map_http_err(|e| ProviderError::ParseError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "list", ".filter(|(_, e)| !e.is_dir && e.size == 0 && !dir_names.contains(e.name.as_str()))", "not an error: a listing entry named e"),
-    ("providers/s3.rs", "download_with_size_hint", "warn!(\"S3: {}; downloading on a single stream\", e);", "a ProviderError::ParallelRefused or PinRefused, whose text names no URL"),
-    ("providers/s3.rs", "download_with_size_hint", "chunk.map_http_err(|e| ProviderError::TransferFailed(e.to_string()))?;", S3_ERROR),
-    ("providers/s3.rs", "download_with_size_hint", ".map_err(|e| ProviderError::TransferFailed(e.to_string()))?;", "a local file write error, no URL"),
-    ("providers/s3.rs", "download_with_size_hint", "ProviderError::TransferFailed(format!(\"Failed to finalize download: {}\", e))", NOT_REQWEST),
+    ("providers/s3.rs", "download_bound", "chunk.map_http_err(|e| ProviderError::TransferFailed(e.to_string()))?;", S3_ERROR),
+    ("providers/s3.rs", "download_bound", ".map_err(|e| ProviderError::TransferFailed(e.to_string()))?;", "a local file write error, no URL"),
+    ("providers/s3.rs", "download_bound", "ProviderError::TransferFailed(format!(\"Failed to finalize download: {}\", e))", NOT_REQWEST),
     ("providers/s3.rs", "find", ".map_http_err(|e| ProviderError::ParseError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "find", "return Err(ProviderError::ParseError(format!(\"xml: {e}\")));", NOT_REQWEST),
     ("providers/s3.rs", "download_version", ".map_err(|e| ProviderError::TransferFailed(e.to_string()))?;", "a local file write error, no URL"),
     ("providers/s3.rs", "download_version", "ProviderError::TransferFailed(format!(\"Failed to finalize download: {}\", e))", NOT_REQWEST),
-    ("providers/s3.rs", "batch_delete_objects", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
-    ("providers/s3.rs", "batch_delete_objects", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
-    ("providers/s3.rs", "batch_delete_objects", "Err(e) => failures.push((key.clone(), e.to_string())),", S3_ERROR),
+    ("providers/s3.rs", "send_batch_delete_chunk", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
+    ("providers/s3.rs", "send_batch_delete_chunk", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "change_storage_class", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "glacier_restore", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
-    ("providers/s3.rs", "get_object_tags", "Err(e) => return Err(ProviderError::ParseError(format!(\"xml: {e}\"))),", NOT_REQWEST),
     ("providers/s3.rs", "set_object_tags", ".map_http_err(|e| ProviderError::NetworkError(e.to_string()))?;", S3_ERROR),
     ("providers/s3.rs", "list_recursive_capped", ".map_http_err(|e| ProviderError::ParseError(e.to_string()))?;", S3_ERROR),
     ("providers/sts.rs", "send_assume_role", "ProviderError::NetworkError(format!(\"STS AssumeRole request failed: {e}\"))", "a reqwest error for https://sts.<region>.amazonaws.com/: the parameters travel in the POST body"),
@@ -860,6 +883,122 @@ mod tests {
                 "wrapped".to_string(),
                 "\"a message long enough for rustfmt to wrap: {}\", e );".to_string()
             ),
+        ]
+    );
+}
+
+/// The last word of a name (split at `_`) that can hold a key, a path or an
+/// error composed around one.
+const NAME_WORDS: [&str; 11] = [
+    "key", "prefix", "path", "from", "to", "filename", "e", "err", "error", "cause", "reason",
+];
+
+/// The S3 functions that take the values this session sent out of a text.
+const WITHHOLDERS: [&str; 4] = ["in_log(", "shown_path(", "listed_key_text(", "logged_url("];
+
+/// Every log line in the production code of `source` that prints a key, a
+/// path or an error as it is: (line number, what it prints).
+fn bare_names_in_logs(source: &str) -> Vec<(usize, String)> {
+    let text = production(source);
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let opening = ["trace!(", "debug!(", "info!(", "warn!(", "error!("]
+            .into_iter()
+            .find(|name| !after_ident && text.as_bytes()[i..].starts_with(name.as_bytes()));
+        let Some(opening) = opening else {
+            i = skip(bytes, i);
+            continue;
+        };
+        let open_at = i + opening.len() - 1;
+        let end = matching(bytes, open_at, b'(', b')');
+        let line = text[..i].matches('\n').count() + 1;
+        if let Some((format, args)) = split_format(&text[open_at + 1..end - 1]) {
+            let holes = format
+                .split('{')
+                .skip(1)
+                .filter_map(|hole| hole.split(['}', ':']).next());
+            for printed in holes.chain(top_level_arguments(&args)) {
+                let withheld = WITHHOLDERS.iter().any(|name| printed.contains(name));
+                let names_one = printed
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter_map(|ident| ident.rsplit('_').next())
+                    .any(|word| NAME_WORDS.contains(&word));
+                if names_one && !withheld {
+                    found.push((line, printed.trim().to_string()));
+                }
+            }
+        }
+        i = end;
+    }
+    found
+}
+
+/// `args` split at the commas that separate its arguments.
+fn top_level_arguments(args: &str) -> Vec<&str> {
+    let bytes = args.as_bytes();
+    let mut parts = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b',' => {
+                parts.push(&args[start..i]);
+                i += 1;
+                start = i;
+            }
+            b'(' => i = matching(bytes, i, b'(', b')'),
+            b'[' => i = matching(bytes, i, b'[', b']'),
+            b'{' => i = matching(bytes, i, b'{', b'}'),
+            _ => i = skip(bytes, i),
+        }
+    }
+    parts.push(&args[start..]);
+    parts
+}
+
+/// A key, a path or an error can repeat this session's token (a folder can be
+/// named after it), so no S3 log line prints one as it is.
+#[test]
+fn no_s3_log_line_prints_a_key_or_an_error_as_it_is() {
+    let found: Vec<String> = bare_names_in_logs(include_str!("s3.rs"))
+        .into_iter()
+        .map(|(line, printed)| format!("providers/s3.rs:{line} prints `{printed}`"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "pass these through `in_log` (or `shown_path`, `logged_url`) before logging them:\n{}",
+        found.join("\n")
+    );
+}
+
+/// The log scan names the line and the value, in a hole or an argument, and
+/// leaves counts, withheld values, comments and test code alone.
+#[test]
+fn the_log_scan_finds_names_printed_as_they_are() {
+    let source = r##"
+fn a(&self) {
+    info!("copied {}", key);
+    tracing::warn!("{} of {total}: {error:?}", keys.len());
+    debug!(
+        "{} then {}", self.in_log(key), failure.error
+    );
+    info!("{} {}", self.in_log(&format!("{a}, {b}")), config.path_style);
+    // info!("{}", key);
+    let text = format!("{}", key);
+}
+#[cfg(test)]
+mod tests {
+    fn b() { info!("{}", key); }
+}
+"##;
+    assert_eq!(
+        bare_names_in_logs(source),
+        [
+            (3, "key".to_string()),
+            (4, "error".to_string()),
+            (5, "failure.error".to_string()),
         ]
     );
 }

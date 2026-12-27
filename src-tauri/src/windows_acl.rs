@@ -109,7 +109,18 @@ pub fn restrict_to_owner(_path: &Path) {}
 /// the one the payload is written to.
 #[cfg(windows)]
 pub fn restrict_to_owner_checked(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
-    win::restrict_owner_only_by_handle(file, path)
+    win::restrict_owner_only_by_handle(file, path, false)
+}
+
+/// [`restrict_to_owner_checked`] for a new, still empty folder at `path`:
+/// opened here, its DACL set and verified on that handle, and inherited by
+/// what is made in it, so another account that the parent grants
+/// inheritable access gets none in it. A folder whose access cannot be
+/// restricted this way is an error.
+#[cfg(windows)]
+pub fn restrict_new_folder_to_owner(path: &Path) -> std::io::Result<()> {
+    let folder = win::open_path_metadata(path, true)?;
+    win::restrict_owner_only_by_handle(&folder, path, true)
 }
 
 /// No-op on non-Windows platforms (Unix enforces `0600` on the open handle).
@@ -200,6 +211,8 @@ mod win {
     impl Drop for LocalAcl {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: self.0 is the LocalAlloc ACL from SetEntriesInAclW,
+                // checked non-null above and freed only here in Drop.
                 unsafe {
                     let _ = LocalFree(HLOCAL(self.0 as *mut core::ffi::c_void));
                 }
@@ -225,6 +238,8 @@ mod win {
         fn new() -> Result<Self, String> {
             let mut acl = Self { buffer: [0u32; 16] };
             let size = core::mem::size_of_val(&acl.buffer) as u32;
+            // SAFETY: acl.buffer is live storage of exactly size bytes and is
+            // DWORD-aligned u32 storage; ACL_REVISION is passed as revision.
             unsafe {
                 InitializeAcl(acl.buffer.as_mut_ptr() as *mut ACL, size, ACL_REVISION)
                     .map_err(|e| format!("InitializeAcl failed: {e}"))?;
@@ -243,6 +258,8 @@ mod win {
     impl Drop for TokenHandle {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: the handle passed the validity guard above, comes from
+                // OpenProcessToken, and is closed only here in Drop.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -251,13 +268,19 @@ mod win {
     }
 
     /// The current process token's user SID, kept alive by the buffer it
-    /// points into.
+    /// points into. Backed by `Vec<u64>` so the buffer is 8-byte aligned
+    /// (`align_of::<u64>() >= align_of::<TOKEN_USER>()`), matching the
+    /// `FILE_RENAME_INFO` precedent in `bridge_shared.rs`.
     struct TokenUserSid {
-        buffer: Vec<u8>,
+        buffer: Vec<u64>,
     }
+
+    const _: () = assert!(core::mem::align_of::<u64>() >= core::mem::align_of::<TOKEN_USER>());
 
     impl TokenUserSid {
         fn query() -> Result<Self, String> {
+            // SAFETY: raw is a live out-parameter for the current process token;
+            // needed is checked before sizing the aligned u64 buffer for the second call.
             unsafe {
                 let mut raw = HANDLE(core::ptr::null_mut());
                 OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw)
@@ -274,7 +297,8 @@ mod win {
                     ));
                 }
 
-                let mut buffer = vec![0u8; needed as usize];
+                let words = (needed as usize).div_ceil(core::mem::size_of::<u64>());
+                let mut buffer = vec![0u64; words];
                 GetTokenInformation(
                     token.0,
                     TokenUser,
@@ -290,22 +314,28 @@ mod win {
 
         /// SID pointer into the owned buffer; valid as long as `self` is.
         fn psid(&self) -> PSID {
-            // SAFETY: the buffer was filled by GetTokenInformation(TokenUser)
-            // and its size checked, so it starts with a TOKEN_USER whose Sid
-            // points inside it.
+            // SAFETY: `self.buffer` is `Vec<u64>` (alignment >= align_of::<TOKEN_USER>(),
+            // checked at compile time above), filled by GetTokenInformation(TokenUser),
+            // and its byte length was verified >= size_of::<TOKEN_USER>(), so it starts
+            // with a properly aligned TOKEN_USER whose Sid points inside the buffer.
             unsafe { (*(self.buffer.as_ptr() as *const TOKEN_USER)).User.Sid }
         }
     }
 
-    /// A well-known SID (SYSTEM, Administrators) materialised in a local buffer.
+    /// A well-known SID (SYSTEM, Administrators) materialised in a local
+    /// 8-byte-aligned buffer (Windows SIDs require at least DWORD alignment).
     struct WellKnownSid {
-        buffer: Vec<u8>,
+        buffer: Vec<u64>,
     }
 
     impl WellKnownSid {
         fn new(kind: WELL_KNOWN_SID_TYPE) -> Result<Self, String> {
-            let mut buffer = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
+            let words = (SECURITY_MAX_SID_SIZE as usize).div_ceil(core::mem::size_of::<u64>());
+            let mut buffer = vec![0u64; words];
             let mut size = SECURITY_MAX_SID_SIZE;
+            // SAFETY: buffer holds at least SECURITY_MAX_SID_SIZE bytes with
+            // 8-byte alignment, size starts at SECURITY_MAX_SID_SIZE, and its
+            // pointer is writable for this call.
             unsafe {
                 CreateWellKnownSid(
                     kind,
@@ -315,7 +345,7 @@ mod win {
                 )
                 .map_err(|e| format!("CreateWellKnownSid({}) failed: {e}", kind.0))?;
             }
-            buffer.truncate(size as usize);
+            buffer.truncate((size as usize).div_ceil(core::mem::size_of::<u64>()));
             Ok(Self { buffer })
         }
 
@@ -382,6 +412,8 @@ mod win {
         ];
 
         let mut raw_acl: *mut ACL = core::ptr::null_mut();
+        // SAFETY: entries and the SID buffers behind their trustee pointers live
+        // in this scope, and raw_acl is a live out-parameter for the new ACL.
         let acl = unsafe {
             check(
                 SetEntriesInAclW(Some(&entries), None, &mut raw_acl),
@@ -402,6 +434,8 @@ mod win {
     pub(super) fn apply_owner_only_dacl(path: &Path, is_dir: bool) -> Result<(), String> {
         let acl = owner_only_acl(is_dir)?;
         let path_w = wide(path);
+        // SAFETY: path_w is the live NUL-terminated wide path and acl.0 is the
+        // non-null owner-only ACL that owner_only_acl checked before returning.
         unsafe {
             check(
                 SetNamedSecurityInfoW(
@@ -422,6 +456,8 @@ mod win {
     /// open handle.
     fn file_identity(handle: HANDLE) -> Result<(u32, u32, u32), String> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: handle is an open File handle from this module callers, and
+        // info is a live writable BY_HANDLE_FILE_INFORMATION local.
         unsafe {
             GetFileInformationByHandle(handle, &mut info)
                 .map_err(|e| format!("GetFileInformationByHandle failed: {e}"))?;
@@ -435,15 +471,22 @@ mod win {
 
     /// Open `path` for metadata/ACL rights only, share-all: those rights do
     /// not conflict with a live `FILE_SHARE_DELETE`-only staging handle.
-    fn open_path_metadata(path: &Path) -> std::io::Result<std::fs::File> {
+    /// `path` opened for its access list and attributes; a folder (`folder`)
+    /// needs FILE_FLAG_BACKUP_SEMANTICS to be opened at all.
+    pub(super) fn open_path_metadata(path: &Path, folder: bool) -> std::io::Result<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         // READ_CONTROL (0x0002_0000) | WRITE_DAC (0x0004_0000) | FILE_READ_ATTRIBUTES (0x0080)
         const METADATA_ACL_ACCESS: u32 = 0x0006_0080;
         const SHARE_ALL: u32 = 0x0000_0007;
-        std::fs::OpenOptions::new()
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let mut options = std::fs::OpenOptions::new();
+        options
             .access_mode(METADATA_ACL_ACCESS)
-            .share_mode(SHARE_ALL)
-            .open(path)
+            .share_mode(SHARE_ALL);
+        if folder {
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        options.open(path)
     }
 
     /// Handle-based owner-only hardening for the staged export temp file.
@@ -457,6 +500,7 @@ mod win {
     pub(super) fn restrict_owner_only_by_handle(
         file: &std::fs::File,
         path: &Path,
+        is_dir: bool,
     ) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         let other = |e: String| std::io::Error::other(e);
@@ -465,7 +509,7 @@ mod win {
         let staging_handle = HANDLE(file.as_raw_handle());
         let staging = file_identity(staging_handle).map_err(other)?;
         let path_still_staged = || -> std::io::Result<()> {
-            let path_file = open_path_metadata(path)?;
+            let path_file = open_path_metadata(path, is_dir)?;
             let via_path = file_identity(HANDLE(path_file.as_raw_handle())).map_err(other)?;
             if via_path != staging {
                 return Err(denied("the staged path no longer refers to the open file"));
@@ -474,7 +518,9 @@ mod win {
         };
         // Identity first: harden only if the path is still our staged file.
         path_still_staged()?;
-        let acl = owner_only_acl(false).map_err(other)?;
+        let acl = owner_only_acl(is_dir).map_err(other)?;
+        // SAFETY: staging_handle is the raw handle of the live staging File and
+        // acl is the non-null owner-only ACL still owned by this scope.
         unsafe {
             check(
                 SetSecurityInfo(
@@ -510,6 +556,8 @@ mod win {
     impl Drop for PsdGuard {
         fn drop(&mut self) {
             if !self.0 .0.is_null() {
+                // SAFETY: self.0 is the descriptor from GetSecurityInfo, checked
+                // non-null above and freed only here in Drop.
                 unsafe {
                     let _ = LocalFree(HLOCAL(self.0 .0));
                 }
@@ -532,6 +580,9 @@ mod win {
         let system = WellKnownSid::new(WinLocalSystemSid)?;
         let admins = WellKnownSid::new(WinBuiltinAdministratorsSid)?;
         let expected = [user.psid(), system.psid(), admins.psid()];
+        // SAFETY: handle is a live open File handle; psd and the scalar out-params
+        // are live locals; dacl is checked before use, and each ACE is read only
+        // after GetAce succeeded for an index below the DACL's AceCount.
         unsafe {
             let mut psd = PSECURITY_DESCRIPTOR(core::ptr::null_mut());
             check(
@@ -607,6 +658,8 @@ mod win {
     /// pointed at another file.
     pub(super) fn restore_inherited_dacl_by_handle(handle: HANDLE) -> Result<(), String> {
         let acl = EmptyAcl::new()?;
+        // SAFETY: acl.as_ptr() points into the live EmptyAcl buffer for this
+        // call, and handle is the open staging File handle from the caller.
         unsafe {
             check(
                 SetSecurityInfo(
@@ -631,6 +684,8 @@ mod win {
     pub(super) fn set_inherited_dacl(path: &Path) -> Result<(), String> {
         let acl = EmptyAcl::new()?;
         let path_w = wide(path);
+        // SAFETY: path_w is the live NUL-terminated wide path and acl owns the
+        // live EmptyAcl buffer, both valid for the duration of this call.
         unsafe {
             check(
                 SetNamedSecurityInfoW(
@@ -670,6 +725,38 @@ mod win {
         match probe {
             Ok(()) => true,
             Err(e) => e.raw_os_error() != Some(ERROR_ACCESS_DENIED.0 as i32),
+        }
+    }
+
+    #[cfg(test)]
+    mod sid_buffer_tests {
+        use super::*;
+
+        /// Alignment the allocator must honour for a buffer: its element
+        /// type's, which a pointer that happens to be aligned cannot prove.
+        fn element_align<T>(_: &[T]) -> usize {
+            core::mem::align_of::<T>()
+        }
+
+        #[test]
+        fn the_token_user_buffer_element_is_aligned_for_token_user() {
+            let sid = TokenUserSid::query().expect("query the current token's user");
+            assert!(
+                element_align(&sid.buffer) >= core::mem::align_of::<TOKEN_USER>(),
+                "TokenUserSid is read as a TOKEN_USER, so its storage must carry that alignment"
+            );
+            assert!(!sid.psid().0.is_null());
+        }
+
+        #[test]
+        fn the_well_known_sid_buffer_element_is_at_least_dword_aligned() {
+            for kind in [WinLocalSystemSid, WinBuiltinAdministratorsSid] {
+                let sid = WellKnownSid::new(kind).expect("create a well-known SID");
+                assert!(
+                    element_align(&sid.buffer) >= core::mem::align_of::<u32>(),
+                    "a SID needs DWORD alignment, so its storage must carry it"
+                );
+            }
         }
     }
 }

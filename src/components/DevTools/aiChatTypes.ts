@@ -3,6 +3,7 @@
 
 import { AIProviderType } from '../../types/ai';
 import type { EffectiveTheme } from '../../hooks/useTheme';
+import type { MessageTools } from '../../utils/chatHistory';
 
 /** Agent autonomy mode: safe → normal → expert → extreme */
 export type AgentMode = 'safe' | 'normal' | 'expert' | 'extreme';
@@ -378,7 +379,7 @@ export type ChatResultData =
     | CodingDiagnosticsResultData
     | CodingSearchResultData;
 
-export interface Message {
+export interface Message extends MessageTools {
     id: string;
     role: 'user' | 'assistant';
     content: string;
@@ -387,7 +388,6 @@ export interface Message {
     thinking?: string;
     thinkingDuration?: number;
     webSearchUsed?: boolean;
-    toolName?: string;
     modelInfo?: {
         modelName: string;
         providerName: string;
@@ -419,6 +419,10 @@ export interface AIChatProps {
     isConnected?: boolean;
     /** Currently selected files in the file panel */
     selectedFiles?: string[];
+    /** The account that opened the connection these props are of. */
+    connectionOwner?: string;
+    /** The account the remote file in the editor was opened under. */
+    editorFileOwner?: string;
     /** Server hostname for connection context */
     serverHost?: string;
     /** Server port for connection context */
@@ -433,6 +437,8 @@ export interface AIChatProps {
     onFileMutation?: (target: 'remote' | 'local' | 'both') => void;
     /** GUI controller request to open/close the AI Settings modal. */
     aiSettingsOpenRequest?: boolean;
+    /** The app or the account is locked: the turn in progress ends. */
+    appLocked?: boolean;
     /** Currently open file name in the code editor */
     editorFileName?: string;
     /** Currently open file path in the code editor */

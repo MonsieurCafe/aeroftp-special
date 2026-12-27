@@ -10,6 +10,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { logger } from './logger';
+import { listUsers } from './userPartitions';
 
 // ---------------------------------------------------------------------------
 // Types (mirroring Rust structs)
@@ -91,7 +92,25 @@ export interface ChatStats {
 // Legacy types (kept for backward compatibility during transition)
 // ---------------------------------------------------------------------------
 
-export interface ConversationMessage {
+/** A tool that had started when its turn was stopped. `unknown` until, and unless,
+ *  the app sees it end. */
+export interface StoppedTool {
+    id: string;
+    name: string;
+    outcome: 'unknown' | 'finished' | 'failed';
+}
+
+/** What a message says of tools, next to its text. */
+export interface MessageTools {
+    /** The tool the text came from. */
+    toolName?: string;
+    /** The tools the user refused with this message, one for each call. */
+    refusedTools?: string[];
+    /** The tools that had started when the turn was stopped. */
+    stoppedTools?: StoppedTool[];
+}
+
+export interface ConversationMessage extends MessageTools {
     id: string;
     role: 'user' | 'assistant';
     content: string;
@@ -115,6 +134,8 @@ export interface Conversation {
     createdAt: string;
     updatedAt: string;
     totalTokens: number;
+    /** All those in the history: `messages` holds the first 2000. */
+    messageCount?: number;
     branches?: ConversationBranch[];
     activeBranchId?: string;
 }
@@ -131,11 +152,43 @@ export interface ConversationBranch {
 // Conversion helpers (SQLite ↔ Legacy format)
 // ---------------------------------------------------------------------------
 
+/** The `tool_calls` column of a message: null when it says nothing of tools. */
+export function toToolColumn({ toolName, refusedTools, stoppedTools }: MessageTools): string | null {
+    const tools: MessageTools = {
+        ...(toolName ? { toolName } : {}),
+        ...(refusedTools?.length ? { refusedTools } : {}),
+        ...(stoppedTools?.length ? { stoppedTools } : {}),
+    };
+    return Object.keys(tools).length > 0 ? JSON.stringify(tools) : null;
+}
+
+/** The column read back. An imported history can hold anything: what is not as
+ *  {@link toToolColumn} writes it is left out, and the message keeps its text. */
+export function fromToolColumn(column: string | null | undefined): MessageTools {
+    if (!column) return {};
+    let read: Record<string, unknown>;
+    try { read = Object(JSON.parse(column)); } catch { return {}; }
+    const isName = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+    const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+    const refusedTools = list(read.refusedTools).filter(isName);
+    const stoppedTools = list(read.stoppedTools).flatMap((value): StoppedTool[] => {
+        const { id, name, outcome } = Object(value) as Record<string, unknown>;
+        if (!isName(id) || !isName(name)) return [];
+        return [{ id, name, outcome: outcome === 'finished' || outcome === 'failed' ? outcome : 'unknown' }];
+    });
+    return {
+        ...(isName(read.toolName) ? { toolName: read.toolName } : {}),
+        ...(refusedTools.length > 0 ? { refusedTools } : {}),
+        ...(stoppedTools.length > 0 ? { stoppedTools } : {}),
+    };
+}
+
 function chatMessageToLegacy(msg: ChatMessage): ConversationMessage {
     return {
         id: msg.id,
         role: msg.role as 'user' | 'assistant',
         content: msg.content,
+        ...fromToolColumn(msg.tool_calls),
         timestamp: new Date(msg.created_at).toISOString(),
         modelInfo: msg.model ? {
             modelName: msg.model,
@@ -158,6 +211,7 @@ function sessionToConversation(data: SessionWithMessages): Conversation {
         createdAt: new Date(data.session.created_at).toISOString(),
         updatedAt: new Date(data.session.updated_at).toISOString(),
         totalTokens: data.session.total_tokens,
+        messageCount: data.session.message_count,
         branches: data.branches.map(b => ({
             id: b.id,
             name: b.name,
@@ -172,6 +226,44 @@ function sessionToConversation(data: SessionWithMessages): Conversation {
 // ---------------------------------------------------------------------------
 // API functions
 // ---------------------------------------------------------------------------
+
+// What the user removed from the history, one conversation or many at a time: a
+// chat still open, or a save under way, does not bring it back.
+const deletedIds = new Set<string>();
+let bulkRemovals = 0;
+let bulkRemovalsRunning = 0;
+/** Moves when conversations are removed in bulk, for {@link removedFromHistory}. */
+export const bulkRemovalCount = (): number => bulkRemovals;
+/** Whether the user removed the conversation or the branch `id`, last seen in the history at the count `seenAt`. */
+export const removedFromHistory = (id: string, seenAt: number): boolean =>
+    deletedIds.has(id) || bulkRemovalsRunning > 0 || bulkRemovals !== seenAt;
+/** Whether the user deleted the conversation or the branch `id`. */
+export const deletedFromHistory = (id: string): boolean => deletedIds.has(id);
+/** These are opened from the history: a backup brought back any the user had deleted. */
+export const openedFromHistory = (...ids: string[]): void => ids.forEach(id => deletedIds.delete(id));
+const removeInBulk = async (run: () => Promise<number>, removed: (count: number) => boolean): Promise<number> => {
+    bulkRemovalsRunning += 1;
+    try {
+        const count = await run();
+        if (removed(count)) bulkRemovals += 1;
+        return count;
+    } finally {
+        bulkRemovalsRunning -= 1;
+    }
+};
+
+/** Tells the active account apart from those of another computer, which number theirs alike. Null when it cannot be told. */
+export async function activeAccountKey(): Promise<string | null> {
+    try {
+        const users = await listUsers();
+        const active = users.find(user => user.isActive);
+        if (active) return `${active.id}:${active.createdAt}`;
+        return users.length === 0 ? 'no accounts' : null;
+    } catch (e) {
+        logger.error('Failed to read the active account:', e);
+        return null;
+    }
+}
 
 export async function loadHistory(): Promise<Conversation[]> {
     try {
@@ -233,14 +325,14 @@ export async function saveMessage(
     msg: ConversationMessage,
     provider?: string,
     model?: string,
-): Promise<void> {
+): Promise<boolean> {
     try {
         const chatMsg: ChatMessage = {
             id: msg.id,
             session_id: sessionId,
             role: msg.role,
             content: msg.content,
-            tool_calls: null,
+            tool_calls: toToolColumn(msg),
             thinking: null,
             tokens_in: msg.tokenInfo?.inputTokens ?? 0,
             tokens_out: msg.tokenInfo?.outputTokens ?? 0,
@@ -256,8 +348,10 @@ export async function saveMessage(
             provider: provider ?? msg.modelInfo?.providerType ?? null,
             model: model ?? msg.modelInfo?.modelName ?? null,
         });
+        return true;
     } catch (e) {
         logger.error('Failed to save message:', e);
+        return false;
     }
 }
 
@@ -270,9 +364,11 @@ export async function updateSessionTitle(sessionId: string, title: string): Prom
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
+    deletedIds.add(sessionId);
     try {
         await invoke('chat_history_delete_session', { sessionId });
     } catch (e) {
+        deletedIds.delete(sessionId);
         logger.error('Failed to delete session:', e);
     }
 }
@@ -291,7 +387,7 @@ export async function searchHistory(query: string, limit?: number): Promise<Sear
 
 export async function cleanupHistory(retentionDays: number): Promise<number> {
     try {
-        return await invoke<number>('chat_history_cleanup', { retentionDays });
+        return await removeInBulk(() => invoke<number>('chat_history_cleanup', { retentionDays }), count => count > 0);
     } catch (e) {
         logger.error('Failed to cleanup chat history:', e);
         return 0;
@@ -301,7 +397,7 @@ export async function cleanupHistory(retentionDays: number): Promise<number> {
 // F4: Dedicated clear-all, so clearing everything is not a bulk delete with no ids and age 0
 export async function clearAllHistory(): Promise<number> {
     try {
-        return await invoke<number>('chat_history_clear_all');
+        return await removeInBulk(() => invoke<number>('chat_history_clear_all'), () => true);
     } catch (e) {
         logger.error('Failed to clear all chat history:', e);
         return 0;
@@ -325,7 +421,7 @@ export async function createBranch(
     name: string,
     parentMessageId: string,
     messages: BranchMessage[],
-): Promise<void> {
+): Promise<boolean> {
     try {
         await invoke('chat_history_create_branch', {
             sessionId,
@@ -334,8 +430,10 @@ export async function createBranch(
             parentMessageId,
             messages,
         });
+        return true;
     } catch (e) {
         logger.error('Failed to create branch:', e);
+        return false;
     }
 }
 
@@ -355,21 +453,23 @@ export async function switchBranch(
 }
 
 export async function deleteBranch(sessionId: string, branchId: string): Promise<void> {
+    deletedIds.add(branchId);
     try {
         await invoke('chat_history_delete_branch', { sessionId, branchId });
     } catch (e) {
+        deletedIds.delete(branchId);
         logger.error('Failed to delete branch:', e);
     }
 }
 
-export async function saveBranchMessage(branchId: string, msg: ConversationMessage): Promise<void> {
+export async function saveBranchMessage(branchId: string, msg: ConversationMessage): Promise<boolean> {
     try {
         const branchMsg: BranchMessage = {
             id: msg.id,
             branch_id: branchId,
             role: msg.role,
             content: msg.content,
-            tool_calls: null,
+            tool_calls: toToolColumn(msg),
             thinking: null,
             tokens_in: msg.tokenInfo?.inputTokens ?? 0,
             tokens_out: msg.tokenInfo?.outputTokens ?? 0,
@@ -383,8 +483,10 @@ export async function saveBranchMessage(branchId: string, msg: ConversationMessa
             branchId,
             message: branchMsg,
         });
+        return true;
     } catch (e) {
         logger.error('Failed to save branch message:', e);
+        return false;
     }
 }
 

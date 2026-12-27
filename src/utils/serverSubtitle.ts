@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
-import { ServerProfile, ProviderType, isOAuthProvider, isFourSharedProvider } from '../types';
+import { ServerProfile, ProviderType, isOAuthProvider, isFourSharedProvider, shownUsername } from '../types';
 import { maskCredential } from './maskCredential';
 import { shortAfid } from './aeroShare';
+import { dosyaWorkspace } from './storageDedup';
 
 const HOSTNAME_PROTOCOLS: ReadonlyArray<ProviderType> = ['ftp', 'ftps', 'sftp', 'scp', 'webdav'];
 
@@ -80,6 +81,15 @@ export const getServerSubtitle = (
         return showUsername ? hostPort : '';
     }
 
+    // Dosya: the user is a fixed placeholder (the key is the password), so
+    // the card names the workspace the profile opens, else the API host.
+    if (proto === 'dosya') {
+        if (!showUsername) return '';
+        const workspace = dosyaWorkspace(server.options);
+        if (workspace) return masked ? maskCredential(workspace) : workspace;
+        return host;
+    }
+
     // Native API providers known to store opaque identifiers in `username`.
     // These providers (Jotta, kDrive, Drime, FileLu, Internxt, Koofr,
     // OpenDrive, Yandex Disk) authenticate via API key / login token / OAuth
@@ -124,7 +134,8 @@ export const getServerSubtitle = (
         proto === 's3' ? true : !looksLikeOpaqueToken(server.username)
     );
     if (showUsername && usernameMeaningful) {
-        return masked ? maskCredential(server.username) : server.username;
+        const user = shownUsername(server);
+        return masked ? maskCredential(user) : user;
     }
     return showUsername ? (host || '') : '';
 };

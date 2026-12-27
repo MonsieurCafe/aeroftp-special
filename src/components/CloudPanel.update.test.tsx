@@ -12,6 +12,7 @@ import appSource from '../App.tsx?raw';
 import liveConnectionSource from '../utils/liveConnection.ts?raw';
 import settingsTabSource from './settings/SettingsAeroCloudTab.tsx?raw';
 import { useCloudSync } from '../hooks/useCloudSync';
+import { StatusBar } from './StatusBar';
 import { SettingsAeroCloudTab } from './settings/SettingsAeroCloudTab';
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     listeners: new Map<string, (event: { payload: unknown }) => void>(),
     setupResult: null as unknown,
     startBackgroundSync: async () => {},
+    isStopping: false,
     closePairsEditor: null as null | (() => void),
     profiles: async () => [] as unknown[],
 }));
@@ -28,9 +30,9 @@ vi.mock('../hooks/useTauriListener', () => ({
     useTauriListener: (name: string, callback: (event: { payload: unknown }) => void) => { mocks.listeners.set(name, callback); },
     createTauriListener: (name: string, callback: (event: { payload: unknown }) => void) => { mocks.listeners.set(name, callback); return () => {}; },
 }));
-vi.mock('../hooks/useTraySync', () => ({ useTraySync: () => ({ isRunning: false, startBackgroundSync: () => mocks.startBackgroundSync() }) }));
+vi.mock('../hooks/useTraySync', () => ({ useTraySync: () => ({ isRunning: false, isStopping: mocks.isStopping, startBackgroundSync: () => mocks.startBackgroundSync() }) }));
 vi.mock('../utils/serverProfileStore', () => ({ loadSavedServerProfiles: () => mocks.profiles() }));
-vi.mock('../i18n', () => ({ useTranslation: () => (key: string) => key }));
+vi.mock('../i18n', () => ({ useTranslation: () => (key: string) => key, useI18n: () => ({ t: (key: string) => key, language: 'en' }) }));
 vi.mock('./AeroCloudProtocols', () => ({ AeroCloudMaturityBadge: () => null, useAeroCloudCaveat: () => () => null }));
 vi.mock('./SyncScheduler', () => ({ SyncScheduler: () => null }));
 vi.mock('./WatcherStatus', () => ({ WatcherStatus: () => null }));
@@ -47,10 +49,10 @@ let host: HTMLDivElement;
 afterEach(async () => {
     if (root) await React.act(async () => root!.unmount());
     host?.remove(); root = undefined; mocks.listeners.clear(); mocks.invoke.mockReset();
-    mocks.startBackgroundSync = async () => {}; mocks.closePairsEditor = null; mocks.profiles = async () => [];
+    mocks.startBackgroundSync = async () => {}; mocks.isStopping = false; mocks.closePairsEditor = null; mocks.profiles = async () => [];
 });
 
-async function mount(pairs: unknown[] | null, onClose: () => void = vi.fn(), configReadable: () => boolean = () => true) {
+async function mount(pairs: unknown[] | null, onClose: () => void = vi.fn(), configReadable: () => boolean = () => true, account?: number) {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.invoke.mockImplementation(async (command: string) => {
         if (command === 'get_cloud_config' && !configReadable()) throw new Error('permission denied');
@@ -60,7 +62,7 @@ async function mount(pairs: unknown[] | null, onClose: () => void = vi.fn(), con
         return [];
     });
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-    await React.act(async () => root!.render(<CloudPanel isOpen onClose={onClose} />));
+    await React.act(async () => root!.render(<CloudPanel isOpen onClose={onClose} account={account} />));
 }
 
 describe('AeroCloud Update settings and cycle reporting', () => {
@@ -89,6 +91,236 @@ describe('AeroCloud Update settings and cycle reporting', () => {
         } }));
         expect(host.textContent).toContain('cloud.conflictsCount');
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('blocked 20 deletes');
+    });
+    it('shows nothing of a cycle of the account that left the window', async () => {
+        await mount([], vi.fn(), () => true, 2);
+        const ended = (account: number) => React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: {
+            errors: ['private.txt: refused'], uploaded: 0, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0, skipped_details: [], account,
+        } }));
+        await ended(1);
+        await ended(-1);
+        expect(host.textContent).not.toContain('private.txt');
+        await ended(2);
+        expect(host.textContent).toContain('private.txt');
+    });
+    it('shows no green check nor "Synced" while the last scan left something out', async () => {
+        await mount([]);
+        const idle = async (left_out: boolean) => {
+            await React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: {
+                errors: [], uploaded: 0, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0,
+                review_scope: 'pair', review_inventory_complete: true,
+                skipped_details: left_out ? [{ path: 'album/link', is_dir: false, reason: '', left_out }] : [],
+            } }));
+            await React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload: { type: 'idle' } }));
+            return {
+                icon: host.querySelector('.status-indicator')!.className,
+                text: host.querySelector('.status-text')!.textContent,
+            };
+        };
+        const clean = await idle(false);
+        expect(clean.icon).toContain('status-idle');
+        expect(clean.text).toContain('cloud.synced');
+        const partial = await idle(true);
+        expect(partial.icon).not.toContain('status-idle');
+        expect(partial.text).not.toContain('cloud.synced');
+        expect(host.textContent).toContain('album/link');
+    });
+    it('does not say "Synced" while a file waits for a later cycle, until that file is synced or a full scan ends', async () => {
+        await mount([]);
+        const cycle = async (skipped: string[], complete: boolean, moved: string[] = [], deferred = true) => {
+            await React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: {
+                errors: [], uploaded: moved.length, downloaded: 0, skipped: skipped.length, deleted: 0, conflicts: 0,
+                review_scope: 'pair', review_inventory_complete: complete,
+                file_details: moved.map(path => ({ path, direction: 'upload', size: 1 })),
+                skipped_details: skipped.map(path => ({ path, is_dir: false, reason: 'kept for the next cycle', deferred })),
+            } }));
+            await React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload: { type: 'idle' } }));
+            return {
+                synced: host.querySelector('.status-text')!.textContent!.includes('cloud.synced'),
+                green: host.querySelector('.status-indicator')!.className.includes('status-idle'),
+                named: host.textContent!.includes('cut.bin: kept for the next cycle'),
+            };
+        };
+        const waits = { synced: false, green: false, named: true };
+        const settled = { synced: true, green: true, named: false };
+        expect(await cycle(['cut.bin'], true)).toEqual(waits);
+        expect(await cycle([], false, ['other.txt'])).toEqual(waits);
+        expect(await cycle([], false, ['cut.bin'])).toEqual(settled);
+        expect(await cycle(['cut.bin'], true)).toEqual(waits);
+        expect(await cycle([], true)).toEqual(settled);
+        // An ordinary skip, or a delete held back by the user's own stop.
+        expect(await cycle(['cut.bin'], true, [], false)).toEqual(settled);
+        await cycle(['cut.bin'], true, [], false);
+        await React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload: { type: 'paused' } }));
+        expect(host.querySelector('.status-text')!.textContent).toContain('cloud.paused');
+    });
+    describe('the green check after a quick pass', () => {
+        // The configuration of `mount`, as `completion_payload` names it.
+        const scopeOf = (local: string, id: string | null = null, profile = 'nas') => JSON.stringify([id, profile, local, '/remote']);
+        const MAIN = scopeOf('/local');
+        const pair = (local: string, enabled = true) => ({ id: local, enabled, server_profile: 'nas', local_path: local, remote_path: '/remote' });
+        const open = async (pairs: unknown[] = [], remote_folder = '/remote') => {
+            await mount(pairs);
+            const base = mocks.invoke.getMockImplementation()!;
+            let listed = pairs;
+            mocks.invoke.mockImplementation(async (command: string) => {
+                if (command === 'get_cloud_config') return { ...await base(command) as object, server_profile: 'nas', remote_folder };
+                if (command === 'get_cloud_status') return { type: 'idle' };
+                if (command === 'get_cloud_pairs_config') return { pairs: listed };
+                return base(command);
+            });
+            await React.act(async () => mocks.closePairsEditor!());
+            return async (next: unknown[]) => { listed = next; await React.act(async () => mocks.closePairsEditor!()); };
+        };
+        // A cycle as the backend reports it: its own status first, then the event.
+        const cycle = async (scope: string, { conflicts = [], moved = [], settled = [], errors = [], complete = false, aborted = false }: {
+            conflicts?: string[]; moved?: string[]; settled?: string[]; errors?: string[]; complete?: boolean; aborted?: boolean;
+        }) => {
+            const result = {
+                uploaded: moved.length, downloaded: 0, skipped: 0, deleted: 0, conflicts: conflicts.length, errors, skipped_details: [],
+                file_details: moved.map(path => ({ path, direction: 'upload', size: 1 })),
+            };
+            await React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload: conflicts.length > 0
+                ? { type: 'has_conflicts', count: conflicts.length }
+                : errors.length > 0 ? { type: 'error', message: `${errors.length} errors during sync` } : { type: 'idle' } }));
+            await React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: {
+                ...result, review_scope: scope, review_inventory_complete: complete && errors.length === 0,
+                conflict_paths: conflicts, conflicts_complete: complete && !aborted, settled_paths: settled,
+            } }));
+            // The worker's own event, which names no pair.
+            await React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: result }));
+        };
+        const icon = () => host.querySelector('.status-indicator')!.className.replace('status-indicator ', '');
+        const text = () => host.querySelector('.status-text')!.textContent!;
+        const green = () => icon() === 'status-idle' && text().includes('cloud.synced');
+
+        it('stays away while a conflict found before is open, and comes back when a full cycle no longer finds it', async () => {
+            await open();
+            await cycle(MAIN, { conflicts: ['a.txt', 'b.txt'], complete: true });
+            expect(icon()).toBe('status-has_conflicts');
+            await cycle(MAIN, { moved: ['other.txt'] });
+            expect(icon()).toBe('status-has_conflicts');
+            expect(text()).toContain('cloud.conflictsCount');
+            // A cycle cut short did not look at every file.
+            await cycle(MAIN, { complete: true, aborted: true });
+            expect(green()).toBe(false);
+            await cycle(MAIN, { complete: true });
+            expect(green()).toBe(true);
+        });
+
+        it('comes back at the quick pass that moves the last conflicted file', async () => {
+            await open();
+            await cycle(MAIN, { conflicts: ['a.txt', 'b.txt'] });
+            await cycle(MAIN, { moved: ['a.txt'] });
+            expect(icon()).toBe('status-has_conflicts');
+            await cycle(MAIN, { moved: ['b.txt'] });
+            expect(green()).toBe(true);
+        });
+
+        it('comes back at the quick pass that finds the file the same on both sides, for a conflict and for an error', async () => {
+            await open();
+            await cycle(MAIN, { conflicts: ['a.txt'] });
+            await cycle(MAIN, { conflicts: [], errors: ['a.txt: refused'] });
+            await cycle(MAIN, { settled: ['b.txt'] });
+            expect(icon()).toBe('status-has_conflicts');
+            await cycle(MAIN, { settled: ['a.txt'] });
+            expect(green()).toBe(true);
+        });
+
+        it('is shown after a pass without conflicts, as before', async () => {
+            await open();
+            await cycle(MAIN, { moved: ['a.txt'] });
+            expect(green()).toBe(true);
+        });
+
+        it('does not mix the pairs, and drops the conflicts of one removed or turned off', async () => {
+            const list = await open([pair('/one'), pair('/two')]);
+            await cycle(scopeOf('/one'), { conflicts: ['same.txt'], complete: true });
+            // The other pair moves a file of the same name, then scans clean.
+            await cycle(scopeOf('/two'), { moved: ['same.txt'] });
+            await cycle(scopeOf('/two'), { complete: true });
+            expect(icon()).toBe('status-has_conflicts');
+            await list([pair('/one', false), pair('/two')]);
+            expect(green()).toBe(true);
+            await list([pair('/one'), pair('/two')]);
+            expect(icon()).toBe('status-has_conflicts');
+            await list([pair('/two')]);
+            expect(green()).toBe(true);
+        });
+
+        it('lets a background cycle settle what Sync Now found on the same folders', async () => {
+            await open([pair('/local')]);
+            await cycle(scopeOf('/local', 'srv_"1"'), { conflicts: ['a.txt'], complete: true });
+            await cycle(MAIN, { complete: true });
+            expect(green()).toBe(true);
+        });
+
+        it('knows the pair whose saved folder is still under the login folder', async () => {
+            await open([], '~/docs');
+            await cycle(JSON.stringify([null, 'nas', '/local', '/home/me/docs']), { conflicts: ['a.txt'], complete: true });
+            await cycle(JSON.stringify([null, 'nas', '/local', '/home/me/docs']), { moved: ['other.txt'] });
+            expect(icon()).toBe('status-has_conflicts');
+        });
+
+        it('stays away while an error of an earlier cycle is open, until its file is sent or a full cycle ends', async () => {
+            await open();
+            await cycle(MAIN, { errors: ['bad.txt: refused'] });
+            await cycle(MAIN, { moved: ['other.txt'] });
+            expect(green()).toBe(false);
+            expect(host.textContent).toContain('bad.txt: refused');
+            await cycle(MAIN, { moved: ['bad.txt'] });
+            expect(green()).toBe(true);
+            expect(host.textContent).not.toContain('bad.txt: refused');
+            await cycle(MAIN, { errors: ['bad.txt: refused'] });
+            await cycle(MAIN, { complete: true });
+            expect(green()).toBe(true);
+        });
+
+        // The app starts again: no event yet, only what the file of each pair holds.
+        const restart = async (items: [string, { conflicts: string[]; errors: Record<string, string> }][] | Error, pairs: unknown[] = []) => {
+            let stored = items;
+            await open(pairs);
+            const base = mocks.invoke.getMockImplementation()!;
+            mocks.invoke.mockImplementation(async (command: string) => {
+                if (command !== 'get_cloud_open_items') return base(command);
+                if (stored instanceof Error) throw stored;
+                return stored;
+            });
+            await React.act(async () => mocks.closePairsEditor!());
+            return (next: typeof items) => { stored = next; };
+        };
+
+        it('stays away after a restart while a conflict is open, until a full cycle no longer finds it', async () => {
+            const store = await restart([[MAIN, { conflicts: ['a.txt'], errors: {} }]]);
+            expect(icon()).toBe('status-has_conflicts');
+            expect(text()).toContain('cloud.conflictsCount');
+            await cycle(MAIN, { moved: ['other.txt'] });
+            expect(icon()).toBe('status-has_conflicts');
+            store([]);
+            await cycle(MAIN, { complete: true });
+            expect(green()).toBe(true);
+        });
+
+        it('stays away after a restart while a file is in error, named once with the words of the latest cycle', async () => {
+            const store = await restart([[MAIN, { conflicts: [], errors: { 'bad.txt': 'timeout' } }]]);
+            expect(green()).toBe(false);
+            expect(host.textContent).toContain('bad.txt: syncPanel.errorKind.timeout');
+            await cycle(MAIN, { errors: ['bad.txt: refused'] });
+            expect(host.textContent).toContain('bad.txt: refused');
+            expect(host.textContent).not.toContain('bad.txt: syncPanel.errorKind.timeout');
+            store([]);
+            await cycle(MAIN, { moved: ['bad.txt'] });
+            expect(green()).toBe(true);
+        });
+
+        it('is shown after a restart with nothing open, or when that cannot be read', async () => {
+            await restart([]);
+            expect(green()).toBe(true);
+            await React.act(async () => root!.unmount());
+            host.remove();
+            await restart(new Error('unreadable'));
+            expect(green()).toBe(true);
+        });
     });
     it('keeps per-pair warnings across partial watcher events and retires only a complete inventory', async () => {
         await mount([]);
@@ -478,6 +710,95 @@ describe('AeroCloud Update settings and cycle reporting', () => {
         expect(saved[0].update_only).toBe(false);
     });
 
+    describe('the date of the last sync', () => {
+        const base = { enabled: true, sync_direction: 'local_to_remote', update_only: true, local_folder: '/local', server_profile: 'nas', protocol_type: 'sftp', remote_folder: '/remote', exclude_patterns: [], excluded_folders: [] };
+        let disk: Record<string, unknown>;
+        let reads: number;
+        const start = async (isOpen: boolean) => {
+            (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+            disk = { ...base, last_sync: null };
+            reads = 0;
+            mocks.invoke.mockImplementation(async (command: string) => {
+                if (command === 'get_cloud_config') { reads += 1; return disk; }
+                // As the app answers: from the file, never how a cycle ended.
+                if (command === 'get_cloud_status') return { type: 'idle' };
+                if (command === 'get_cloud_pairs_config') return { pairs: [] };
+                if (command === 'trigger_cloud_sync') { await cycle({ type: 'has_conflicts', count: 1 }); return 'done'; }
+                return [];
+            });
+            host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+            await show(isOpen);
+        };
+        const show = (isOpen: boolean) => React.act(async () => root!.render(<CloudPanel isOpen={isOpen} onClose={vi.fn()} />));
+        const cycle = async (status: unknown, errors: string[] = []) => {
+            disk = { ...disk, last_sync: new Date().toISOString() };
+            mocks.listeners.get('cloud_status_change')!({ payload: status });
+            mocks.listeners.get('cloud_sync_complete')!({ payload: { errors, uploaded: 0, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0, skipped_details: [] } });
+        };
+        const lastSync = () => [...host.querySelectorAll('.label')].find(label => label.textContent === 'cloud.lastSync')!.nextElementSibling!.textContent;
+        const statusText = () => host.querySelector('.status-text')!.textContent;
+
+        it('is read at the first opening of a panel mounted closed', async () => {
+            await start(false);
+            await React.act(async () => cycle({ type: 'idle' }));
+            expect(reads).toBe(1);
+            await show(true);
+            expect(lastSync()).toBe('cloud.justNow');
+        });
+
+        it('is read once by a panel mounted open', async () => {
+            await start(true);
+            expect(reads).toBe(1);
+        });
+
+        it('moves when an automatic cycle ends with the panel open', async () => {
+            await start(true);
+            expect(lastSync()).toBe('cloud.never');
+            await React.act(async () => cycle({ type: 'idle' }));
+            expect(lastSync()).toBe('cloud.justNow');
+        });
+
+        it.each([
+            [{ type: 'has_conflicts', count: 2 }, 'cloud.conflictsCount'],
+            [{ type: 'error', message: '4 errors during sync' }, '4 errors during sync'],
+        ])('moves without hiding how the cycle ended (%j)', async (status, text) => {
+            await start(true);
+            await React.act(async () => cycle(status));
+            expect(lastSync()).toBe('cloud.justNow');
+            expect(statusText()).toContain(text);
+            await show(false);
+            await show(true);
+            expect(statusText()).toContain(text);
+            await React.act(async () => cycle({ type: 'idle' }));
+            expect(statusText()).toContain('cloud.synced');
+        });
+
+        it('moves without hiding the conflicts of a Sync Now', async () => {
+            await start(true);
+            await React.act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('cloud.syncNow'))!.click());
+            expect(lastSync()).toBe('cloud.justNow');
+            expect(statusText()).toContain('cloud.conflictsCount');
+        });
+
+        it('moves under an open settings draft, which stays as typed', async () => {
+            await start(true);
+            await React.act(async () => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!.click());
+            const remoteFolder = () => host.querySelector<HTMLInputElement>('input[placeholder="/cloud/"]');
+            await React.act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(remoteFolder(), '/typed');
+                remoteFolder()!.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            // Opening the settings reads the file too.
+            const before = reads;
+            await React.act(async () => cycle({ type: 'idle' }));
+            expect(reads).toBe(before + 1);
+            expect(remoteFolder()?.value).toBe('/typed');
+            await React.act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'common.cancel')!.click());
+            expect(lastSync()).toBe('cloud.justNow');
+            expect(host.textContent).toContain('/remote');
+        });
+    });
+
     it('drops a read still in flight when the panel closes, and reads the file again on reopen', async () => {
         (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
         const base = { enabled: true, sync_direction: 'local_to_remote', update_only: true, local_folder: '/local', server_profile: 'nas', protocol_type: 'sftp', exclude_patterns: [], excluded_folders: [] };
@@ -749,6 +1070,27 @@ describe('AeroCloud Update settings and cycle reporting', () => {
         expect(remoteFolder()?.value).toBe('/other');
     });
 
+    it('shows the time of a background sync while it is open, and reads nothing once closed', async () => {
+        await mount([]);
+        expect(host.textContent, 'setup: no sync yet').toContain('cloud.never');
+        const saved = mocks.invoke.getMockImplementation()!;
+        mocks.invoke.mockImplementation(async (command: string) => command === 'get_cloud_config'
+            ? { ...(await saved(command) as object), last_sync: new Date().toISOString() }
+            : saved(command));
+        const completed = () => React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: {
+            errors: [], uploaded: 1, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0,
+        } }));
+        await completed();
+        expect(host.textContent).toContain('cloud.justNow');
+        expect(host.textContent).not.toContain('cloud.never');
+
+        await React.act(async () => root!.render(<CloudPanel isOpen={false} onClose={vi.fn()} />));
+        const reads = () => mocks.invoke.mock.calls.filter(([command]) => command === 'get_cloud_config').length;
+        const before = reads();
+        await completed();
+        expect(reads(), 'the reopened panel reads it').toBe(before);
+    });
+
     it('does not clear a full-scan refusal on an unrelated clean watcher completion', async () => {
         await mount([]);
         const completed = async (errors: string[], complete: boolean) => {
@@ -766,6 +1108,113 @@ describe('AeroCloud Update settings and cycle reporting', () => {
         expect(host.textContent).toContain('blocked 20 deletes');
         await completed([], true);
         expect(host.textContent).not.toContain('blocked 20 deletes');
+    });
+
+    /** A cycle of the setup `of`, named as the backend names it. */
+    const endCycleOf = (of: unknown[], more: Record<string, unknown> = {}) => {
+        mocks.listeners.get('cloud_sync_complete')!({ payload: {
+            errors: [], uploaded: 0, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0, skipped_details: [],
+            review_scope: JSON.stringify(of), review_inventory_complete: true, ...more,
+        } });
+        mocks.listeners.get('cloud_status_change')!({ payload: { type: 'idle' } });
+    };
+    const cycleOf = (of: unknown[], more: Record<string, unknown> = {}) => React.act(async () => endCycleOf(of, more));
+    const leftOut = (path: string) => ({ skipped_details: [{ path, is_dir: false, reason: '', left_out: true }] });
+    const icon = () => host.querySelector('.status-indicator')!.className;
+    const mountSynced = async (pairs: unknown[]) => {
+        await mount(pairs);
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return { enabled: true, server_profile: 'nas', local_folder: '/local', remote_folder: '/remote', exclude_patterns: [], excluded_folders: [] };
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            return command === 'get_cloud_pairs_config' ? { pairs: pairs.map(pair => ({ enabled: true, ...pair as object })) } : [];
+        });
+    };
+
+    it('drops what a removed pair reported, and keeps what the others did', async () => {
+        const pair = (name: string, remote_path = `/${name}`) => ({ id: name, server_profile: 'nas', local_path: '/same', remote_path });
+        const pairs = [pair('a'), pair('b'), pair('c', '~/c')];
+        await mountSynced(pairs);
+        const scope = (remote: string) => [null, 'nas', '/same', remote];
+        await cycleOf(scope('/a'), { ...leftOut('of-a'), errors: ['refused in a'] });
+        await cycleOf(scope('/b'));
+        // Its cycle names the folder that `~` stands for.
+        await cycleOf(scope('/home/u/c'), leftOut('of-c'));
+        expect(host.textContent).toContain('of-a');
+        expect(host.textContent).toContain('refused in a');
+        expect(host.textContent).toContain('of-c');
+
+        pairs.shift();
+        await React.act(async () => mocks.closePairsEditor!());
+        await cycleOf(scope('/b'));
+        expect(host.textContent).not.toContain('of-a');
+        expect(host.textContent).not.toContain('refused in a');
+        expect(host.textContent, 'its pair is still there').toContain('of-c');
+        expect(icon()).not.toContain('status-idle');
+
+        await cycleOf(scope('/home/u/c'));
+        expect(icon()).toContain('status-idle');
+        expect(host.querySelector('.status-text')!.textContent).toContain('cloud.synced');
+    });
+
+    // CodeRabbit 5059796776 on #1795: a setup saved with a bare folder lost its warnings.
+    it.each([
+        ['docs', '/home/u/docs', true],
+        ['docs/', '/home/u/docs', true],
+        ['./docs', '/home/u/docs', true],
+        ['~/docs', '/home/u/docs', true],
+        ['~', '/home/u', true],
+        ['docs', '/home/u/old-docs', false],
+        ['/docs', '/home/u/docs', false],
+    ])('knows the folder a setup of %s opened as %s', async (saved, opened, kept) => {
+        await mountSynced([{ id: 'a', server_profile: 'nas', local_path: '/same', remote_path: saved }]);
+        await cycleOf([null, 'nas', '/same', opened], { ...leftOut('of-a'), errors: ['refused in a'] });
+        await React.act(async () => mocks.closePairsEditor!());
+        expect(host.textContent!.includes('of-a')).toBe(kept);
+    });
+
+    it.each([
+        ['the same id', 'p1', 'p1'],
+        ['a cycle without one', null, 'p1'],
+        ['a pair without one', 'p1', null],
+        ['another id', 'p1', 'p2'],
+    ])('keeps a warning of the same profile name and folders until the next cycle there: %s', async (_case, reported, saved) => {
+        await mountSynced([{ id: 'a', server_profile: 'nas', server_profile_id: saved, local_path: '/same', remote_path: '/a' }]);
+        await cycleOf([reported, 'nas', '/same', '/a'], { ...leftOut('of-a'), errors: ['refused in a'] });
+        await React.act(async () => mocks.closePairsEditor!());
+        expect(host.textContent).toContain('of-a');
+        expect(host.textContent).toContain('refused in a');
+        // Whichever id the next cycle names, it is about the same folders.
+        await cycleOf([saved, 'nas', '/same', '/a']);
+        expect(host.textContent).not.toContain('of-a');
+        expect(host.textContent).not.toContain('refused in a');
+    });
+
+    // Sync Now syncs the pairs as the background does: with pairs, the main
+    // configuration has no cycle left to settle what it reported.
+    it.each(['conflicts', 'left for later', 'errors'])('shows nothing of a pair that is off, the one imported from the main configuration included: %s', async (what) => {
+        const pairs = [
+            { id: 'main', enabled: true, server_profile: 'nas', local_path: '/local', remote_path: '/remote' },
+            { id: 'a', enabled: true, server_profile: 'nas', local_path: '/other', remote_path: '/a' },
+        ];
+        await mountSynced(pairs);
+        await cycleOf([null, 'nas', '/local', '/remote'], what === 'conflicts' ? { conflicts: 1, conflict_paths: ['of-main'] }
+            : what === 'errors' ? { errors: ['of-main: refused'] } : leftOut('of-main'));
+        await cycleOf([null, 'nas', '/other', '/a']);
+        expect(icon()).not.toContain('status-idle');
+        pairs[0].enabled = false;
+        await React.act(async () => mocks.closePairsEditor!());
+        expect(icon()).toContain('status-idle');
+        expect(host.textContent).not.toContain('of-main');
+        pairs[0].enabled = true;
+        await React.act(async () => mocks.closePairsEditor!());
+        expect(icon(), 'turned on again before a cycle').not.toContain('status-idle');
+    });
+
+    it('drops what the main folder reported once it is another folder', async () => {
+        await mountSynced([{ id: 'a', server_profile: 'nas', local_path: '/other', remote_path: '/a' }]);
+        await cycleOf([null, 'nas', '/local', '/before'], leftOut('of-the-old-main'));
+        await cycleOf([null, 'nas', '/other', '/a']);
+        expect(host.textContent).not.toContain('of-the-old-main');
     });
 
     it('keeps the settings view mounted while the post-sync refresh is in flight', async () => {
@@ -926,6 +1375,7 @@ describe('AeroCloud Update settings and cycle reporting', () => {
             if (command === 'get_cloud_config') return ENABLED;
             if (command === 'get_cloud_status') return { type: 'idle' };
             if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            if (command === 'get_cloud_open_items') return [];
             if (command === 'disable_aerocloud') return null;
             return 'done';
         });
@@ -952,7 +1402,7 @@ describe('AeroCloud Update settings and cycle reporting', () => {
             if (command === 'get_cloud_pairs_config') return { pairs: [] };
             if (command === 'save_cloud_config_cmd') return null;
             if (command === 'get_sync_schedule_cmd') return new Promise(resolve => { releaseSchedule = resolve; });
-            return null;
+            return command === 'get_cloud_open_items' ? [] : null;
         });
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
         await render();
@@ -1012,6 +1462,137 @@ describe('AeroCloud Update settings and cycle reporting', () => {
         expect(managePairsDisabled).toBe(true);
     });
 
+    // A refused Disable leaves AeroCloud on, and the app starts its worker again:
+    // the status that sends must not take the reason away.
+    it.each(['idle', 'paused'])('says why Disable was refused and keeps the setup it did not end (%s)', async (type) => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        let refuse = true;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return ENABLED;
+            if (command === 'disable_aerocloud') { if (refuse) throw 'pairs file busy'; return null; }
+            if (command === 'get_cloud_status') return { type };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await render();
+        const settle = () => React.act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        const said = () => [...host.querySelectorAll('[role="alert"]')].map(e => e.textContent).filter(text => text?.includes('pairs file busy'));
+        await confirmDisable();
+        await settle();
+        expect(said()).toEqual(['cloud.disable: pairs file busy']);
+        for (const payload of [{ type: 'syncing' }, { type }]) await React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload }));
+        expect(said()).toHaveLength(1);
+        expect(host.querySelector('[data-testid="setup-complete"]')).toBeNull();
+        expect(host.textContent).toContain('/remote');
+        expect(panelButton(type === 'paused' ? 'cloud.resume' : 'cloud.pause')!.disabled).toBe(false);
+        // Asked again and granted, it says nothing any more.
+        refuse = false;
+        await confirmDisable();
+        await settle();
+        expect(host.querySelector('[data-testid="setup-complete"]')).toBeTruthy();
+        expect(said()).toEqual([]);
+    });
+
+    // The cycle that failed leaves the worker on, and the next one would fail
+    // the same way: Pause is what stops it, short of Disable. A cycle still
+    // running reads the pause from the file and ends on `paused`.
+    it('pauses after a cycle that ended with errors, and resumes', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const asked: string[] = [];
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return ENABLED;
+            if (command === 'pause_aerocloud' || command === 'resume_aerocloud') { asked.push(command); return { ...ENABLED, paused: command === 'pause_aerocloud' }; }
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await render();
+        const says = (payload: unknown) => React.act(async () => mocks.listeners.get('cloud_status_change')!({ payload }));
+        const press = (label: string) => React.act(async () => panelButton(label)!.click());
+        await says({ type: 'error', message: '3 errors during sync' });
+        expect(panelButton('cloud.pause')!.disabled).toBe(false);
+        await press('cloud.pause');
+        expect(panelButton('cloud.resume')!.disabled).toBe(false);
+        expect(host.textContent).not.toContain('3 errors during sync');
+        await says({ type: 'paused' });
+        expect(panelButton('cloud.pause')).toBeUndefined();
+        await press('cloud.resume');
+        expect(asked).toEqual(['pause_aerocloud', 'resume_aerocloud']);
+        expect(panelButton('cloud.pause')!.disabled).toBe(false);
+    });
+
+    it('says why Resume was refused, and stays paused until one is granted', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const waiting = { ...ENABLED, paused: true };
+        let refuse = true;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return waiting;
+            if (command === 'resume_aerocloud') { if (refuse) throw 'could not confirm which account'; return { ...waiting, paused: false }; }
+            if (command === 'get_cloud_status') return { type: 'paused' };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await render();
+        const resume = () => React.act(async () => { panelButton('cloud.resume')!.click(); await Promise.resolve(); await Promise.resolve(); });
+        const said = () => [...host.querySelectorAll('[role="alert"]')].map(e => e.textContent).filter(text => text?.includes('which account'));
+        await resume();
+        expect(said()).toEqual(['cloud.resume: could not confirm which account']);
+        expect(panelButton('cloud.resume')!.disabled).toBe(false);
+        refuse = false;
+        await resume();
+        expect(said()).toEqual([]);
+        expect(panelButton('cloud.pause')).toBeTruthy();
+    });
+
+    // The folders of this account sync again, one of another account waits on:
+    // the panel says so, and Resume can be used again.
+    it('stays paused when Resume leaves a folder waiting for its account', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const paused = { ...ENABLED, paused: true };
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return paused;
+            if (command === 'resume_aerocloud') return { ...paused, waits_for_account: true };
+            if (command === 'get_cloud_status') return { type: 'paused' };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await render();
+        const before = host.textContent;
+        await React.act(async () => { panelButton('cloud.resume')!.click(); await Promise.resolve(); await Promise.resolve(); });
+        expect(mocks.invoke.mock.calls.map(([command]) => command)).toContain('resume_aerocloud');
+        expect(panelButton('cloud.resume')!.disabled).toBe(false);
+        expect(host.textContent).toBe(before);
+    });
+
+    it('drops the reason of a refused Disable with the setup it was about', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        let disk = ENABLED;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return disk;
+            if (command === 'disable_aerocloud') throw 'pairs file busy';
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        const settle = () => React.act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        await render();
+        await confirmDisable();
+        await settle();
+        const reopen = async () => { await render(false); await render(); await settle(); };
+        await reopen();
+        expect(host.textContent).toContain('pairs file busy');
+        // Another setup, made elsewhere: the panel takes it when it opens.
+        disk = { ...ENABLED, local_folder: '/elsewhere', remote_folder: '/other' };
+        await reopen();
+        expect(host.textContent).toContain('/other');
+        expect(host.textContent).not.toContain('pairs file busy');
+    });
+
     it.each(['while it runs', 'after it completed'])('drops a refresh that began before Disable and lands %s', async (when) => {
         (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
         let releaseDisable!: () => void;
@@ -1054,13 +1635,16 @@ describe('AeroCloud Update settings and cycle reporting', () => {
 describe('the AeroCloud identity the app offers the badges and the share link for', () => {
     type Identity = ReturnType<typeof useCloudSync>;
     let seen: Identity | null = null;
+    let locked = true;
     const Probe = () => {
         seen = useCloudSync({
             activityLog: { log: vi.fn(), updateEntry: vi.fn() } as never,
             humanLog: { logRaw: vi.fn() } as never,
             t: (key: string) => key,
             checkForUpdate: vi.fn(),
-            isAppLocked: true,
+            isAppLocked: locked,
+            windowLocked: locked,
+            account: null,
         });
         return null;
     };
@@ -1086,6 +1670,97 @@ describe('the AeroCloud identity the app offers the badges and the share link fo
         expect(seen!.cloudProfileId).toBe('srv_b');
         expect(seen!.cloudLocalFolder).toBe('/b');
         expect(seen!.cloudRemoteFolder).toBe('/rb');
+    });
+
+    it.each([
+        ['waits for its account: it shows paused and the worker runs', true, 1],
+        ['was paused by the user: it shows paused and stays stopped', false, 0],
+    ])('starts no worker only when AeroCloud %s', async (_name, waits, starts) => {
+        locked = false;
+        try {
+            await mountProbe(() => ({ enabled: true, paused: true, waits_for_account: waits, server_profile_id: 'srv_a', local_folder: '/a' }));
+            await settle();
+            expect(seen!.isCloudPaused).toBe(true);
+            expect(mocks.invoke.mock.calls.filter(([command]) => command === 'start_background_sync')).toHaveLength(starts);
+        } finally {
+            locked = true;
+        }
+    });
+
+    it('records what is told behind the lock screen only once the account is back', async () => {
+        const backup = { originalPath: '/a/x', backupPath: '/a/x.bak' };
+        let who: number | null = 1;
+        const logs: string[] = [];
+        const Locked = () => {
+            const log = React.useRef({ entries: [], updateEntry: vi.fn(), log: (...args: unknown[]) => { logs.push(JSON.stringify(args)); return 'id'; } });
+            useCloudSync({
+                activityLog: log.current as never, humanLog: { logRaw: vi.fn() } as never, t: (key: string) => key,
+                checkForUpdate: vi.fn(), isAppLocked: locked, windowLocked: locked, account: who,
+            });
+            return null;
+        };
+        const show = () => React.act(async () => root!.render(<Locked />));
+        const tell = () => React.act(async () => mocks.listeners.get('cloud-sync-recovery-backup')!({ payload: { preservedBackups: [backup], account: 1 } }));
+        await mountProbe(() => null);
+        let active = 1;
+        mocks.invoke.mockImplementation(async (command: string, args?: { account: number }) =>
+            command === 'list_pending_cloud_recovery_backup_notices' && args!.account === active ? [] : null);
+        // The window unlocks first, and learns which account came in after.
+        const unlockAs = async (id: number) => {
+            active = id; locked = false; await show(); await settle();
+            who = id; await show(); await settle();
+        };
+        try {
+            await show();
+            await tell();
+            expect(logs).toEqual([]);
+            await unlockAs(2);
+            expect(logs).toEqual([]);
+            locked = true; await show();
+            await unlockAs(1);
+            expect(logs).toHaveLength(1);
+        } finally {
+            locked = true;
+        }
+    });
+
+    it('tells a kept file only to the account whose cycle it was, whatever the window knows yet', async () => {
+        const kept = (name: string) => ({ originalPath: `/${name}`, backupPath: `/${name}.bak` });
+        let active = 1;
+        let who: number | null = 1;
+        // The first account has filled the rows a window gives to notices.
+        const pending: Record<number, unknown[]> = { 1: Array.from({ length: 200 }, (_, i) => kept(`old${i}`)), 2: [] };
+        const logs: string[] = [];
+        const Window = () => {
+            const log = React.useRef({ entries: [], updateEntry: vi.fn(), log: (...args: unknown[]) => { logs.push(JSON.stringify(args)); return `id${logs.length}`; } });
+            useCloudSync({
+                activityLog: log.current as never, humanLog: { logRaw: vi.fn() } as never, t: (key: string) => key,
+                checkForUpdate: vi.fn(), isAppLocked: false, windowLocked: false, account: who,
+            });
+            return null;
+        };
+        const show = async () => { await React.act(async () => root!.render(<Window />)); await settle(); };
+        const send = (event: string, payload: unknown) => React.act(async () => mocks.listeners.get(event)!({ payload }));
+        await mountProbe(() => null);
+        mocks.invoke.mockImplementation(async (command: string, args?: { account: number }) =>
+            command !== 'list_pending_cloud_recovery_backup_notices' ? null : args!.account === active ? pending[active] : null);
+        await show();
+        expect(logs.filter(line => line.includes('/old'))).toHaveLength(200);
+        // The backend is on the second account, the window not yet.
+        active = 2;
+        await send('cloud-sync-recovery-backup', { preservedBackups: [kept('two')], account: 2 });
+        await send('cloud_sync_complete', {
+            errors: [], uploaded: 1, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0, skipped_details: [],
+            file_details: [{ path: 'two.txt', direction: 'upload', size: 1 }], preserved_backups: [kept('two')], account: 2,
+        });
+        // How many files moved is said to anyone, their names are not.
+        expect(logs.join()).not.toContain('two');
+        pending[2] = [kept('two')];
+        who = 2; await show();
+        expect(logs.filter(line => line.includes('/two'))).toHaveLength(1);
+        // One of the first account that ended late is not for the second.
+        await send('cloud-sync-recovery-backup', { preservedBackups: [kept('one')], account: 1 });
+        expect(logs.join()).not.toContain('/one');
     });
 
     it('keeps a disable from being undone by a read that started before it', async () => {
@@ -1130,6 +1805,8 @@ describe('the AeroCloud identity is set by one function per source', () => {
             t: (key: string) => key,
             checkForUpdate: vi.fn(),
             isAppLocked: true,
+            windowLocked: true,
+            account: null,
         });
         return null;
     };
@@ -1146,6 +1823,68 @@ describe('the AeroCloud identity is set by one function per source', () => {
     const answer = (index: number, config: unknown) => React.act(async () => { reads[index](config); await Promise.resolve(); await Promise.resolve(); });
     const status = (value: string) => React.act(async () => mocks.listeners.get('cloud-sync-status')!({ payload: { status: value, message: '' } }));
     const at = (folder: string, more: Record<string, unknown> = {}) => ({ enabled: true, server_profile_id: 'srv_a', local_folder: '/l', remote_folder: folder, ...more });
+
+    it('reads the remote list again after a cycle only while a server is open, and the local folder always', async () => {
+        const refreshRemote = vi.fn();
+        const refreshLocal = vi.fn();
+        const Panels = ({ isConnected }: { isConnected: boolean }) => {
+            useCloudSync({
+                activityLog: { log: vi.fn(), updateEntry: vi.fn() } as never,
+                humanLog: { logRaw: vi.fn() } as never,
+                t: (key: string) => key,
+                checkForUpdate: vi.fn(),
+                isAppLocked: true,
+                windowLocked: true,
+                account: null,
+                filePanels: { isConnected, refreshRemote, refreshLocal },
+            });
+            return null;
+        };
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        mocks.invoke.mockResolvedValue(null);
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        const server = (isConnected: boolean) => React.act(async () => root!.render(<Panels isConnected={isConnected} />));
+        await server(false);
+        // The listener of the mount: it must not keep the connection of that moment.
+        const ended = mocks.listeners.get('cloud_sync_complete')!;
+        const cycle = async () => {
+            await React.act(async () => ended({ payload: { errors: [], uploaded: 0, downloaded: 1, skipped: 0, deleted: 0, conflicts: 0 } }));
+            return [refreshRemote.mock.calls.length, refreshLocal.mock.calls.length];
+        };
+        expect(await cycle()).toEqual([0, 1]);
+        await server(true);
+        expect(await cycle()).toEqual([1, 2]);
+        await server(false);
+        expect(await cycle()).toEqual([1, 3]);
+    });
+
+    it('says in the activity history how much a cycle left out', async () => {
+        const log = vi.fn();
+        const History = () => {
+            useCloudSync({
+                activityLog: { log, updateEntry: vi.fn() } as never,
+                humanLog: { logRaw: vi.fn() } as never,
+                t: (key: string, args?: Record<string, unknown>) => `${key} ${Object.values(args ?? {}).join(' ')}`,
+                checkForUpdate: vi.fn(),
+                isAppLocked: true,
+                windowLocked: true,
+                account: null,
+            });
+            return null;
+        };
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        mocks.invoke.mockResolvedValue(null);
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<History />));
+        const cycle = async (skipped_details: unknown[]) => {
+            log.mockClear();
+            await React.act(async () => mocks.listeners.get('cloud_sync_complete')!({ payload: { uploaded: 1, downloaded: 0, errors: [], skipped_details } }));
+            return log.mock.calls[0][1];
+        };
+        expect(await cycle([{ left_out: false }])).toBe('cloud.syncComplete 1 0');
+        expect(await cycle([{ left_out: true }, { left_out: true }])).toBe('cloud.syncComplete 1 0. syncPanel.leftOut 2');
+        expect(await cycle([{ deferred: true }])).toBe('cloud.syncComplete 1 0. syncPanel.reportSkipped : 1');
+    });
 
     it('writes the settings baseline and its ref in one call, at every write', () => {
         // The post-sync refresh reads the ref after an await: a baseline
@@ -1172,6 +1911,21 @@ describe('the AeroCloud identity is set by one function per source', () => {
         }
         for (const setter of DERIVED) expect(rest, setter).not.toContain(`${setter}(`);
         expect(cloudSyncSource).not.toMatch(/^\s*set(IsCloud|Cloud)\w+,$/mu);
+    });
+
+    it('says a pause is still stopping until the running transfers end', async () => {
+        await mountProbe();
+        await answer(0, at('/r'));
+        const event = (payload: Record<string, unknown>) => React.act(async () => mocks.listeners.get('cloud-sync-status')!({ payload: { message: '', ...payload } }));
+        await event({ status: 'paused', finishing: true });
+        expect([seen!.isCloudPaused, seen!.cloudStopping]).toEqual([true, true]);
+        // The end repeats the status, also right after it.
+        await event({ status: 'paused' });
+        expect([seen!.isCloudPaused, seen!.cloudStopping]).toEqual([true, false]);
+        await event({ status: 'disabled', finishing: true });
+        expect([seen!.isCloudActive, seen!.cloudStopping]).toEqual([false, true]);
+        await event({ status: 'active' });
+        expect(seen!.cloudStopping).toBe(false);
     });
 
     it('drops a read that started before a pause', async () => {
@@ -1346,8 +2100,9 @@ describe('every reply applied belongs to the operation that asked', () => {
 
     it('CloudPanel', () => expectEveryAwaitGuarded('CloudPanel', panelSource, [
         ["cfg = await invoke<CloudConfig>('get_cloud_config');", 'if (superseded()) return;'],
-        ["const pairs = await invoke<{ pairs: unknown[] }>('get_cloud_pairs_config')", 'if (disowned()) return;'],
+        ["const pairs = await invoke<{ pairs: CloudPathPair[] }>('get_cloud_pairs_config')", 'if (disowned()) return;'],
         ["const sts = await invoke<CloudSyncStatus>('get_cloud_status');", 'if (disowned()) return;'],
+        ["const stored = await invoke<[string, OpenItems][]>('get_cloud_open_items')", 'if (disowned()) return;'],
         ['await startBackgroundSync();', ASKED],
         ["const result = await invoke<string>('trigger_cloud_sync');", ASKED],
         // The runner's `finally` releases the latch and the pending count,
@@ -1368,6 +2123,7 @@ describe('every reply applied belongs to the operation that asked', () => {
         ["const cfg = await invoke<CloudPairsConfig>('get_cloud_pairs_config')", 'active()'],
         ['const servers = await loadSavedServerProfiles()', 'if (!active()) return;'],
         ["const leg = await invoke<any>('get_cloud_config')", 'if (!active()) return;'],
+        ["const stored = await invoke<CloudPairsConfig>('get_cloud_pairs_config').catch(", OPENING],
         ["const updated = await invoke<CloudPairsConfig>('add_cloud_pair', { pair: newPair });", OPENING],
         ["const updated = await invoke<CloudPairsConfig>('remove_cloud_pair', { pairId });", OPENING],
         ["const saved = await invoke<CloudPairsConfig>('save_cloud_pairs_config_cmd', {", OPENING],
@@ -1398,7 +2154,7 @@ describe('every reply applied belongs to the operation that asked', () => {
         ["const schedule = await invoke<Record<string, unknown>>('get_sync_schedule_cmd');", 'asked === configOperation.current'],
         ["await invoke('save_sync_schedule_cmd', {", TAB_ASKED],
         ["await invoke('trigger_cloud_sync');", null, 'the status read follows, nothing of the configuration'],
-        ["const st = await invoke<CloudSyncStatus>('get_cloud_status')", null, 'the status shown, which no configuration reply replaces'],
+        ["const st = await invoke<CloudSyncStatus>('get_cloud_status')", TAB_ASKED],
         ['const result = await invoke<CloudConfig>(cmd);', TAB_ASKED],
         ["const result = await invoke<string>('install_shell_extension_cmd');", null, 'the shell integration, not the AeroCloud configuration'],
         ["const result = await invoke<string>('uninstall_shell_extension_cmd');", null, 'the shell integration, not the AeroCloud configuration'],
@@ -1437,14 +2193,16 @@ describe('every reply applied belongs to the operation that asked', () => {
         // openAeroCloudFolder checks its owner, phase included, after the
         // listing and throws (the folder open above).
         ['const listedFolder = await openCloudRemoteFolder(', null, 'openAeroCloudFolder checks the owner before it returns'],
-        ["const localFilesData: LocalFile[] = await invoke('get_local_files'", 'if (!owner.owns()) return;'],
+        ["const localFilesData: LocalFile[] = await invoke('get_local_files'", null, 'the read of the account follows, and the check right after it'],
+        ['const openedBy = await liveConnectionOwner();', 'if (!owner.owns()) return;'],
         ["await invoke(isProvider ? 'provider_change_dir' : 'change_directory', { path: currentRemotePath });", null, 'the way back after a failed entry: phase and generation are checked before it, and its failure is logged only'],
         ["try { await invoke('trigger_cloud_sync'); }", null, 'the last step'],
         // A first open that lost its phase settles its log row, in the catch
         // and right after: the phase is checked before either write.
         ['await connectToCloudServer();', "if (!ownsPhase()) humanLog.updateEntry"],
         ['const listedCloudFolder = await openCloudRemoteFolder(', null, 'openAeroCloudFolder checks the owner before it returns'],
-        ["const cloudLocalFilesData: LocalFile[] = await invoke('get_local_files'", 'if (!owner.owns()) return;'],
+        ["const cloudLocalFilesData: LocalFile[] = await invoke('get_local_files'", null, 'the read of the account follows, and the check right after it'],
+        ['const openedBy = await liveConnectionOwner();', 'if (!owner.owns()) return;'],
         ["await invoke('trigger_cloud_sync');", null, 'the last step: its failure is logged only'],
     ]));
 });
@@ -1475,12 +2233,12 @@ describe('every AeroCloud settings save carries the configuration it was edited 
                 if (unreadable) throw new Error('Failed to read cloud config: expected value at line 1');
                 return { ...disk };
             }
-            if (command === 'get_cloud_status') return { state: 'idle' };
-            return null;
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            return command === 'get_cloud_open_items' ? [] : null;
         });
         const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-        await React.act(async () => root!.render(<SettingsAeroCloudTab onClose={vi.fn()} />));
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
         logged.mockRestore();
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('common.settingsLoadFailed');
         expect(host.textContent).not.toContain('settings.configureAerocloud');
@@ -1490,6 +2248,152 @@ describe('every AeroCloud settings save carries the configuration it was edited 
         await React.act(async () => retry.click());
         expect(host.querySelector('[role="alert"]')).toBeNull();
         expect(host.querySelector<HTMLInputElement>('input[placeholder="/cloud/"]')?.value).toBe('/home/u/docs');
+    });
+
+    // The backend names each status in `type` (`a_cloud_status_names_its_type`).
+    it.each([
+        ['syncing', 'cloud.syncing', 'text-cyan-500'],
+        ['paused', 'cloud.paused', 'text-amber-500'],
+        ['error', 'cloud.error', 'text-red-500'],
+        ['idle', 'cloud.idle', 'text-green-500'],
+    ])('in the settings tab: the status %s is shown as itself', async (type, label, color) => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return {
+                enabled: true, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+                sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [],
+                conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null,
+            };
+            if (command === 'get_cloud_status') return { type };
+            return command === 'get_cloud_open_items' ? [] : null;
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const shown = [...host.querySelectorAll(`.${color}`)].map(node => node.textContent);
+        expect(shown.some(text => text?.includes(label)), JSON.stringify(shown)).toBe(true);
+    });
+
+    it('in the settings tab: Pause and Resume replace the status read before them', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const cfg = {
+            enabled: true, paused: true, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+            sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [] as string[],
+            conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null,
+        };
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return cfg;
+            if (command === 'get_cloud_status') return { type: 'paused' };
+            if (command === 'resume_aerocloud') return { ...cfg, paused: false };
+            if (command === 'pause_aerocloud') return cfg;
+            return command === 'get_cloud_open_items' ? [] : null;
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const badge = () => host!.querySelector('span.text-xs.font-medium[class*="-500"]')?.textContent;
+        const toggle = async () => React.act(async () => host!.querySelector<HTMLButtonElement>('button[title="cloud.resume"], button[title="cloud.pause"]')!.click());
+        expect(badge()).toBe('cloud.paused');
+        await toggle();
+        expect(badge()).toBe('cloud.idle');
+        await toggle();
+        expect(badge()).toBe('cloud.paused');
+    });
+
+    it('in the settings tab: says why Resume was refused, and stays paused', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const cfg = {
+            enabled: true, paused: true, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+            sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [] as string[],
+            conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null,
+        };
+        let refuse = true;
+        let refusePause = false;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return cfg;
+            if (command === 'get_cloud_status') return { type: 'paused' };
+            if (command === 'resume_aerocloud') { if (refuse) throw 'could not confirm which account'; return { ...cfg, paused: false }; }
+            if (command === 'pause_aerocloud' && refusePause) throw 'the settings are locked';
+            return null;
+        });
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const resume = () => React.act(async () => host!.querySelector<HTMLButtonElement>('button[title="cloud.resume"]')!.click());
+        const said = () => [...host!.querySelectorAll('[role="alert"]')].map(e => e.textContent);
+        await resume();
+        expect(said()).toEqual(['cloud.resume: could not confirm which account']);
+        expect(host.querySelector('button[title="cloud.resume"]')).toBeTruthy();
+        refuse = false;
+        await resume();
+        expect(said()).toEqual([]);
+        refusePause = true;
+        await React.act(async () => host!.querySelector<HTMLButtonElement>('button[title="cloud.pause"]')!.click());
+        expect(said()).toEqual(['cloud.pause: the settings are locked']);
+        expect(host.querySelector('button[title="cloud.pause"]')).toBeTruthy();
+        logged.mockRestore();
+    });
+
+    it('in the settings tab: a status Sync Now read before Pause and Resume is dropped', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const cfg = {
+            enabled: true, paused: false, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+            sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [] as string[],
+            conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null,
+        };
+        let late: ((status: { type: string }) => void) | null = null;
+        let hold = false;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return cfg;
+            if (command === 'get_cloud_status') return hold ? new Promise(resolve => { late = resolve; }) : { type: 'idle' };
+            if (command === 'pause_aerocloud') return { ...cfg, paused: true };
+            if (command === 'resume_aerocloud') return cfg;
+            return command === 'get_cloud_open_items' ? [] : null;
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const badge = () => host!.querySelector('span.text-xs.font-medium[class*="-500"]')?.textContent;
+        const click = async (title: string) => React.act(async () => host!.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+        hold = true;
+        await React.act(async () => [...host!.querySelectorAll('button')].find(b => b.textContent?.includes('cloud.syncNow'))!.click());
+        expect(late).not.toBeNull();
+        await click('cloud.pause');
+        await click('cloud.resume');
+        expect(badge()).toBe('cloud.idle');
+        await React.act(async () => late!({ type: 'paused' }));
+        expect(badge()).toBe('cloud.idle');
+    });
+
+    // Sync Now does not run alone: started before a pause, it can read the status
+    // while the resume that follows is still pending.
+    it('in the settings tab: a status Sync Now read while Resume was pending is dropped', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const cfg = {
+            enabled: true, paused: false, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+            sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [] as string[],
+            conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null,
+        };
+        const pending: Record<string, (reply: unknown) => void> = {};
+        const held = ['trigger_cloud_sync', 'resume_aerocloud'];
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (held.includes(command)) return new Promise(resolve => { pending[command] = resolve; });
+            if (command === 'get_cloud_config') return cfg;
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            if (command === 'pause_aerocloud') return { ...cfg, paused: true };
+            return command === 'get_cloud_open_items' ? [] : null;
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const badge = () => host!.querySelector('span.text-xs.font-medium[class*="-500"]')?.textContent;
+        const click = async (title: string) => React.act(async () => host!.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+        await React.act(async () => [...host!.querySelectorAll('button')].find(b => b.textContent?.includes('cloud.syncNow'))!.click());
+        await click('cloud.pause');
+        await click('cloud.resume');
+        held.push('get_cloud_status');
+        await React.act(async () => pending.trigger_cloud_sync(null));
+        expect(Object.keys(pending)).toEqual(['trigger_cloud_sync', 'resume_aerocloud', 'get_cloud_status']);
+        await React.act(async () => pending.resume_aerocloud(cfg));
+        expect(badge()).toBe('cloud.idle');
+        await React.act(async () => pending.get_cloud_status({ type: 'paused' }));
+        expect(badge()).toBe('cloud.idle');
     });
 
     it('in the settings tab: a folder placed since the read is kept, and a refused save is shown', async () => {
@@ -1504,7 +2408,7 @@ describe('every AeroCloud settings save carries the configuration it was edited 
         let refusal: string | null = null;
         mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
             if (command === 'get_cloud_config') return { ...disk };
-            if (command === 'get_cloud_status') return { state: 'idle' };
+            if (command === 'get_cloud_status') return { type: 'idle' };
             if (command === 'save_cloud_config_cmd') {
                 const asked = args as { config: Saved; readAs: Saved };
                 saves.push(asked);
@@ -1513,10 +2417,10 @@ describe('every AeroCloud settings save carries the configuration it was edited 
                 // folder not edited since the read is the one on disk.
                 return { ...asked.config, remote_folder: asked.config.remote_folder === asked.readAs.remote_folder ? disk.remote_folder : asked.config.remote_folder };
             }
-            return null;
+            return command === 'get_cloud_open_items' ? [] : null;
         });
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-        await React.act(async () => root!.render(<SettingsAeroCloudTab onClose={vi.fn()} />));
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
         const remoteFolder = () => host.querySelector<HTMLInputElement>('input[placeholder="/cloud/"]');
         const save = () => [...host.querySelectorAll('button')].find(b => ['common.save', 'common.saved'].includes(b.textContent?.trim() ?? ''))!;
         expect(remoteFolder()?.value).toBe('docs');
@@ -1534,6 +2438,210 @@ describe('every AeroCloud settings save carries the configuration it was edited 
         refusal = 'The AeroCloud configuration changed since these settings were opened';
         await React.act(async () => save().click());
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('common.saveFailed');
+    });
+
+    // The backend as far as setups go (`cloud_config::settings_save`): a save
+    // from another setup than the one on file is refused, and one that moves
+    // the folder starts a new setup, which only the reply tells the view.
+    const setupBackend = (first: string | undefined) => {
+        type Cfg = Record<string, unknown> & { setup_id?: string; remote_folder: string };
+        const state = {
+            disk: {
+                enabled: true, cloud_name: 'c', local_folder: '/local', remote_folder: '/r', server_profile: 'nas',
+                sync_interval_secs: 300, sync_on_change: true, sync_on_startup: false, exclude_patterns: [], excluded_folders: [],
+                conflict_strategy: 'ask_user', public_url_base: null, protocol_type: 'sftp', last_sync: null, connection_params: {},
+                ...(first ? { setup_id: first } : {}),
+            } as Cfg | null,
+            saves: [] as string[],
+        };
+        let next = 0;
+        mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'get_cloud_config') return state.disk && { ...state.disk };
+            if (command === 'get_cloud_status') return { type: 'idle' };
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            if (command === 'disable_aerocloud') { state.disk = null; return null; }
+            if (command === 'save_cloud_config_cmd') {
+                const { config, readAs } = args as { config: Cfg; readAs: Cfg };
+                if (!state.disk || readAs.setup_id !== state.disk.setup_id) {
+                    state.saves.push('refused');
+                    throw new Error('The AeroCloud configuration changed since these settings were opened: open them again');
+                }
+                state.saves.push('saved');
+                const moved = config.remote_folder !== state.disk.remote_folder;
+                state.disk = { ...config, ...(moved ? { setup_id: `new-${++next}` } : {}) };
+                return { ...state.disk };
+            }
+            return command === 'get_cloud_open_items' ? [] : null;
+        });
+        return state;
+    };
+    const typeRemoteFolder = (value: string) => React.act(async () => {
+        const input = host.querySelector<HTMLInputElement>('input[placeholder="/cloud/"]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // A timer that outlives its view fires on nothing: here it ended the whole
+    // test run with an error, after every test had passed.
+    it.each(['common.save', 'settings.installBadges'])('in the settings tab: closed right after %s, it leaves no timer', async label => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const backend = setupBackend('one');
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        const button = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+        if (!button) throw new Error(`setup: no button ${label}`);
+        const set = vi.spyOn(globalThis, 'setTimeout');
+        const cleared = vi.spyOn(globalThis, 'clearTimeout');
+        try {
+            await React.act(async () => button.click());
+            const ours = set.mock.calls.flatMap(([, ms], i) => ms === 2000 || ms === 8000 ? [set.mock.results[i].value] : []);
+            expect(ours, 'setup: one message with a time').toHaveLength(1);
+            await React.act(async () => root!.unmount());
+            root = undefined;
+            expect(cleared.mock.calls.map(([id]) => id)).toContain(ours[0]);
+        } finally {
+            set.mockRestore(); cleared.mockRestore();
+        }
+        expect(backend.saves).toEqual(label === 'common.save' ? ['saved'] : []);
+    });
+
+    it.each(['one', undefined])('in the settings tab: a save after one that started a new setup goes through (setup %s)', async first => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const backend = setupBackend(first);
+        const open = async () => {
+            host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+            await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
+        };
+        const save = () => React.act(async () => [...host.querySelectorAll('button')].find(b => ['common.save', 'common.saved'].includes(b.textContent?.trim() ?? ''))!.click());
+        await open();
+        await save();
+        await typeRemoteFolder('/other');
+        await save();
+        expect(backend.disk?.setup_id).toBe('new-1');
+        await save();
+        expect(backend.saves).toEqual(['saved', 'saved', 'saved']);
+        // Disabled and set up again on the same folders: the tab opened on it saves.
+        await React.act(async () => root!.unmount());
+        host.remove();
+        backend.disk = { ...backend.disk!, setup_id: 'again' };
+        await open();
+        await save();
+        expect(backend.saves).toEqual(['saved', 'saved', 'saved', 'saved']);
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it.each(['one', undefined])('in the panel: a save after one that started a new setup goes through (setup %s)', async first => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const backend = setupBackend(first);
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<CloudPanel isOpen onClose={vi.fn()} />));
+        const press = (find: () => HTMLElement) => React.act(async () => { find().click(); await Promise.resolve(); await Promise.resolve(); });
+        const settings = () => press(() => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!);
+        const save = () => press(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'common.save common.settings')!);
+        const draft = () => host.querySelector('input[placeholder="/cloud/"]');
+        await settings();
+        await typeRemoteFolder('/other');
+        await save();
+        expect(backend.disk?.setup_id).toBe('new-1');
+        await settings();
+        await save();
+        expect(backend.saves).toEqual(['saved', 'saved']);
+        // Disabled here and set up again: the next save is of the new setup.
+        const again = { ...backend.disk!, setup_id: 'again' };
+        await press(() => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'cloud.disable')!);
+        await press(() => [...host.querySelectorAll('[aria-label="cloud.disableConfirm"] button')].find(b => b.textContent?.trim() === 'cloud.disable') as HTMLElement);
+        backend.disk = again;
+        mocks.setupResult = { ...again };
+        await press(() => host.querySelector<HTMLButtonElement>('[data-testid="setup-complete"]')!);
+        await settings();
+        await save();
+        expect(backend.saves).toEqual(['saved', 'saved', 'saved']);
+        // The same done elsewhere while the panel was open: opening the
+        // settings reads the new setup and closes the draft of the old one,
+        // and opened again they save.
+        backend.disk = { ...backend.disk!, setup_id: 'elsewhere' };
+        await settings();
+        expect(draft()).toBeNull();
+        await settings();
+        expect(draft()).not.toBeNull();
+        await save();
+        expect(backend.saves).toEqual(['saved', 'saved', 'saved', 'saved']);
+    });
+
+    // The refresh of the opening reads the file after the save wrote a new
+    // setup, and before the save's reply says that the setup is this view's.
+    it.each(['the refresh', 'the save'])('in the panel: a refresh that reads the setup its own save started does not cut the save (%s answers first)', async first => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const backend = setupBackend('one');
+        const plain = mocks.invoke.getMockImplementation()!;
+        const held: Record<string, () => void> = {};
+        const schedules: unknown[] = [];
+        let holding = false;
+        mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'get_sync_schedule_cmd') return { interval_secs: 300, enabled: true };
+            if (command === 'save_sync_schedule_cmd') { schedules.push((args as { schedule: { interval_secs: number } }).schedule.interval_secs); return null; }
+            const name = command === 'get_cloud_config' ? 'the refresh' : command === 'save_cloud_config_cmd' ? 'the save' : null;
+            if (!holding || !name) return plain(command, args);
+            // The save writes when it is asked; the refresh reads when it is let go.
+            const reply = name === 'the save' ? plain(command, args) : null;
+            await new Promise<void>(release => { held[name] = release; });
+            return reply ?? plain(command, args);
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<CloudPanel isOpen onClose={vi.fn()} />));
+        const press = (find: () => HTMLElement) => React.act(async () => { find().click(); await Promise.resolve(); await Promise.resolve(); });
+        holding = true;
+        await press(() => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!);
+        await typeRemoteFolder('/other');
+        await React.act(async () => {
+            const minutes = [...host.querySelectorAll<HTMLInputElement>('input[type="number"]')].find(i => i.value === '5')!;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(minutes, '15');
+            minutes.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await press(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'common.save common.settings')!);
+        expect(backend.disk?.setup_id).toBe('new-1');
+        const second = first === 'the save' ? 'the refresh' : 'the save';
+        holding = false;
+        for (const name of [first, second]) await React.act(async () => { held[name](); await new Promise(r => setTimeout(r, 0)); });
+        expect(backend.disk?.sync_interval_secs).toBe(900);
+        expect(schedules).toEqual([900]);
+        expect(host.querySelector('input[placeholder="/cloud/"]')).toBeNull();
+        // The view belongs to the setup it started: it saves again.
+        await press(() => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!);
+        expect(host.querySelector('input[placeholder="/cloud/"]')).not.toBeNull();
+        await press(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'common.save common.settings')!);
+        expect(backend.saves).toEqual(['saved', 'saved']);
+    });
+
+    // The refresh is held while the save runs: when the save is refused, the
+    // setup made elsewhere still replaces the one shown.
+    it('in the panel: a refresh held by a refused save still shows the setup made elsewhere', async () => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        const backend = setupBackend('one');
+        const plain = mocks.invoke.getMockImplementation()!;
+        const held: Record<string, () => void> = {};
+        let holding = false;
+        mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+            if (holding && ['get_cloud_config', 'save_cloud_config_cmd'].includes(command)) await new Promise<void>(release => { held[command] = release; });
+            return plain(command, args);
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<CloudPanel isOpen onClose={vi.fn()} />));
+        const press = (find: () => HTMLElement) => React.act(async () => { find().click(); await Promise.resolve(); await Promise.resolve(); });
+        holding = true;
+        await press(() => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!);
+        backend.disk = { ...backend.disk!, setup_id: 'elsewhere' };
+        await press(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'common.save common.settings')!);
+        holding = false;
+        const answer = (command: string) => React.act(async () => { held[command](); await new Promise(r => setTimeout(r, 0)); });
+        await answer('get_cloud_config');
+        expect(host.querySelector('input[placeholder="/cloud/"]')).not.toBeNull();
+        await answer('save_cloud_config_cmd');
+        expect(backend.saves).toEqual(['refused']);
+        expect(host.querySelector('input[placeholder="/cloud/"]')).toBeNull();
+        await press(() => host.querySelector<HTMLButtonElement>('button[title="common.settings"]')!);
+        await press(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'common.save common.settings')!);
+        expect(backend.saves).toEqual(['refused', 'saved']);
     });
 
     // Each configuration operation of the tab installs the file it gets back
@@ -1556,7 +2664,7 @@ describe('every AeroCloud settings save carries the configuration it was edited 
         const replies: { command: string; settle: (fail: boolean) => void }[] = [];
         mocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
             if (command === 'get_cloud_config') return Promise.resolve({ ...disk });
-            if (command === 'get_cloud_status') return Promise.resolve({ state: 'idle' });
+            if (command === 'get_cloud_status') return Promise.resolve({ type: 'idle' });
             if (!Object.values(COMMAND).includes(command)) return Promise.resolve(null);
             asked.push(command);
             return new Promise((resolve, reject) => replies.push({
@@ -1570,7 +2678,7 @@ describe('every AeroCloud settings save carries the configuration it was edited 
             }));
         });
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-        await React.act(async () => root!.render(<SettingsAeroCloudTab onClose={vi.fn()} />));
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
         const toggle = () => [...host.querySelectorAll('button')].find(b => ['cloud.pause', 'cloud.resume'].includes(b.getAttribute('title') ?? ''))!;
         const save = () => [...host.querySelectorAll('button')].find(b => ['common.save', 'common.saved'].includes(b.textContent?.trim() ?? ''))!;
         const button = (op: Op) => op === 'save' ? save() : toggle();
@@ -1598,9 +2706,95 @@ describe('every AeroCloud settings save carries the configuration it was edited 
         let answer!: (config: unknown) => void;
         mocks.invoke.mockImplementation((command: string) => command === 'get_cloud_config' ? new Promise(resolve => { answer = resolve; }) : Promise.resolve(null));
         host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-        await React.act(async () => root!.render(<SettingsAeroCloudTab onClose={vi.fn()} />));
+        await React.act(async () => root!.render(<SettingsAeroCloudTab stopping={false} onClose={vi.fn()} />));
         expect(host.querySelectorAll('button').length, 'a button while the read is pending').toBe(0);
         await React.act(async () => { answer({ enabled: true, local_folder: '/local', remote_folder: '/docs', server_profile: 'nas', sync_interval_secs: 300, exclude_patterns: [] }); await Promise.resolve(); });
         expect(host.querySelectorAll('button').length).toBeGreaterThan(0);
+    });
+});
+
+describe('the refresh at the end of a cycle', () => {
+    it.each([
+        [{ type: 'has_conflicts', count: 2 }, 'cloud.conflictsCount'],
+        [{ type: 'error', message: '4 errors during sync' }, '4 errors during sync'],
+    ])('leaves how the cycle ended on screen (%j)', async (ended, text) => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        let statusReads = 0;
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'get_cloud_config') return { enabled: true, local_folder: '/l', remote_folder: '/r', server_profile: 'p', exclude_patterns: [], excluded_folders: [] };
+            // As the app answers: from the file, never how a cycle ended.
+            if (command === 'get_cloud_status') { statusReads += 1; return { type: 'idle' }; }
+            if (command === 'get_cloud_pairs_config') return { pairs: [] };
+            return [];
+        });
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(<CloudPanel isOpen onClose={vi.fn()} />));
+        const before = statusReads;
+        await React.act(async () => {
+            mocks.listeners.get('cloud_status_change')!({ payload: ended });
+            mocks.listeners.get('cloud_sync_complete')!({ payload: { errors: [], uploaded: 0, downloaded: 0, skipped: 0, deleted: 0, conflicts: 0, skipped_details: [] } });
+        });
+        expect(statusReads, 'setup: the refresh read the status').toBe(before + 1);
+        expect(host.querySelector('.status-text')!.textContent).toContain(text);
+    });
+});
+
+describe('a pause while the running transfers still end', () => {
+    const STOPPING = 'aerosync.sync.stopping';
+    const show = async (element: React.ReactElement) => {
+        (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+        host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+        await React.act(async () => root!.render(element));
+        await React.act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    };
+
+    it('is not shown as paused by the status bar', async () => {
+        const bar = (stopping: boolean) => <StatusBar {...{ isConnected: false, cloudEnabled: true, cloudPaused: true, cloudStopping: stopping, onToggleCloud: () => {} } as unknown as React.ComponentProps<typeof StatusBar>} />;
+        mocks.invoke.mockResolvedValue(null);
+        await show(bar(true));
+        expect(host.textContent).toContain(STOPPING);
+        expect(host.textContent).not.toContain('cloud.paused');
+        await React.act(async () => root!.render(bar(false)));
+        expect(host.textContent).toContain('cloud.paused');
+        expect(host.textContent).not.toContain(STOPPING);
+    });
+
+    it('is not shown as paused by the AeroCloud panel', async () => {
+        mocks.isStopping = true;
+        await mount([]);
+        expect(host.querySelector('.status-text')!.textContent).toContain(STOPPING);
+    });
+
+    // The app listens from its start; the tab is opened when the user wants.
+    it('is not shown as paused by a settings tab opened after the pause', async () => {
+        const config = { enabled: true, paused: true, cloud_name: 'c', server_profile: 'p', local_folder: '/l', remote_folder: '/r', sync_interval_secs: 3600, exclude_patterns: [] };
+        mocks.invoke.mockImplementation(async (command: string) => command === 'get_cloud_config' ? config : command === 'get_cloud_status' ? { type: 'paused' } : null);
+        const AppWithTab = ({ open }: { open: boolean }) => {
+            const { cloudStopping } = useCloudSync({
+                activityLog: { log: vi.fn(), updateEntry: vi.fn() } as never, humanLog: { logRaw: vi.fn() } as never,
+                t: (key: string) => key, checkForUpdate: vi.fn(),
+            } as unknown as Parameters<typeof useCloudSync>[0]);
+            return open ? <SettingsAeroCloudTab stopping={cloudStopping} onClose={() => {}} /> : null;
+        };
+        await show(<AppWithTab open={false} />);
+        const event = (finishing: boolean) => React.act(async () => mocks.listeners.get('cloud-sync-status')!({ payload: { status: 'paused', message: '', finishing } }));
+        await event(true);
+        await React.act(async () => root!.render(<AppWithTab open />));
+        await React.act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+        expect(host.querySelector('[role="switch"], button'), 'the tab did not load').not.toBeNull();
+        expect(host.textContent).toContain(STOPPING);
+        await event(false);
+        expect(host.textContent).toContain('cloud.paused');
+        expect(host.textContent).not.toContain(STOPPING);
+    });
+
+    it('is announced by the panel and by the settings tab', async () => {
+        mocks.isStopping = true;
+        await mount([]);
+        expect(host.querySelector('.status-text [role="status"]')?.textContent).toBe(STOPPING);
+        await React.act(async () => root!.unmount()); host.remove();
+        mocks.invoke.mockImplementation(async (command: string) => command === 'get_cloud_config' ? { enabled: true, paused: true, cloud_name: 'c', exclude_patterns: [] } : null);
+        await show(<SettingsAeroCloudTab stopping onClose={() => {}} />);
+        expect([...host.querySelectorAll('[role="status"]')].map(e => e.textContent)).toContain(STOPPING);
     });
 });

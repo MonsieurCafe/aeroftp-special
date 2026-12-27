@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Allowed tool names (whitelist)
-const ALLOWED_TOOLS: &[&str] = &[
+pub(crate) const ALLOWED_TOOLS: &[&str] = &[
     "remote_list",
     "remote_read",
     "remote_upload",
@@ -367,6 +367,8 @@ struct AiToolApprovalRequest {
     created_at_ms: u64,
     allow_session_grant: bool,
     message: String,
+    /// The account and unlock the request was made under.
+    asked: crate::ai_approval_window::Selection,
 }
 
 #[derive(Clone)]
@@ -377,6 +379,9 @@ struct AiToolApprovalGrant {
     created_at_ms: u64,
     expires_at_ms: u64,
     remember_for_session: bool,
+    /// The account and unlock it was asked under: a grant for one call ends
+    /// with them, a chat-wide one with the account alone (`session_key`).
+    asked: crate::ai_approval_window::Selection,
 }
 
 #[derive(Serialize)]
@@ -819,6 +824,8 @@ pub(crate) async fn ensure_ai_tool_approval(
         if grant.session_key != session_key
             || grant.tool_name != tool_name
             || !scope_matches
+            || (!grant.remember_for_session
+                && grant.asked != crate::ai_approval_window::selection())
             || grant.expires_at_ms <= now
         {
             grants.remove(grant_id);
@@ -839,6 +846,41 @@ pub(crate) async fn ensure_ai_tool_approval(
     Err(AI_APPROVAL_REQUIRED_REASON.to_string())
 }
 
+/// A chat-wide grant, as the approval window would leave it.
+#[cfg(test)]
+pub(crate) async fn insert_grant_for_test(session: &str, tool: &str, scope: &str) -> String {
+    insert_test_grant(session, tool, scope, true).await
+}
+
+/// An approval of one call, as the window leaves it.
+#[cfg(test)]
+pub(crate) async fn insert_grant_once_for_test(session: &str, tool: &str, scope: &str) -> String {
+    insert_test_grant(session, tool, scope, false).await
+}
+
+#[cfg(test)]
+async fn insert_test_grant(
+    session: &str,
+    tool: &str,
+    scope: &str,
+    remember_for_session: bool,
+) -> String {
+    let id = Uuid::new_v4().to_string();
+    AI_TOOL_APPROVAL_GRANTS.lock().await.insert(
+        id.clone(),
+        AiToolApprovalGrant {
+            session_key: cache_session_key(Some(session)),
+            tool_name: tool.into(),
+            scope_key: scope.into(),
+            created_at_ms: current_time_ms(),
+            expires_at_ms: current_time_ms() + AI_SESSION_GRANT_TTL_MS,
+            remember_for_session,
+            asked: crate::ai_approval_window::selection(),
+        },
+    );
+    id
+}
+
 pub(crate) async fn prepare_backend_approval_request(
     session_id: Option<&str>,
     tool_name: &str,
@@ -847,6 +889,7 @@ pub(crate) async fn prepare_backend_approval_request(
     allow_session_grant: bool,
     message: String,
 ) -> AiToolApprovalPreparation {
+    let asked = crate::ai_approval_window::selection();
     let session_key = cache_session_key(session_id);
 
     {
@@ -878,6 +921,7 @@ pub(crate) async fn prepare_backend_approval_request(
         created_at_ms: current_time_ms(),
         allow_session_grant,
         message,
+        asked,
     };
 
     let mut requests = AI_TOOL_APPROVAL_REQUESTS.lock().await;
@@ -1983,41 +2027,47 @@ pub(crate) fn load_saved_servers() -> Result<Vec<SavedServerInfo>, String> {
             }
         };
 
-    let servers: Vec<SavedServerInfo> = profiles
-        .iter()
-        .filter_map(|p| {
-            Some(SavedServerInfo {
-                id: p.get("id")?.as_str()?.to_string(),
-                name: p.get("name")?.as_str()?.to_string(),
-                host: p
-                    .get("host")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                port: p.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
-                username: p
-                    .get("username")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                protocol: p
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("ftp")
-                    .to_string(),
-                initial_path: p
-                    .get("initialPath")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                provider_id: p
-                    .get("providerId")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-            })
-        })
-        .collect();
+    crate::ai_tool_owner::ensure_profiles_of_turn()?;
+
+    let servers: Vec<SavedServerInfo> = profiles.iter().filter_map(saved_server_info).collect();
 
     Ok(servers)
+}
+
+/// One saved profile as the AI tools see it, without credentials.
+fn saved_server_info(p: &serde_json::Value) -> Option<SavedServerInfo> {
+    Some(SavedServerInfo {
+        id: p.get("id")?.as_str()?.to_string(),
+        name: p.get("name")?.as_str()?.to_string(),
+        host: p
+            .get("host")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        port: p.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+        username: p
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        protocol: p
+            .get("protocol")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ftp")
+            .to_string(),
+        // The folder the connection opens, read by the rule the CLI,
+        // the MCP pool and the GUI share: a hosted Nextcloud root
+        // saved by an older preset, or an old-preset Jianguoyun
+        // `/dav`, is the root, `{username}` is filled.
+        initial_path: p
+            .get("initialPath")
+            .and_then(|v| v.as_str())
+            .map(|_| crate::profile_loader::profile_start_folder(p)),
+        provider_id: p
+            .get("providerId")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+    })
 }
 
 /// Find a saved server by name (case-insensitive, fuzzy) or exact ID.
@@ -2097,6 +2147,39 @@ pub(crate) async fn create_temp_provider(
     create_temp_provider_expecting(server, None).await
 }
 
+/// The provider AeroAgent opens a saved profile of `protocol` with
+/// ([`create_temp_provider_expecting`]), `None` for a protocol it refuses.
+/// Every type here gets its server field split by
+/// [`crate::cloud_provider_factory::server_address`] and its port handed
+/// over apart, so none may be one that reads its port from the host alone
+/// (`host_carries_port`), pinned by
+/// `no_reader_that_splits_the_server_field_opens_a_host_only_provider`.
+pub(crate) fn agent_provider_type(protocol: &str) -> Option<crate::providers::ProviderType> {
+    use crate::providers::ProviderType;
+    Some(match protocol {
+        "ftp" => ProviderType::Ftp,
+        "ftps" => ProviderType::Ftps,
+        "sftp" => ProviderType::Sftp,
+        "scp" => ProviderType::Scp,
+        "webdav" => ProviderType::WebDav,
+        "s3" => ProviderType::S3,
+        "mega" => ProviderType::Mega,
+        "proton" | "protondrive" => ProviderType::Proton,
+        "azure" => ProviderType::Azure,
+        "filen" => ProviderType::Filen,
+        "internxt" => ProviderType::Internxt,
+        "kdrive" => ProviderType::KDrive,
+        "jottacloud" => ProviderType::Jottacloud,
+        "filelu" => ProviderType::FileLu,
+        "koofr" => ProviderType::Koofr,
+        "opendrive" => ProviderType::OpenDrive,
+        "yandexdisk" => ProviderType::YandexDisk,
+        "twake" => ProviderType::Twake,
+        "dosya" => ProviderType::Dosya,
+        _ => return None,
+    })
+}
+
 /// [`create_temp_provider`] for a call approved for `server` while it
 /// connected to `expected`: the profile is checked against that identity on
 /// the same JSON the connection is opened with, so a profile edited to
@@ -2121,6 +2204,10 @@ pub(crate) async fn create_temp_provider_expecting(
                 .map_err(|e| format!("Failed to parse server profiles: {}", e))?
         }
     };
+    // Every tool of AeroAgent that opens a saved profile opens it here, some
+    // of them more than once: another account may have a profile of this id.
+    // What is read below is read for `user_id`, whatever is selected by then.
+    crate::ai_tool_owner::ensure_profiles_of_turn()?;
 
     // Find the matching server by ID and extract password
     let profile = profiles
@@ -2143,10 +2230,20 @@ pub(crate) async fn create_temp_provider_expecting(
         user_id,
     };
     if let Some(mut provider) = crate::profile_auth::provider_for_profile(&scope, profile).await? {
-        provider
-            .connect()
-            .await
-            .map_err(|e| format!("Connection to '{}' failed: {}", server.name, e))?;
+        let before = crate::profile_auth::saved_sign_in_secrets(&scope, profile).ok();
+        if let Err(e) = provider.connect().await {
+            // It signs in on its own, but the profile can have a password too.
+            let secrets = crate::profile_auth::saved_sign_in_secrets(&scope, profile);
+            let secrets = secrets.and_then(|mut secrets| {
+                let password = scope.read_profile(&server.id, &format!("server_{}", server.id))?;
+                secrets.extend(password);
+                Ok(secrets)
+            });
+            let secrets = crate::mcp::pool::with_renewed_secrets(before, secrets);
+            let clean =
+                crate::providers::redact_connection_secrets(&e.to_string(), secrets.as_deref());
+            return Err(format!("Connection to '{}' failed: {clean}", server.name));
+        }
         return crate::crypt_overlay_provider::wrap_connected_provider_for_profile_in_scope(
             provider, profile, &scope,
         )
@@ -2193,31 +2290,18 @@ pub(crate) async fn create_temp_provider_expecting(
         password,
     };
 
-    use crate::providers::ProviderType;
-    let provider_type = match server.protocol.as_str() {
-        "ftp" => ProviderType::Ftp,
-        "ftps" => ProviderType::Ftps,
-        "sftp" => ProviderType::Sftp,
-        "scp" => ProviderType::Scp,
-        "webdav" => ProviderType::WebDav,
-        "s3" => ProviderType::S3,
-        "mega" => ProviderType::Mega,
-        "proton" | "protondrive" => ProviderType::Proton,
-        "azure" => ProviderType::Azure,
-        "filen" => ProviderType::Filen,
-        "internxt" => ProviderType::Internxt,
-        "kdrive" => ProviderType::KDrive,
-        "jottacloud" => ProviderType::Jottacloud,
-        "filelu" => ProviderType::FileLu,
-        "koofr" => ProviderType::Koofr,
-        "opendrive" => ProviderType::OpenDrive,
-        "yandexdisk" => ProviderType::YandexDisk,
-        "twake" => ProviderType::Twake,
-        other => return Err(format!("Unsupported protocol: {}", other)),
-    };
+    let provider_type = agent_provider_type(&server.protocol)
+        .ok_or_else(|| format!("Unsupported protocol: {}", server.protocol))?;
 
-    let (parsed_host, embedded_port) =
-        crate::cloud_provider_factory::parse_server_field(&creds.server);
+    let (parsed_host, port) = crate::cloud_provider_factory::server_address(
+        provider_type,
+        &creds.server,
+        if server.port > 0 {
+            Some(server.port)
+        } else {
+            None
+        },
+    );
 
     let mut extra = std::collections::HashMap::new();
     crate::profile_loader::apply_profile_options(&mut extra, profile);
@@ -2230,12 +2314,6 @@ pub(crate) async fn create_temp_provider_expecting(
     } else {
         parsed_host
     };
-    let port = embedded_port.or(if server.port > 0 {
-        Some(server.port)
-    } else {
-        None
-    });
-
     let mut provider_config = crate::providers::ProviderConfig {
         name: server.name.clone(),
         provider_type,
@@ -2250,7 +2328,12 @@ pub(crate) async fn create_temp_provider_expecting(
     let mut provider = crate::providers::ProviderFactory::create(&provider_config)
         .map_err(|e| format!("Failed to create provider: {}", e))?;
 
-    let connect_result = provider.connect().await;
+    let connect_result = provider.connect().await.map_err(|e| {
+        crate::providers::redact_secret_values(
+            &e.to_string(),
+            &crate::providers::config_secret_values(&provider_config),
+        )
+    });
     provider_config.zeroize_password();
     let provider = connect_result
         .map(|()| provider)
@@ -2269,6 +2352,7 @@ pub(crate) async fn create_temp_provider_expecting(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_ai_tool_approval(
     state: State<'_, ProviderState>,
     app_state: State<'_, AppState>,
@@ -2276,6 +2360,8 @@ pub async fn prepare_ai_tool_approval(
     args: Value,
     context_local_path: Option<String>,
     session_id: Option<String>,
+    expected_gui_target: Option<u64>,
+    expected_account: Option<String>,
 ) -> Result<AiToolApprovalPreparation, String> {
     if !ALLOWED_TOOLS.contains(&tool_name.as_str()) {
         return Err(format!("Unknown or disallowed tool: {}", tool_name));
@@ -2288,6 +2374,11 @@ pub async fn prepare_ai_tool_approval(
             allow_session_grant: false,
         });
     }
+    // Refused here too, so the window never asks about a connection the turn
+    // is no longer on. The call checks again after the approval.
+    crate::ai_tool_owner::ensure_turn_account(&tool_name, &args, expected_account.as_deref())?;
+    crate::ai_tool_owner::ensure_turn_target(&state, &tool_name, &args, expected_gui_target)
+        .await?;
     // A change on a server named only in part, or on no saved server, is
     // refused before the window asks, so no approval is given for a server
     // the user did not name. The key binds the profiles from the same read.
@@ -2313,7 +2404,9 @@ pub async fn prepare_ai_tool_approval(
     )?;
     let allow_session_grant = allows_session_grant(&tool_name, &args);
     Ok(prepare_backend_approval_request(
-        session_id.as_deref(),
+        Some(&crate::ai_tool_owner::approval_session(
+            session_id.as_deref(),
+        )?),
         &tool_name,
         scope_key,
         session_scope_key,
@@ -2342,7 +2435,39 @@ pub async fn grant_ai_tool_approval(
     request_id: String,
     remember_for_session: bool,
     skip_native_dialog: bool,
+    turn_id: Option<String>,
 ) -> Result<AiToolApprovalGrantResponse, String> {
+    let stop = match turn_id.as_deref() {
+        Some(turn) => enter_turn_tool(turn).await,
+        None => CancellationToken::new(),
+    };
+    let granted = grant_approval(
+        app,
+        request_id,
+        remember_for_session,
+        skip_native_dialog,
+        stop,
+    )
+    .await;
+    if let Some(turn) = turn_id.as_deref() {
+        leave_turn_approval(turn).await;
+    }
+    granted
+}
+
+/// [`grant_ai_tool_approval`] of a turn `stop` ends.
+async fn grant_approval(
+    app: tauri::AppHandle,
+    request_id: String,
+    remember_for_session: bool,
+    skip_native_dialog: bool,
+    stop: CancellationToken,
+) -> Result<AiToolApprovalGrantResponse, String> {
+    const REFUSED: AiToolApprovalGrantResponse = AiToolApprovalGrantResponse {
+        approved: false,
+        grant_id: None,
+        remembered_for_session: false,
+    };
     let request = {
         let mut requests = AI_TOOL_APPROVAL_REQUESTS.lock().await;
         prune_ai_tool_approval_requests(&mut requests);
@@ -2353,6 +2478,19 @@ pub async fn grant_ai_tool_approval(
 
     if remember_for_session && !request.allow_session_grant {
         return Err("Session approval is not allowed for this AI tool.".to_string());
+    }
+
+    if stop.is_cancelled() {
+        return Ok(REFUSED);
+    }
+    // The request may come from before a change of account or a lock: whoever
+    // is there now is not the one it was made for.
+    if request.asked != crate::ai_approval_window::selection()
+        || tauri::Manager::try_state::<crate::master_password::MasterPasswordState>(&app)
+            .is_some_and(|app| app.is_locked())
+        || !crate::ai_tool_owner::approval_can_be_asked(&request.session_key)?
+    {
+        return Err(crate::ai_approval_window::selection_is_over());
     }
 
     // When the frontend already showed an approval panel (expert mode),
@@ -2372,15 +2510,14 @@ pub async fn grant_ai_tool_approval(
                 remember_for_session,
                 allow_session_grant: request.allow_session_grant,
             },
+            request.asked,
+            &stop,
+            || crate::ai_tool_owner::approval_can_be_asked(&request.session_key),
         )
         .await?;
 
         if !decision.approved {
-            return Ok(AiToolApprovalGrantResponse {
-                approved: false,
-                grant_id: None,
-                remembered_for_session: false,
-            });
+            return Ok(REFUSED);
         }
         // The window's "for the rest of this chat" box, honoured only for a
         // tool that allows it (never delete, trash, shell, extraction...).
@@ -2411,6 +2548,7 @@ pub async fn grant_ai_tool_approval(
             created_at_ms: current_time_ms(),
             expires_at_ms: current_time_ms().saturating_add(ttl_ms),
             remember_for_session,
+            asked: request.asked,
         },
     );
 
@@ -2487,6 +2625,22 @@ pub(crate) async fn leave_turn_tool(turn_id: &str) {
     }
 }
 
+/// [`leave_turn_tool`] for an approval. The call it was for has not come yet,
+/// so a turn Stop reached meanwhile keeps its flipped token for it.
+async fn leave_turn_approval(turn_id: &str) {
+    let mut turns = AI_TOOL_TURNS.lock().await;
+    if let Some(entry) = turns.get_mut(turn_id) {
+        entry.running = entry.running.saturating_sub(1);
+        if entry.running == 0 {
+            if entry.token.is_cancelled() {
+                entry.cancelled_at = Some(Instant::now());
+            } else {
+                turns.remove(turn_id);
+            }
+        }
+    }
+}
+
 /// Stop every tool of `turn_id`, running or not yet started. The token stays
 /// until the last running call of the turn leaves, then goes with it. A Stop
 /// that lands before the first call still records the turn: the entry, its
@@ -2534,6 +2688,8 @@ pub async fn execute_ai_tool(
     session_id: Option<String>,
     approval_grant_id: Option<String>,
     turn_id: Option<String>,
+    expected_gui_target: Option<u64>,
+    expected_account: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if !ALLOWED_TOOLS.contains(&tool_name.as_str()) {
         return Err(format!("Unknown or disallowed tool: {}", tool_name));
@@ -2552,6 +2708,8 @@ pub async fn execute_ai_tool(
         session_id,
         approval_grant_id,
         cancel,
+        expected_gui_target,
+        expected_account,
     )
     .await;
     if let Some(turn) = turn_id.as_deref() {
@@ -2573,12 +2731,17 @@ async fn execute_ai_tool_of_turn(
     session_id: Option<String>,
     approval_grant_id: Option<String>,
     cancel: Option<CancellationToken>,
+    expected_gui_target: Option<u64>,
+    expected_account: Option<String>,
 ) -> Result<serde_json::Value, String> {
     // M9: a tool of a turn the user already stopped does not start, also not
     // its approval.
     if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
         return Err(crate::ai_core::tools::CANCELLED.to_string());
     }
+
+    // Before the saved profiles are read, and around the tool below.
+    crate::ai_tool_owner::ensure_turn_account(&tool_name, &args, expected_account.as_deref())?;
 
     // The saved profiles a change names, read once: the approval key binds
     // them, and the call reaches them by id with the identity they had then
@@ -2599,7 +2762,9 @@ async fn execute_ai_tool_of_turn(
             remote_context.as_deref(),
         )?;
         ensure_ai_tool_approval(
-            session_id.as_deref(),
+            Some(&crate::ai_tool_owner::approval_session(
+                session_id.as_deref(),
+            )?),
             &tool_name,
             &scope_key,
             &session_scope_key,
@@ -2631,20 +2796,81 @@ async fn execute_ai_tool_of_turn(
         session_id,
         cancel: cancel.clone(),
         approved_identities: std::collections::HashMap::new(),
+        gui_target: expected_gui_target,
     }
     .approved_for(&approved_targets);
-    let dispatch = crate::ai_core::tools::dispatch_tool(&ctx, &tool_name, &pinned);
+    // After the approval, which can wait for as long as the window is open.
+    let dispatch = crate::ai_tool_owner::run_for_turn_account(
+        &tool_name,
+        &pinned,
+        expected_account.as_deref(),
+        crate::ai_tool_owner::run_on_turn_target(
+            &state,
+            &tool_name,
+            &pinned,
+            expected_gui_target,
+            async {
+                crate::ai_core::tools::dispatch_tool(&ctx, &tool_name, &pinned)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ),
+    );
     match cancel {
         // The cancel point inside the tool ends a loop between two items; a
         // tool waiting on one request (a large remote read) ends here, the
         // way a cancelled `ai_chat` ends: the request is dropped, and what
-        // the tool had done stays done. A blocking step that has started
-        // runs to its end on the blocking pool, and its result is discarded.
+        // the tool had done stays done. A queued blocking step that has not
+        // started checks the token at closure entry and does not start; one
+        // that has already started runs to its end on the blocking pool, and
+        // its result is discarded.
         Some(token) => tokio::select! {
             _ = token.cancelled() => Err(crate::ai_core::tools::CANCELLED.to_string()),
-            res = dispatch => res.map_err(|e| e.to_string()),
+            res = dispatch => res,
         },
-        None => dispatch.await.map_err(|e| e.to_string()),
+        None => dispatch.await,
+    }
+}
+
+#[cfg(test)]
+mod saved_server_info_tests {
+    use super::saved_server_info;
+
+    /// The AI tools open the folder the CLI, the MCP pool and the GUI open: a
+    /// hosted Nextcloud root saved by an older preset and an old-preset
+    /// Jianguoyun `/dav` are the root, a bound Jianguoyun profile keeps its
+    /// folder, `{username}` is filled, and no start folder stays none.
+    #[test]
+    fn a_saved_server_opens_the_start_folder_the_cli_opens() {
+        let start = |profile: serde_json::Value| saved_server_info(&profile).unwrap().initial_path;
+        let jianguoyun = serde_json::json!({
+            "id": "j", "name": "j", "protocol": "webdav", "providerId": "jianguoyun",
+            "host": "https://dav.jianguoyun.com/dav", "initialPath": "/dav/"
+        });
+        assert_eq!(start(jianguoyun.clone()).as_deref(), Some("/"));
+        let mut bound = jianguoyun;
+        bound["aeroCryptOverlay"] = serde_json::json!({ "enabled": true });
+        assert_eq!(start(bound).as_deref(), Some("/dav/"));
+        assert_eq!(
+            start(serde_json::json!({
+                "id": "m", "name": "m", "protocol": "webdav", "providerId": "murena",
+                "username": "alice", "initialPath": "/remote.php/dav/files/{username}/"
+            }))
+            .as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            start(serde_json::json!({
+                "id": "s", "name": "s", "protocol": "sftp", "username": "alice",
+                "initialPath": "/home/{username}/docs"
+            }))
+            .as_deref(),
+            Some("/home/alice/docs")
+        );
+        assert_eq!(
+            start(serde_json::json!({ "id": "n", "name": "n", "protocol": "sftp" })),
+            None
+        );
     }
 }
 
@@ -2707,6 +2933,24 @@ mod turn_cancel_tests {
             !AI_TOOL_TURNS.lock().await.contains_key(&turn),
             "the refused call still takes the entry with it"
         );
+    }
+
+    /// Stop while the approval window is open: the approval ends before the
+    /// call it was for, which must still find the turn stopped.
+    #[tokio::test]
+    async fn a_turn_stopped_during_its_approval_refuses_the_call_after_it() {
+        let turn = format!("turn-{}", Uuid::new_v4());
+        let approval = enter_turn_tool(&turn).await;
+        cancel_turn_tools(&turn).await;
+        assert!(approval.is_cancelled(), "the window is not closed");
+        leave_turn_approval(&turn).await;
+        assert!(enter_turn_tool(&turn).await.is_cancelled());
+        leave_turn_tool(&turn).await;
+
+        let quiet = format!("turn-{}", Uuid::new_v4());
+        enter_turn_tool(&quiet).await;
+        leave_turn_approval(&quiet).await;
+        assert!(!AI_TOOL_TURNS.lock().await.contains_key(&quiet));
     }
 
     /// The entry a Stop leaves for a turn that never calls has no call to
@@ -2777,6 +3021,7 @@ mod session_grant_tests {
                 created_at_ms: current_time_ms(),
                 expires_at_ms: current_time_ms() + AI_SESSION_GRANT_TTL_MS,
                 remember_for_session: true,
+                asked: request.asked,
             },
         );
     }
@@ -2947,6 +3192,7 @@ mod session_grant_tests {
                     created_at_ms: current_time_ms(),
                     expires_at_ms: current_time_ms() + AI_SESSION_GRANT_TTL_MS,
                     remember_for_session: true,
+                    asked: request.asked,
                 },
             );
             // The granted operation again: covered.
@@ -3139,6 +3385,7 @@ mod session_grant_tests {
                 created_at_ms: current_time_ms(),
                 expires_at_ms: current_time_ms() + AI_SESSION_GRANT_TTL_MS,
                 remember_for_session: true,
+                asked: crate::ai_approval_window::selection(),
             },
         );
         ensure_ai_tool_approval(
@@ -3195,6 +3442,7 @@ mod session_grant_tests {
             created_at_ms: 0,
             allow_session_grant,
             message: "m".into(),
+            asked: crate::ai_approval_window::selection(),
         };
         assert!(approval_window_required(true, &request(false)));
         assert!(approval_window_required(false, &request(false)));

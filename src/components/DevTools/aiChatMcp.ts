@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
+import { ToolDeniedError } from './aiChatToolOutcome';
 import type { McpServerSnapshot, McpTransport } from './aiChatToolRegistry';
 
 /** One server as `mcp_client_tool_snapshots` reports it. Untrusted discovery data. */
@@ -54,7 +55,9 @@ export function mcpSnapshotLoader(invoke: Invoke, apply: (servers: McpServerSnap
             () => { if (current()) apply([]); },
         );
     };
-    return { load, stop: () => { active = false; } };
+    // The names and descriptions listed so far are of the account that left.
+    const reset = () => { if (active) apply([]); return load(); };
+    return { load, reset, stop: () => { active = false; } };
 }
 interface Preparation { approvalRequired: boolean; requestId?: string | null }
 interface Grant { approved: boolean; grantId?: string | null }
@@ -68,6 +71,8 @@ export interface McpToolCallContext {
     skipNativeDialog: boolean;
     /** Throws when the turn ended or the registry entry changed. */
     assertCurrent: () => void;
+    /** Called as the server is asked to run the tool. */
+    onStart?: () => void;
     /** Serializes backend approval windows. */
     serialize: <T>(run: () => Promise<T>) => Promise<T>;
     notApproved: string;
@@ -95,9 +100,11 @@ export async function runMcpTool(invoke: Invoke, context: McpToolCallContext): P
             requestId: preparation.requestId,
             rememberForSession: false,
             skipNativeDialog: context.skipNativeDialog,
+            turnId: context.turnId,
         });
-        if (!grant.approved || !grant.grantId) throw new Error(context.notApproved);
+        if (!grant.approved || !grant.grantId) throw new ToolDeniedError(context.notApproved);
         context.assertCurrent();
+        context.onStart?.();
         return invoke('mcp_client_tool_call', { call: { ...call, approvalGrantId: grant.grantId }, turnId: context.turnId });
     });
 }

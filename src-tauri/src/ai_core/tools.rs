@@ -130,6 +130,10 @@ pub trait ToolCtx: Send + Sync {
     fn session_id(&self) -> Option<&str> {
         None
     }
+    /// The open connection the chat turn of this call started on.
+    fn gui_target(&self) -> Option<u64> {
+        None
+    }
     fn tauri_app_handle(&self) -> Option<tauri::AppHandle> {
         None
     }
@@ -162,6 +166,24 @@ pub fn check_cancelled(ctx: &dyn ToolCtx) -> Result<(), ToolError> {
         Some(token) if token.is_cancelled() => Err(ToolError::Cancelled),
         _ => Ok(()),
     }
+}
+
+/// Run a tool's blocking step on the blocking pool unless the turn was
+/// stopped before the step starts: Stop drops the waiting future, and a
+/// queued closure would otherwise run later. A step that has started runs
+/// to its end (it cannot be interrupted).
+pub async fn run_blocking_unless_cancelled<T: Send + 'static>(
+    cancel: Option<tokio_util::sync::CancellationToken>,
+    step: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
+) -> Result<T, ToolError> {
+    tokio::task::spawn_blocking(move || {
+        if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolError::Cancelled);
+        }
+        step()
+    })
+    .await
+    .map_err(|e| ToolError::Exec(format!("Blocking task failed: {e}")))?
 }
 
 /// Errori del dispatcher. `thiserror` già presente in Cargo.
@@ -1382,14 +1404,14 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         entry(|| {
             ToolDef {
             name: "aeroftp_edit",
-            description: "Find-and-replace on a remote UTF-8 text file without downloading it locally. Replaces all occurrences by default, or only the first when `first=true`. Returns the number of replacements and bytes before/after. If no match is found, the file is NOT re-uploaded (no-op). Rejects binary files, files larger than 10 MB, and directories. On a server that cannot replace a file in one step the edit is refused and nothing is written. Where that server's replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, WebDAV), `allow_non_atomic` true accepts it: the previous file is set aside, the new one is moved into its place, and the old one is then deleted.",
+            description: "Find-and-replace on a remote UTF-8 text file without downloading it locally. Replaces all occurrences by default, or only the first when `first=true`. Returns the number of replacements and bytes before/after. If no match is found, the file is NOT re-uploaded (no-op). Rejects binary files, files larger than 10 MB, and directories. On a server that cannot replace a file in one step the edit is refused and nothing is written. Where that server's replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, Dosya, WebDAV), `allow_non_atomic` true accepts it: the previous file is set aside, the new one is moved into its place, and the old one is then deleted.",
             input_schema: json!({ "type": "object", "properties": {
                 "server": { "type": "string", "description": "Server name or ID" },
                 "path": { "type": "string", "description": "Remote file path (UTF-8 text)" },
                 "find": { "type": "string", "description": "Literal string to search for (not a regex)" },
                 "replace": { "type": "string", "description": "Replacement string" },
                 "first": { "type": "boolean", "description": "Replace only the first occurrence (default: false: replace all)" },
-                "allow_non_atomic": { "type": "boolean", "description": "Only for a server whose replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, WebDAV): when true, the previous file is set aside, the new one is moved into its place, and the old one is then deleted, with a short moment with no file. Default: false, which refuses the edit there and writes nothing. Any other server that cannot replace a file in one step refuses the edit either way." }
+                "allow_non_atomic": { "type": "boolean", "description": "Only for a server whose replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, Dosya, WebDAV): when true, the previous file is set aside, the new one is moved into its place, and the old one is then deleted, with a short moment with no file. Default: false, which refuses the edit there and writes nothing. Any other server that cannot replace a file in one step refuses the edit either way." }
             }, "required": ["server", "path", "find", "replace"] }),
             danger: DangerLevel::Medium,
             surfaces: remote_surfaces,
@@ -1405,7 +1427,7 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "find": { "type": "string" },
                 "replace": { "type": "string" },
                 "first": { "type": "boolean" },
-                "allow_non_atomic": { "type": "boolean", "description": "Only for a server whose replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, WebDAV): when true, the previous file is set aside, the new one is moved into its place, and the old one is then deleted, with a short moment with no file. Default: false, which refuses the edit there and writes nothing. Any other server that cannot replace a file in one step refuses the edit either way." }
+                "allow_non_atomic": { "type": "boolean", "description": "Only for a server whose replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, Dosya, WebDAV): when true, the previous file is set aside, the new one is moved into its place, and the old one is then deleted, with a short moment with no file. Default: false, which refuses the edit there and writes nothing. Any other server that cannot replace a file in one step refuses the edit either way." }
             }, "required": ["server", "path", "find", "replace"] }),
             danger: DangerLevel::Medium,
             surfaces: remote_surfaces,
@@ -1453,7 +1475,7 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         entry(|| {
             ToolDef {
             name: "aeroftp_storage_quota",
-            description: "Get storage usage and quota for a remote server. By default returns the provider's reported quota (fast, one API call). For backends with no quota API (raw FTP/FTPS, most S3/WebDAV) set scan:true to recursively sum file sizes and get a real used figure (mirrors CLI `df --scan`); combined with a provider total it yields used/total/used_percent. The scan is bounded (depth 100, 500k entries; scan_truncated:true when a cap is hit) and never runs unless you opt in. Use full:true to scan from the account root, or path to scan a specific subtree (default '/').",
+            description: "Get storage usage and quota for a remote server. By default returns the provider's reported quota (fast, one API call). For backends with no quota API (raw FTP/FTPS, most S3/WebDAV) set scan:true to recursively sum file sizes and get a real used figure (mirrors CLI `df --scan`); combined with a provider total it yields used/total/used_percent. total_bytes is null when the limit was not determined (the service sends none, or its quota could not be read), and with it free_bytes in the default answer or used_percent in a scan: null is neither proof of unlimited space nor a full disk. The scan is bounded (depth 100, 500k entries; scan_truncated:true when a cap is hit) and never runs unless you opt in. Use full:true to scan from the account root, or path to scan a specific subtree (default '/').",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1468,10 +1490,11 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             surfaces: remote_surfaces,
         }
         }),
-        entry(|| ToolDef {
+        entry(|| {
+            ToolDef {
             name: "remote_storage_quota",
             description:
-                "Alias of aeroftp_storage_quota (supports the same scan/full/path arguments).",
+                "Alias of aeroftp_storage_quota (supports the same scan/full/path arguments). A null total_bytes, and the free_bytes or used_percent beside it, means that the limit was not determined.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1484,6 +1507,7 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             }),
             danger: DangerLevel::ReadOnly,
             surfaces: remote_surfaces,
+        }
         }),
         entry(|| {
             ToolDef {
@@ -1736,13 +1760,14 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         entry(|| {
             ToolDef {
             name: "aeroftp_cleanup",
-            description: "Find and optionally remove orphan `.aerotmp` files left by interrupted uploads (proftpd / sftp atomic-write pattern). With `dry_run=true` (default) returns the list of orphan paths and total bytes; with `dry_run=false` deletes them and reports `cleaned`/`bytes_freed`. Hard cap: 100k entries scanned. Mirrors `aeroftp cleanup` from the CLI.",
+            description: "Find and optionally remove orphan `.aerotmp` files left by interrupted uploads (proftpd / sftp atomic-write pattern). With `dry_run=true` (default) returns the list of orphan paths and total bytes; with `dry_run=false` deletes them and reports `cleaned`/`bytes_freed`. Hard cap: 100k entries scanned. On Backblaze B2 it also lists, and with dry_run false cancels, unfinished large-file uploads at least min_age_hours old. Mirrors `aeroftp cleanup` from the CLI.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "server": {"type": "string", "description": "Server name or ID"},
                     "path": {"type": "string", "description": "Remote root directory to scan (default: '/')"},
-                    "dry_run": {"type": "boolean", "description": "List orphans without deleting (default: true)"}
+                    "dry_run": {"type": "boolean", "description": "List orphans without deleting (default: true)"},
+                    "min_age_hours": {"type": "number", "description": "Minimum age in hours of an unfinished large-file upload before cleanup may cancel it (default: 24). Uploads with an unknown start time are reported but never cancelled."}
                 },
                 "required": ["server"],
             }),
@@ -1758,7 +1783,8 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "properties": {
                     "server": {"type": "string"},
                     "path": {"type": "string"},
-                    "dry_run": {"type": "boolean"}
+                    "dry_run": {"type": "boolean"},
+                    "min_age_hours": {"type": "number"}
                 },
                 "required": ["server"],
             }),
@@ -1846,7 +1872,7 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         entry(|| {
             ToolDef {
             name: "aeroftp_dedupe",
-            description: "Detect duplicates on remote. similarity='exact' (default): fast path SHA-256 after size prefilter (unchanged behavior). similarity='non-identical': stage capped downloads (preserve ext for modality) then shared engine (pHash/SimHash/TLSH). Supports distance. Same modes + dry_run + caps. Returns similarity in response.",
+            description: "Detect duplicates on remote. similarity='exact' (default): fast path SHA-256 after size prefilter (unchanged behavior). similarity='non-identical': stage capped downloads (preserve ext for modality) then shared engine (pHash/SimHash/TLSH). Supports distance. Same modes + dry_run + caps. Returns similarity in response, and `skipped`: files not compared for their size.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1954,12 +1980,9 @@ pub static TOOL_DEFINITIONS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "type": "object",
                 "properties": {
                     "server": {"type": "string"},
-                    "operation": {"type": "string"},
+                    "operation": {"type": "string", "enum": ["ls", "cat", "stat", "find", "df"]},
                     "path": {"type": "string"},
                     "pattern": {"type": "string"},
-                    "local_path": {"type": "string"},
-                    "remote_path": {"type": "string"},
-                    "destination": {"type": "string"},
                 },
                 "required": ["server", "operation"],
             }),
@@ -2731,6 +2754,39 @@ mod tests {
             .collect()
     }
 
+    /// The schema offered `put`, `rm` and `mv` to the model, and the backend
+    /// refuses them: every step that believed it failed in front of the user.
+    #[tokio::test]
+    async fn server_exec_offers_only_what_it_accepts() {
+        // Saved under this exact name, or the call stops before the operation.
+        let ctx = MockCtx {
+            creds: SavedServers(vec![saved("srv_1", "s")]),
+            ..mock_ctx(Surfaces::MCP)
+        };
+        let offered = schema_enum("server_exec", "/properties/operation/enum");
+        assert_eq!(offered, ["ls", "cat", "stat", "find", "df"]);
+        let run = |operation: String| {
+            let args = json!({"server": "s", "operation": operation, "path": "/a", "pattern": "*"});
+            let ctx = &ctx;
+            async move { dispatch_tool(ctx, "server_exec", &args).await.unwrap_err() }
+        };
+        for operation in offered {
+            // Accepted: it gets as far as the backend this context does not have.
+            let error = run(operation.clone()).await;
+            assert!(
+                error.to_string().contains("mock: no remote backend"),
+                "{operation}: {error}"
+            );
+        }
+        for operation in ["get", "put", "mkdir", "rm", "mv"] {
+            let error = run(operation.to_string()).await;
+            assert!(
+                matches!(&error, ToolError::InvalidArgs { reason, .. } if reason.contains("is mutative")),
+                "{operation}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn coding_schema_enums_track_catalogs() {
         // The advertised tool surface must stay derived from the curated
@@ -2860,7 +2916,7 @@ mod tests {
     struct MockCtx {
         surface: Surfaces,
         sink: NoopSink,
-        creds: MockCreds,
+        creds: SavedServers,
         cancel: Option<tokio_util::sync::CancellationToken>,
     }
 
@@ -3131,26 +3187,6 @@ mod tests {
         .is_some());
     }
 
-    struct MockCreds;
-
-    impl CredentialProvider for MockCreds {
-        fn list_servers(&self) -> Result<Vec<crate::ai_core::ServerProfile>, String> {
-            Ok(Vec::new())
-        }
-        fn get_credentials(
-            &self,
-            _server_id: &str,
-        ) -> Result<crate::ai_core::ServerCredentials, String> {
-            Err("mock: no credentials".into())
-        }
-        fn get_extra_options(
-            &self,
-            _server_id: &str,
-        ) -> Result<std::collections::HashMap<String, String>, String> {
-            Ok(std::collections::HashMap::new())
-        }
-    }
-
     #[async_trait::async_trait]
     impl ToolCtx for MockCtx {
         fn event_sink(&self) -> &dyn EventSink {
@@ -3202,8 +3238,80 @@ mod tests {
         MockCtx {
             surface,
             sink: NoopSink,
-            creds: MockCreds,
+            creds: SavedServers(Vec::new()),
             cancel: None,
+        }
+    }
+
+    /// `*.{ts,tsx}` was turned into a regex that does not compile, and the
+    /// filter was then dropped without a word: every file was searched.
+    #[tokio::test]
+    async fn a_glob_filter_is_honoured_or_refused_never_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["one.ts", "two.TSX", "three.rs", "four.tsx.bak"] {
+            std::fs::write(dir.path().join(name), "needle\n").unwrap();
+        }
+        let ctx = mock_ctx(Surfaces::GUI);
+        let run = |tool: &'static str, glob: &'static str| {
+            let args =
+                json!({"path": dir.path().to_string_lossy(), "pattern": "needle", "glob": glob});
+            let ctx = &ctx;
+            async move {
+                dispatch_tool(ctx, tool, &args)
+                    .await
+                    .map(|out| out.to_string())
+            }
+        };
+        let kept = |out: &str| {
+            ["one.ts", "two.TSX", "three.rs", "four.tsx.bak"]
+                .into_iter()
+                .filter(|name| out.contains(name))
+                .collect::<Vec<_>>()
+        };
+        for tool in ["local_grep", "local_tree"] {
+            let all = run(tool, "*").await.unwrap();
+            assert_eq!(kept(&all).len(), 4, "setup, {tool}: {all}");
+            let braces = run(tool, "*.{ts,tsx}").await.unwrap();
+            assert_eq!(kept(&braces), ["one.ts", "two.TSX"], "{tool}: {braces}");
+            let plain = run(tool, "*.rs").await.unwrap();
+            assert_eq!(kept(&plain), ["three.rs"], "{tool}: {plain}");
+            let error = run(tool, "*.{ts,tsx").await.unwrap_err().to_string();
+            assert!(
+                error.contains("Invalid glob '*.{ts,tsx'"),
+                "{tool}: {error}"
+            );
+        }
+    }
+
+    /// `?` was one byte, so it did not match `é`, and a capital with an accent
+    /// was another letter.
+    #[tokio::test]
+    async fn a_glob_filter_reads_characters_not_bytes() {
+        const NAMES: [&str; 5] = ["é.txt", "élan.md", "Ж.log", "a.txt", "[x].cfg"];
+        const CASES: [(&str, &[&str]); 7] = [
+            ("*", &NAMES),
+            ("?.txt", &["é.txt", "a.txt"]),
+            ("É*", &["é.txt", "élan.md"]),
+            ("[à-ü]*.md", &["élan.md"]),
+            ("[!a-z]*.txt", &["é.txt"]),
+            ("{ж,z}.log", &["Ж.log"]),
+            ("[[]x[]].*", &["[x].cfg"]),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for name in NAMES {
+            std::fs::write(dir.path().join(name), "needle\n").unwrap();
+        }
+        let ctx = mock_ctx(Surfaces::GUI);
+        for tool in ["local_grep", "local_tree"] {
+            for (glob, want) in CASES {
+                let args = json!({"path": dir.path().to_string_lossy(), "pattern": "needle", "glob": glob});
+                let out = dispatch_tool(&ctx, tool, &args).await.unwrap().to_string();
+                let kept: Vec<_> = NAMES
+                    .into_iter()
+                    .filter(|name| out.contains(name))
+                    .collect();
+                assert_eq!(kept, want, "{tool} {glob}: {out}");
+            }
         }
     }
 
@@ -4325,5 +4433,55 @@ mod tests {
             assert_eq!(std::fs::read(&output).unwrap(), b"original archive");
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn queued_blocking_step_does_not_run_after_cancellation() {
+        use std::future::Future;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started_tx.send(()).expect("started");
+                release_rx.recv().expect("release");
+            });
+            started_rx.recv().expect("blocker running");
+
+            let token = tokio_util::sync::CancellationToken::new();
+            let ran = Arc::new(AtomicBool::new(false));
+            let ran_flag = Arc::clone(&ran);
+            let mut fut = Box::pin(run_blocking_unless_cancelled(
+                Some(token.clone()),
+                move || {
+                    ran_flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            ));
+            let pending = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(fut.as_mut().poll(cx).is_pending())
+            })
+            .await;
+            assert!(pending, "step must queue behind the busy blocking thread");
+
+            token.cancel();
+            drop(fut);
+            release_tx.send(()).expect("unblock");
+            blocker.await.expect("blocker join");
+            tokio::task::spawn_blocking(|| ()).await.expect("drain");
+
+            assert!(
+                !ran.load(Ordering::SeqCst),
+                "cancelled queued blocking step must never execute"
+            );
+        });
     }
 }

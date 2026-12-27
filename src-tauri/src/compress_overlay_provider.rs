@@ -21,6 +21,8 @@
 //!   before compression was enabled on the pair, or by another client) is passed
 //!   through unchanged on download instead of failing, so enabling compression on
 //!   an already-populated remote does not break reads.
+//! - **Cut upload**: an object that opens with the header and ends before what it
+//!   declares is an error on every read, not a legacy file.
 //!
 //! Design: reports_exact_size=false (like legacy crypt defer) so sync uses
 //! timestamp primarily and avoids churn from "plain size != wire compressed size".
@@ -63,21 +65,41 @@ enum WirePlan {
     Zstd(u64),
 }
 
+/// The error for an object that ends before what its header declares. Its way out
+/// does not name the removal of the copy on the server: where the file was synced
+/// before, a cycle takes that for a deletion and removes the local one too.
+fn cut_upload() -> ProviderError {
+    ProviderError::TransferFailed(
+        "the copy on the server is incomplete: its upload was cut. Save the file again where you have it whole, and it is sent again".to_string(),
+    )
+}
+
 /// Classify a wire prefix. `prefix` is at least the 13-byte header (the streaming
 /// download reads exactly that) or the whole blob (download_to_bytes); `total_len`
 /// is the full wire object length.
 ///
-/// A legacy plaintext object whose first bytes coincidentally equal the `AECP`
-/// magic (about 2^-32 per file) used to be misclassified and silently truncated
-/// to a bogus `plain_len` (audit A-L3). It is now disambiguated: the mode byte
-/// must be one we actually write; a `Stored` payload must be exactly `plain_len`
-/// raw bytes (`total_len == header + plain_len`); and a `Zstd` payload must begin
-/// with the zstd frame magic (verified when the whole blob is in hand, deferred to
-/// the decoder — which fails loudly, never silently — when only the streaming
-/// prefix is available). Any mismatch falls back to `Legacy` pass-through.
-fn parse_header_prefix(prefix: &[u8], total_len: u64) -> WirePlan {
-    if prefix.len() < COMPRESS_HEADER_LEN || &prefix[0..4] != COMPRESS_HEADER_MAGIC {
-        return WirePlan::Legacy;
+/// An object that opens with our header and ends before it does, or before the
+/// payload it declares, is what a cut upload leaves: an error. Passed through, it
+/// replaced the whole local file with a header and a piece of it.
+///
+/// A legacy plaintext object can open with the `AECP` magic by coincidence (about
+/// 2^-32 per file); it used to be silently truncated to a bogus `plain_len` (audit
+/// A-L3). It passes through as `Legacy` when the mode byte is not one we write,
+/// when more bytes follow than a `Stored` header declares, and when a `Zstd`
+/// payload does not begin with the zstd frame magic (verified when the whole blob
+/// is in hand, deferred to the decoder, which fails loudly, when only the
+/// streaming prefix is). One whose next bytes also read as a longer length is
+/// refused, never altered.
+fn parse_header_prefix(prefix: &[u8], total_len: u64) -> Result<WirePlan, ProviderError> {
+    if !prefix.starts_with(COMPRESS_HEADER_MAGIC) {
+        return Ok(WirePlan::Legacy);
+    }
+    if prefix.len() < COMPRESS_HEADER_LEN {
+        // One to three bytes are too few to tell from a tiny legacy file.
+        return match prefix.get(4) {
+            None | Some(&(MODE_ZSTD | MODE_STORED)) => Err(cut_upload()),
+            Some(_) => Ok(WirePlan::Legacy),
+        };
     }
     let mode = prefix[4];
     let plain_len = u64::from_le_bytes(
@@ -86,31 +108,27 @@ fn parse_header_prefix(prefix: &[u8], total_len: u64) -> WirePlan {
             .expect("13-byte prefix guaranteed above"),
     );
     match mode {
-        MODE_STORED => {
-            if total_len == COMPRESS_HEADER_LEN as u64 + plain_len {
-                WirePlan::Stored(plain_len)
-            } else {
-                WirePlan::Legacy
-            }
-        }
+        MODE_STORED => match total_len.cmp(&plain_len.saturating_add(COMPRESS_HEADER_LEN as u64)) {
+            std::cmp::Ordering::Equal => Ok(WirePlan::Stored(plain_len)),
+            std::cmp::Ordering::Less => Err(cut_upload()),
+            std::cmp::Ordering::Greater => Ok(WirePlan::Legacy),
+        },
         MODE_ZSTD => {
             let have_whole_blob = prefix.len() as u64 >= total_len;
-            if have_whole_blob {
-                let frame = &prefix[COMPRESS_HEADER_LEN..];
-                if frame.len() >= 4 && frame[0..4] == ZSTD_FRAME_MAGIC {
-                    WirePlan::Zstd(plain_len)
-                } else {
-                    WirePlan::Legacy
-                }
-            } else {
+            let frame = &prefix[COMPRESS_HEADER_LEN..];
+            if !have_whole_blob || frame.starts_with(&ZSTD_FRAME_MAGIC) {
                 // Streaming prefix: the frame magic is not in hand yet. The bounded
                 // decoder validates it and errors on a non-frame, so a collision
                 // surfaces as a loud failure, never silent corruption.
-                WirePlan::Zstd(plain_len)
+                Ok(WirePlan::Zstd(plain_len))
+            } else if ZSTD_FRAME_MAGIC.starts_with(frame) {
+                Err(cut_upload())
+            } else {
+                Ok(WirePlan::Legacy)
             }
         }
         // A mode byte we never emit: the AECP magic collided by chance.
-        _ => WirePlan::Legacy,
+        _ => Ok(WirePlan::Legacy),
     }
 }
 
@@ -197,8 +215,40 @@ fn decode_zstd_to_writer<R: std::io::BufRead, W: Write>(
     let mut decoder = zstd::Decoder::with_buffer(payload)
         .map_err(|e| ProviderError::TransferFailed(format!("zstd decoder: {e}")))?;
     let decoded = std::io::copy(&mut (&mut decoder).take(plain_len.saturating_add(1)), out)
-        .map_err(|e| ProviderError::TransferFailed(format!("decompress: {e}")))?;
+        .map_err(|e| match e.kind() {
+            // The frame ends before its end.
+            std::io::ErrorKind::UnexpectedEof => cut_upload(),
+            _ => ProviderError::TransferFailed(format!("decompress: {e}")),
+        })?;
     ensure_decoded_len(plain_len, decoded)
+}
+
+/// The plaintext of `wire`, whose first bytes are already in `prefix`, to `out`.
+fn write_plain(
+    plan: WirePlan,
+    prefix: &[u8],
+    mut wire: std::fs::File,
+    out: &mut impl Write,
+) -> Result<(), ProviderError> {
+    match plan {
+        WirePlan::Legacy => {
+            // Whole blob is plaintext: emit the bytes we already read, then the rest.
+            out.write_all(prefix)
+                .map_err(|e| ProviderError::TransferFailed(format!("write local: {e}")))?;
+            std::io::copy(&mut wire, out)
+                .map_err(|e| ProviderError::TransferFailed(format!("copy local: {e}")))?;
+        }
+        WirePlan::Stored(plain_len) => {
+            // Raw payload after the header, capped at plain_len.
+            std::io::copy(&mut wire.take(plain_len), out)
+                .map_err(|e| ProviderError::TransferFailed(format!("copy stored: {e}")))?;
+        }
+        WirePlan::Zstd(plain_len) => {
+            decode_zstd_to_writer(std::io::BufReader::new(wire), out, plain_len)?;
+        }
+    }
+    out.flush()
+        .map_err(|e| ProviderError::TransferFailed(format!("flush local: {e}")))
 }
 
 /// In-memory decode of a zstd payload for `download_to_bytes`, through the same
@@ -316,6 +366,15 @@ impl StorageProvider for CompressOverlayProvider {
         self
     }
 
+    /// Compression keeps every name, so the spelling is the wrapped one's.
+    fn canonical_path(&self, path: &str) -> String {
+        self.inner.canonical_path(path)
+    }
+
+    fn root_aliases(&self) -> Vec<String> {
+        self.inner.root_aliases()
+    }
+
     fn provider_type(&self) -> ProviderType {
         self.inner.provider_type()
     }
@@ -335,6 +394,14 @@ impl StorageProvider for CompressOverlayProvider {
 
     fn sync_namespace_identity(&self) -> Option<String> {
         self.inner.sync_namespace_identity()
+    }
+
+    fn durable_account_identity(&self) -> Option<String> {
+        self.inner.durable_account_identity()
+    }
+
+    fn endpoint_identity(&self) -> crate::transfer_dag::EndpointIdentity {
+        self.inner.endpoint_identity()
     }
 
     fn manages_upload_retries(&self) -> bool {
@@ -359,6 +426,14 @@ impl StorageProvider for CompressOverlayProvider {
 
     fn is_connected(&self) -> bool {
         self.inner.is_connected()
+    }
+
+    fn finish_was_in_flight(&self) -> bool {
+        self.inner.finish_was_in_flight()
+    }
+
+    fn forget_finish(&mut self) {
+        self.inner.forget_finish();
     }
 
     async fn list(&mut self, path: &str) -> Result<Vec<RemoteEntry>, ProviderError> {
@@ -428,36 +503,38 @@ impl StorageProvider for CompressOverlayProvider {
             .take(COMPRESS_HEADER_LEN as u64)
             .read_to_end(&mut prefix)
             .map_err(|e| ProviderError::TransferFailed(format!("read header: {e}")))?;
-        let plan = parse_header_prefix(&prefix, wire_len);
+        let plan = parse_header_prefix(&prefix, wire_len)?;
 
-        let mut out = std::fs::File::create(local_path)
-            .map_err(|e| ProviderError::TransferFailed(format!("create local: {e}")))?;
-        match plan {
-            WirePlan::Legacy => {
-                // Whole blob is plaintext: emit the bytes we already read, then the rest.
-                out.write_all(&prefix)
-                    .map_err(|e| ProviderError::TransferFailed(format!("write local: {e}")))?;
-                std::io::copy(&mut wire, &mut out)
-                    .map_err(|e| ProviderError::TransferFailed(format!("copy local: {e}")))?;
-            }
-            WirePlan::Stored(plain_len) => {
-                // Raw payload after the header, capped at plain_len.
-                std::io::copy(&mut wire.take(plain_len), &mut out)
-                    .map_err(|e| ProviderError::TransferFailed(format!("copy stored: {e}")))?;
-            }
-            WirePlan::Zstd(plain_len) => {
-                decode_zstd_to_writer(std::io::BufReader::new(wire), &mut out, plain_len)?;
-            }
+        let target = std::path::Path::new(local_path);
+        let create =
+            |e: std::io::Error| ProviderError::TransferFailed(format!("create local: {e}"));
+        if crate::providers::atomic_write::inplace_active() {
+            // Created, the file is this download's: a retry may write on it again.
+            let mut out = crate::providers::seen_local::InPlace::create(target).map_err(create)?;
+            return write_plain(plan, &prefix, wire, &mut out);
         }
-        out.flush()
-            .map_err(|e| ProviderError::TransferFailed(format!("flush local: {e}")))?;
+        // An upload that was cut shows only at the end of what can be decoded: the
+        // file that is there goes when the new one is whole.
+        let staged = crate::util::temp_name::unshared_beside(target).map_err(create)?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
+            .map_err(create)?;
+        write_plain(plan, &prefix, wire, &mut out)?;
+        out.sync_all().map_err(create)?;
+        // Windows does not rename an open file.
+        drop(out);
+        crate::providers::seen_local::publish_off_runtime(&staged, target)
+            .await
+            .map_err(create)?;
         Ok(())
     }
 
     async fn download_to_bytes(&mut self, remote_path: &str) -> Result<Vec<u8>, ProviderError> {
         let wire = self.inner.download_to_bytes(remote_path).await?;
         let wire_len = wire.len() as u64;
-        match parse_header_prefix(&wire, wire_len) {
+        match parse_header_prefix(&wire, wire_len)? {
             WirePlan::Legacy => Ok(wire),
             WirePlan::Stored(plain_len) => {
                 let start = COMPRESS_HEADER_LEN;
@@ -496,6 +573,17 @@ impl StorageProvider for CompressOverlayProvider {
 
     async fn rmdir_recursive(&mut self, path: &str) -> Result<(), ProviderError> {
         self.inner.rmdir_recursive(path).await
+    }
+
+    async fn rmdir_with_identity(
+        &mut self,
+        path: &str,
+        recursive: bool,
+        identity: Option<&str>,
+    ) -> Result<(), ProviderError> {
+        self.inner
+            .rmdir_with_identity(path, recursive, identity)
+            .await
     }
 
     async fn rename(&mut self, from: &str, to: &str) -> Result<(), ProviderError> {
@@ -557,6 +645,10 @@ impl StorageProvider for CompressOverlayProvider {
         self.inner.purges_live_path()
     }
 
+    fn records_dir_identities(&self) -> bool {
+        self.inner.records_dir_identities()
+    }
+
     async fn capture_trash_identities(
         &mut self,
         paths: &[String],
@@ -571,6 +663,23 @@ impl StorageProvider for CompressOverlayProvider {
     ) -> Result<bool, ProviderError> {
         self.inner
             .delete_permanent_with_identity(path, identity)
+            .await
+    }
+
+    async fn capture_dir_trash_identities(
+        &mut self,
+        paths: &[String],
+    ) -> Vec<Result<Option<String>, ProviderError>> {
+        self.inner.capture_dir_trash_identities(paths).await
+    }
+
+    async fn delete_permanent_dir_with_identity(
+        &mut self,
+        path: &str,
+        identity: Option<&str>,
+    ) -> Result<bool, ProviderError> {
+        self.inner
+            .delete_permanent_dir_with_identity(path, identity)
             .await
     }
 
@@ -652,6 +761,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_overlay_forwards_durable_and_endpoint_identity() {
+        let (on_main, on_branch) =
+            crate::providers::github::GitHubProvider::on_main_and_on_its_working_branch_for_test();
+        let expected = [
+            (
+                on_main.durable_account_identity(),
+                on_main.endpoint_identity(),
+            ),
+            (
+                on_branch.durable_account_identity(),
+                on_branch.endpoint_identity(),
+            ),
+        ];
+        let wrapped = [
+            CompressOverlayProvider::new(Box::new(on_main), 3),
+            CompressOverlayProvider::new(Box::new(on_branch), 3),
+        ];
+        for (overlay, (durable, endpoint)) in wrapped.iter().zip(&expected) {
+            assert_eq!(&overlay.durable_account_identity(), durable);
+            assert_eq!(&overlay.endpoint_identity(), endpoint);
+        }
+        assert_eq!(expected[0].1, expected[1].1);
+    }
+
     /// The in-memory decode trusted the header's plain length: a frame whose
     /// header declares more than the in-memory limit is refused before any
     /// byte is decoded.
@@ -695,7 +829,7 @@ mod tests {
         ] {
             let wire = wire_for(name, &plain);
             assert_eq!(
-                parse_header_prefix(&wire, wire.len() as u64),
+                parse_header_prefix(&wire, wire.len() as u64).unwrap(),
                 WirePlan::Stored(plain.len() as u64),
                 "{name}"
             );
@@ -719,7 +853,7 @@ mod tests {
         let zeros = vec![0u8; 64 * 1024];
         let wire = wire_for("/docs/notes.txt", &zeros);
         assert_eq!(
-            parse_header_prefix(&wire, wire.len() as u64),
+            parse_header_prefix(&wire, wire.len() as u64).unwrap(),
             WirePlan::Zstd(zeros.len() as u64)
         );
         assert!(wire.len() < zeros.len() / 10);
@@ -736,7 +870,7 @@ mod tests {
             .collect();
         let wire = wire_for("/data/blob.bin", &noise);
         assert_eq!(
-            parse_header_prefix(&wire, wire.len() as u64),
+            parse_header_prefix(&wire, wire.len() as u64).unwrap(),
             WirePlan::Stored(noise.len() as u64)
         );
     }
@@ -748,7 +882,7 @@ mod tests {
         let mut wire = make_header(MODE_ZSTD, plain.len() as u64);
         wire.extend_from_slice(&comp);
         let wire_len = wire.len() as u64;
-        match parse_header_prefix(&wire, wire_len) {
+        match parse_header_prefix(&wire, wire_len).unwrap() {
             WirePlan::Zstd(len) => {
                 assert_eq!(len, plain.len() as u64);
                 let out =
@@ -813,7 +947,7 @@ mod tests {
         let mut wire = make_header(MODE_STORED, plain.len() as u64);
         wire.extend_from_slice(plain);
         let wire_len = wire.len() as u64;
-        match parse_header_prefix(&wire, wire_len) {
+        match parse_header_prefix(&wire, wire_len).unwrap() {
             WirePlan::Stored(len) => {
                 assert_eq!(len, plain.len() as u64);
                 assert_eq!(&wire[COMPRESS_HEADER_LEN..], plain);
@@ -826,30 +960,29 @@ mod tests {
     fn legacy_passthrough_on_absent_magic() {
         // F1: a blob without the AECP magic (pre-compression object, foreign client)
         // is classified Legacy and passed through, not rejected.
-        assert_eq!(parse_header_prefix(b"NOPE", 4), WirePlan::Legacy);
-        assert_eq!(parse_header_prefix(b"", 0), WirePlan::Legacy);
+        assert_eq!(parse_header_prefix(b"NOPE", 4).unwrap(), WirePlan::Legacy);
+        assert_eq!(parse_header_prefix(b"", 0).unwrap(), WirePlan::Legacy);
         let sentence = b"plain text file contents with no header";
         assert_eq!(
-            parse_header_prefix(sentence, sentence.len() as u64),
+            parse_header_prefix(sentence, sentence.len() as u64).unwrap(),
             WirePlan::Legacy
         );
-        // A short blob that happens to start with the magic but lacks a full header
-        // is Legacy (we require the full 13-byte header).
-        assert_eq!(parse_header_prefix(b"AECP", 4), WirePlan::Legacy);
+        // A tiny file that a header also begins with.
+        assert_eq!(parse_header_prefix(b"A", 1).unwrap(), WirePlan::Legacy);
     }
 
     #[test]
     fn legacy_passthrough_on_magic_collision() {
         // A-L3: a legacy plaintext object that coincidentally opens with the AECP
         // magic must NOT be silently truncated or fed to the zstd decoder.
-        // Stored with a size that does not match total_len == header + plain_len:
-        let mut stored_mismatch = make_header(MODE_STORED, 9999);
+        // Stored with more bytes after the header than it declares:
+        let mut stored_mismatch = make_header(MODE_STORED, 5);
         stored_mismatch.extend_from_slice(b"only-a-few-bytes-follow");
         let n = stored_mismatch.len() as u64;
         assert_eq!(
-            parse_header_prefix(&stored_mismatch, n),
+            parse_header_prefix(&stored_mismatch, n).unwrap(),
             WirePlan::Legacy,
-            "stored payload not exactly plain_len bytes must fall back to Legacy"
+            "a stored payload past plain_len bytes must fall back to Legacy"
         );
         // Zstd mode but the payload does not begin with the zstd frame magic
         // (whole blob in hand, so the magic is verified):
@@ -857,7 +990,7 @@ mod tests {
         zstd_no_magic.extend_from_slice(b"not-a-real-zstd-frame");
         let n = zstd_no_magic.len() as u64;
         assert_eq!(
-            parse_header_prefix(&zstd_no_magic, n),
+            parse_header_prefix(&zstd_no_magic, n).unwrap(),
             WirePlan::Legacy,
             "zstd payload without the frame magic must fall back to Legacy"
         );
@@ -865,7 +998,10 @@ mod tests {
         let mut unknown_mode = make_header(7, 5);
         unknown_mode.extend_from_slice(b"xxxxx");
         let n = unknown_mode.len() as u64;
-        assert_eq!(parse_header_prefix(&unknown_mode, n), WirePlan::Legacy);
+        assert_eq!(
+            parse_header_prefix(&unknown_mode, n).unwrap(),
+            WirePlan::Legacy
+        );
     }
 
     #[test]
@@ -876,7 +1012,7 @@ mod tests {
         // misfiring Legacy on a genuine compressed object.
         let header = make_header(MODE_ZSTD, 4096);
         assert_eq!(
-            parse_header_prefix(&header, 4096 + COMPRESS_HEADER_LEN as u64),
+            parse_header_prefix(&header, 4096 + COMPRESS_HEADER_LEN as u64).unwrap(),
             WirePlan::Zstd(4096)
         );
     }
@@ -1034,8 +1170,11 @@ mod tests {
             &mut self,
             _remote_path: &str,
             local_path: &str,
-            _on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+            on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
         ) -> Result<(), ProviderError> {
+            if let Some(on_progress) = on_progress {
+                on_progress(1, 1);
+            }
             self.download_targets
                 .lock()
                 .unwrap()
@@ -1062,11 +1201,27 @@ mod tests {
         async fn delete(&mut self, _path: &str) -> Result<(), ProviderError> {
             Ok(())
         }
-        async fn rmdir(&mut self, _path: &str) -> Result<(), ProviderError> {
+        async fn rmdir(&mut self, path: &str) -> Result<(), ProviderError> {
+            self.purged.lock().unwrap().push(format!("rmdir:{path}"));
             Ok(())
         }
-        async fn rmdir_recursive(&mut self, _path: &str) -> Result<(), ProviderError> {
+        async fn rmdir_recursive(&mut self, path: &str) -> Result<(), ProviderError> {
+            self.purged
+                .lock()
+                .unwrap()
+                .push(format!("rmdir_recursive:{path}"));
             Ok(())
+        }
+        async fn rmdir_with_identity(
+            &mut self,
+            path: &str,
+            recursive: bool,
+            identity: Option<&str>,
+        ) -> Result<(), ProviderError> {
+            self.purged.lock().unwrap().push(format!(
+                "rmdir_with_identity:{path}:{recursive}:{identity:?}"
+            ));
+            Err(ProviderError::Other("refused by the inner provider".into()))
         }
         async fn rename(&mut self, _from: &str, _to: &str) -> Result<(), ProviderError> {
             Ok(())
@@ -1101,6 +1256,37 @@ mod tests {
         }
     }
 
+    /// CodeRabbit CLI on #1745: the identity-checked removal reaches the
+    /// inner provider with its three arguments, and the inner answer comes
+    /// back as is; the plain removals are never called in its place.
+    #[tokio::test]
+    async fn an_identity_checked_removal_is_forwarded_to_the_inner_provider() {
+        for recursive in [false, true] {
+            let purged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let inner = RecordingProvider {
+                content: Vec::new(),
+                download_targets: std::sync::Mutex::new(Vec::new()),
+                trash_note: None,
+                purge_live: false,
+                purged: purged.clone(),
+            };
+            let mut provider = CompressOverlayProvider::new(Box::new(inner), 3);
+            let outcome = provider
+                .rmdir_with_identity("/data/run", recursive, Some("ID-1"))
+                .await;
+            assert!(
+                matches!(&outcome, Err(ProviderError::Other(m)) if m == "refused by the inner provider"),
+                "{outcome:?}"
+            );
+            assert_eq!(
+                *purged.lock().unwrap(),
+                vec![format!(
+                    "rmdir_with_identity:/data/run:{recursive}:Some(\"ID-1\")"
+                )]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_download_stages_its_wire_on_disk_not_in_the_temporary_folder() {
         let payload = b"decompress me on disk, not in a tmpfs";
@@ -1131,5 +1317,105 @@ mod tests {
         let targets = inner.download_targets.lock().unwrap();
         assert_eq!(targets.len(), 1, "one staged download: {targets:?}");
         assert_on_disk_scratch(std::path::Path::new(&targets[0]));
+    }
+
+    /// What a cut upload leaves, at every place it can be cut, is refused by both
+    /// reads with the way out, and the file that was there stays whole. Passed
+    /// through, it took its place; refused half way, it left it cut.
+    #[tokio::test]
+    async fn an_object_its_upload_was_cut_in_is_refused_by_every_read() {
+        let photo = wire_for("photo.jpg", &b"not compressed again".repeat(50));
+        let notes = wire_for("notes.txt", &b"a line that repeats itself\n".repeat(4000));
+        assert_eq!((photo[4], notes[4]), (MODE_STORED, MODE_ZSTD), "setup");
+        for (name, wire) in [("photo.jpg", photo), ("notes.txt", notes)] {
+            let header = COMPRESS_HEADER_LEN;
+            for kept in [
+                4,
+                5,
+                header - 1,
+                header,
+                header + 1,
+                header + 4,
+                wire.len() / 2,
+                wire.len() - 1,
+                wire.len(),
+            ] {
+                let inner = RecordingProvider {
+                    content: wire[..kept].to_vec(),
+                    download_targets: std::sync::Mutex::new(Vec::new()),
+                    trash_note: None,
+                    purge_live: false,
+                    purged: Default::default(),
+                };
+                let mut provider = CompressOverlayProvider::new(Box::new(inner), 3);
+                let dir = tempfile::tempdir().unwrap();
+                let local = dir.path().join(name);
+                let path = local.to_str().unwrap();
+                std::fs::write(&local, b"the file that was there").unwrap();
+                let streamed = provider.download(name, path, None).await;
+                let in_memory = provider.download_to_bytes(name).await;
+                let case = format!("{name}, {kept} of {} bytes", wire.len());
+                let left = std::fs::read_dir(dir.path()).unwrap().count();
+                assert_eq!(left, 1, "{case}: a temporary stayed");
+                if kept == wire.len() {
+                    streamed.unwrap();
+                    assert_eq!(std::fs::read(&local).unwrap(), in_memory.unwrap(), "{case}");
+                    continue;
+                }
+                let there = std::fs::read(&local).unwrap();
+                assert_eq!(there, b"the file that was there", "{case}");
+                for (read, error) in [("file", streamed.err()), ("memory", in_memory.err())] {
+                    let error = error.map(|e| e.to_string()).unwrap_or_default();
+                    assert!(
+                        error.contains("its upload was cut") && error.contains("Save the file"),
+                        "{case}, to {read}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A sync says what it saw at the destination, and a file saved while the wire
+    /// arrives stays whole: the overlay puts its file there only then. A download
+    /// nobody compared replaces it as always.
+    #[tokio::test]
+    async fn a_file_saved_while_the_wire_arrives_is_kept_for_a_sync_only() {
+        use crate::providers::seen_local::{expect, SeenLocal, CHANGED};
+        for compared in [true, false] {
+            let payload = b"from the server";
+            let mut wire = make_header(MODE_STORED, payload.len() as u64);
+            wire.extend_from_slice(payload);
+            let inner = RecordingProvider {
+                content: wire,
+                download_targets: std::sync::Mutex::new(Vec::new()),
+                trash_note: None,
+                purge_live: false,
+                purged: Default::default(),
+            };
+            let mut provider = CompressOverlayProvider::new(Box::new(inner), 3);
+            let dir = tempfile::tempdir().unwrap();
+            let local = dir.path().join("out.txt");
+            std::fs::write(&local, b"old").unwrap();
+            let _held = compared.then(|| expect(&local, SeenLocal::now(&local)));
+            let saved = local.clone();
+            let outcome = provider
+                .download(
+                    "/docs/out.txt",
+                    local.to_str().unwrap(),
+                    Some(Box::new(move |_, _| {
+                        std::fs::write(&saved, b"saved by the user").unwrap();
+                    })),
+                )
+                .await;
+            let now = std::fs::read(&local).unwrap();
+            if compared {
+                let kept = outcome.expect_err("the saved file was replaced");
+                assert!(kept.to_string().contains(CHANGED), "{kept}");
+                assert_eq!(now, b"saved by the user");
+            } else {
+                outcome.unwrap();
+                assert_eq!(now, payload);
+            }
+        }
     }
 }

@@ -45,7 +45,7 @@
 
 ## 1. Architecture Overview
 
-AeroFTP uses a trait-based abstraction layer that decouples protocol-specific logic from the application. All storage backends implement the same `StorageProvider` trait, enabling uniform file operations across FTP, SFTP, WebDAV, S3, and the cloud APIs. The `ProviderType` enum also contains internal/local adapters, so its variant count is not a product-provider count. Use the generated [provider inventory](PROVIDER-INVENTORY.json) for the seven transport protocols and 26 native integrations; inspect `providers/types.rs` for the full enum.
+AeroFTP uses a trait-based abstraction layer that decouples protocol-specific logic from the application. All storage backends implement the same `StorageProvider` trait, enabling uniform file operations across FTP, SFTP, WebDAV, S3, and the cloud APIs. The `ProviderType` enum also contains internal/local adapters, so its variant count is not a product-provider count. Use the generated [provider inventory](PROVIDER-INVENTORY.json) for the eight transport protocols (FTP, FTPS, SFTP, SCP, WebDAV, S3, Azure Blob, OpenStack Swift) and 27 native integrations; inspect `providers/types.rs` for the full enum.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -98,6 +98,7 @@ src-tauri/src/providers/
 ├── filelu.rs               # FileLu API
 ├── koofr.rs                # Koofr REST API
 ├── drime_cloud.rs          # Drime API
+├── dosya.rs                # Dosya REST API
 ├── opendrive.rs            # OpenDrive REST API
 ├── yandex_disk.rs          # Yandex Disk REST API
 ├── b2.rs                   # Backblaze B2 native API
@@ -142,6 +143,7 @@ is opt-in through the trait; see [PROVIDER-BULK-TRANSFERS.md](PROVIDER-BULK-TRAN
 | FileLu | `filelu.rs` | ~1,500 | API Key | REST |
 | Koofr | `koofr.rs` | ~1,750 | App Password (HTTP Basic) or OAuth2 Bearer | REST |
 | Drime | `drime_cloud.rs` | ~1,600 | Bearer Token | REST |
+| Dosya | `dosya.rs` | ~2,800 | API key (Bearer) | REST |
 | OpenDrive | `opendrive.rs` | ~2,600 | Session login (user/pass) | REST |
 | Yandex Disk | `yandex_disk.rs` | ~2,100 | OAuth2 token (`Authorization: OAuth`) | REST |
 | Backblaze B2 | `b2.rs` | - | B2 native (account auth) | REST |
@@ -1637,10 +1639,11 @@ async fn my_provider_connect(/* params */) -> Result<(), String> { ... }
 ### Step 6: Frontend Integration
 
 1. Add to `ProviderType` enum in TypeScript
-2. Add provider card to `ProtocolSelector.tsx` or `ProviderSelector.tsx`
-3. Add connection form fields
-4. Add i18n keys (`protocol.myProvider`, `protocol.myProviderDesc`)
-5. Run `npm run i18n:sync` to propagate to 47 languages
+2. For a cloud provider, add its entry to `CLOUD_SERVICES` in `src/components/IntroHub/discoverData.ts` (grid view) and to `PROVIDER_CATALOG` in `src/components/providerCatalog.ts` (list view). `ProtocolSelector.tsx` is shown only while editing an FTP, FTPS, SFTP or SCP profile, so a card there does not appear in Add Service.
+3. Map the card id to its description key in `DISCOVER_DESC_KEYS` (same file as `CLOUD_SERVICES`). Without it the card shows its English description in every language; `discoverData.test.ts` fails for a card with no mapping or a mapping to a missing key.
+4. Add connection form fields
+5. Add i18n keys (`protocol.myProvider`, `protocol.myProviderDesc`, and the card description key from step 3)
+6. Run `npm run i18n:sync` to propagate to 47 languages, then translate every new key in all of them
 
 ### Step 7: Test
 
@@ -1735,8 +1738,8 @@ mod tests {
 
 | Crate | Version | Purpose | Pin Note |
 |-------|---------|---------|----------|
-| `suppaftp` | **=12.2.1** | FTP/FTPS | **PINNED** (exact), and patched to a fork commit (v12.2.1 plus `buffered_reply_bytes()`); the exit condition and upstream status are in the `[patch.crates-io]` comment of `src-tauri/Cargo.toml` |
-| `russh` / `russh-sftp` | 0.64.1 / 2.4.0 | SSH/SFTP | Resolved versions in the v4.2.5 Cargo.lock |
+| `suppaftp` | **=13.1.0** | FTP/FTPS | **PINNED** (exact), and patched to a fork commit (v13.1.0 plus `buffered_reply_bytes()`); the exit condition and upstream status are in the `[patch.crates-io]` comment of `src-tauri/Cargo.toml` |
+| `russh` / `russh-sftp` | 0.66.1 / 4.0.0 | SSH/SFTP | Resolved versions in the v4.2.9 Cargo.lock |
 | `quick-xml` | 0.42 | XML parsing (WebDAV, S3, Azure) | |
 | `oauth2` | 5 | OAuth2 PKCE flow | |
 | `hmac` / `sha1` / `sha2` | >=0.1 | HMAC signing (OAuth1, Azure, S3) | |
@@ -1791,7 +1794,7 @@ AeroFTP implements S3 signing manually (SigV4) instead of using `aws-sdk-s3` bec
 
 ### Platform
 
-13. **suppaftp exact pin**: An earlier 8.0.2 build used Unix-only `std::os::fd::AsFd`, so the dependency was exact-pinned, and the exact pin stays to gate unreviewed upgrades. It is now `=12.2.1`, resolved through a `[patch.crates-io]` fork commit that adds one method; delete the patch when an upstream release exposes the same readiness.
+13. **suppaftp exact pin**: An earlier 8.0.2 build used Unix-only `std::os::fd::AsFd`, so the dependency was exact-pinned, and the exact pin stays to gate unreviewed upgrades. It is now `=13.1.0`, resolved through a `[patch.crates-io]` fork commit that adds one method; delete the patch when an upstream release exposes the same readiness.
 
 14. **SFTP symlink detection**: NAS devices (Synology, WD MyCloud) create symlinks for shared folders. `list()` must follow symlinks via `sftp.metadata()` to detect if target is a directory.
 

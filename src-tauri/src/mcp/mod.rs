@@ -159,7 +159,9 @@ fn safe_profile_record(p: &serde_json::Value) -> serde_json::Value {
         "protocol": p.get("protocol").and_then(|v| v.as_str()).unwrap_or(""),
         "host": p.get("host").and_then(|v| v.as_str()).unwrap_or(""),
         "port": p.get("port").and_then(|v| v.as_u64()).unwrap_or(0),
-        "username": p.get("username").and_then(|v| v.as_str()).unwrap_or(""),
+        // The name to show, read while the options that tell a Telnyx profile
+        // are still here: its API key can be saved as the user name.
+        "username": crate::bridge_shared::shown_profile_username(p),
         "initialPath": p.get("initialPath").and_then(|v| v.as_str()).unwrap_or("/"),
         "providerId": p.get("providerId").and_then(|v| v.as_str()).unwrap_or(""),
         // G27: the two DERIVED values, not the raw `aeroCryptOverlay`
@@ -175,6 +177,9 @@ fn safe_profile_record(p: &serde_json::Value) -> serde_json::Value {
         // The options choose the destination too: their digest, so the
         // connection identity of a rebuilt profile is the full one's.
         "destination": crate::ai_core::credential_provider::profile_destination(p),
+        // Where the connection opens, from fields this record drops (the
+        // Jianguoyun `dav` answer, the crypt binding).
+        "startFolder": crate::profile_loader::profile_start_folder(p),
     })
 }
 
@@ -224,5 +229,107 @@ mod tests {
         assert!(!full.destination.is_empty());
         assert_eq!(rebuilt.destination, full.destination);
         assert!(!record.to_string().contains("sentinel-bucket"), "{record}");
+    }
+
+    /// The safe record drops the Jianguoyun `dav` answer but keeps the start
+    /// folder it chooses: an approval computed from the record names the
+    /// folder the pool opens, so an answer that moves it is seen as a change.
+    #[test]
+    fn the_safe_record_keeps_the_start_folder_the_dav_answer_chooses() {
+        let profile = |answer: &str| {
+            json!({"id": "j", "name": "jg", "protocol": "webdav", "providerId": "jianguoyun",
+                "host": "https://dav.jianguoyun.com/dav", "username": "a@b.c",
+                "initialPath": "/dav/", crate::jianguoyun_dav_folder::FIELD: answer})
+        };
+        let identity = |answer: &str| {
+            let full = profile(answer);
+            let rebuilt = crate::ai_core::credential_provider::ServerProfile::from_safe_record(
+                &super::safe_profile_record(&full),
+            )
+            .expect("profile");
+            assert_eq!(
+                rebuilt.connection_identity(),
+                crate::ai_core::credential_provider::profile_identity(&full).unwrap()
+            );
+            rebuilt.connection_identity()
+        };
+        assert_ne!(identity("present"), identity("absent"));
+        // A saved or imported profile that carries a `startFolder` of its own
+        // does not choose the identity's start folder: it is derived.
+        let mut forged = profile("present");
+        forged["startFolder"] = json!("/");
+        let raw = crate::ai_core::credential_provider::ServerProfile::from_profile_json(&forged)
+            .expect("profile");
+        assert_eq!(raw.start_folder, "/dav/");
+        assert_eq!(
+            crate::ai_core::credential_provider::profile_identity(&forged),
+            crate::ai_core::credential_provider::profile_identity(&profile("present"))
+        );
+    }
+
+    /// The record writes a default for a field the saved profile leaves out,
+    /// so a call approved from the list was refused as changed. The profile
+    /// is the same one; a start folder or a preset set since is not.
+    #[test]
+    fn the_safe_record_of_a_profile_with_fields_left_out_keeps_its_identity() {
+        use crate::ai_core::credential_provider::{profile_identity, ServerProfile};
+        let saved = json!({"id": "p", "name": "plain", "host": "h.example.com"});
+        let approved = ServerProfile::from_safe_record(&super::safe_profile_record(&saved))
+            .expect("profile")
+            .connection_identity();
+        assert_eq!(Some(&approved), profile_identity(&saved).as_ref());
+        for (field, value) in [
+            ("initialPath", "/other"),
+            ("providerId", "aruba-ftp"),
+            ("protocol", "sftp"),
+        ] {
+            let mut edited = saved.clone();
+            edited[field] = json!(value);
+            assert_ne!(
+                Some(&approved),
+                profile_identity(&edited).as_ref(),
+                "{field}"
+            );
+        }
+    }
+
+    /// The safe record is what `aeroftp://profiles` hands an MCP client. A
+    /// Telnyx profile saved with its API key as the user name, its address
+    /// only in the endpoint option, travels with the key's label. The profile
+    /// rebuilt from the record keeps the identity of the saved one, so a call
+    /// approved for it still runs, and another key is another identity.
+    #[test]
+    fn the_safe_record_never_carries_a_telnyx_key() {
+        use crate::ai_core::credential_provider::{
+            approved_target_unchanged, profile_identity, ServerProfile,
+        };
+        let profile = |key: &str| {
+            json!({"id": "t", "name": "telnyx", "protocol": "s3", "host": "",
+                "providerId": "custom-s3", "username": key,
+                "options": {"endpoint": "https://us-central-1.telnyxcloudstorage.com"}})
+        };
+        let saved = profile("KEY123");
+        let record = super::safe_profile_record(&saved);
+        assert_eq!(
+            record["username"],
+            json!(crate::bridge_shared::telnyx_profile_label("KEY123"))
+        );
+        assert!(!record.to_string().contains("KEY123"), "{record}");
+        let approved = ServerProfile::from_safe_record(&record)
+            .expect("profile")
+            .connection_identity();
+        assert!(!approved.contains("KEY123"), "{approved}");
+        assert!(approved_target_unchanged(
+            "telnyx",
+            Some(&approved),
+            profile_identity(&saved).as_deref()
+        )
+        .is_ok());
+        assert!(approved_target_unchanged(
+            "telnyx",
+            Some(&approved),
+            profile_identity(&profile("KEY124")).as_deref()
+        )
+        .is_err());
     }
 }

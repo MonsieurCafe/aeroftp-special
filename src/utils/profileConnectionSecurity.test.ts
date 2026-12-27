@@ -103,6 +103,7 @@ describe('security options in the normal GUI connection payload', () => {
             cloudConfig: { remote_folder: null },
             cloudS3Location: { endpoint: null, signingRegion: undefined },
             cloudFilenApiKey: null,
+            cloudPasswordStaysInRust: false,
             scpFallbackConnectParam,
             connectTlsMode,
             webdavConnectBasePath,
@@ -150,23 +151,39 @@ describe('security options in the normal GUI connection payload', () => {
         expect(result.providerParams.endpoint).toBe('http://minio.example.test:9000');
     });
 
-    it.each([
-        ['verify_cert', false],
-        ['verifyCert', 'false'],
-    ] as const)('returns the warning indicator for %s', async (key, value) => {
-        const start = app.indexOf('connectionSecurity={isConnected ?');
-        const expressionStart = app.indexOf('isConnected ?', start);
-        const end = app.indexOf('\n            secureProtocol=', expressionStart);
-        const expression = app.slice(expressionStart, end).trim().replace(/\}$/, '');
-        const { code } = await transformWithOxc(`const result = ${expression};`, 'connection-security.ts');
-        for (const protocol of ['ftp', 'ftps']) {
-            const result = new Function('isConnected', 'liveConnectionParams', 'loadedCertificateCheck', `${code}\nreturn result;`)(
-                true,
-                { protocol, options: { [key]: value } },
-                loadedCertificateCheck,
-            );
-            expect(result).toBe('warning');
-        }
+    it('sends use_saved_credential and skips the Filen key read when the password stays in Rust', async () => {
+        const buildEnd = app.indexOf('\n  const refreshGitHubContext', buildStart);
+        if (buildEnd < 0) throw new Error('Missing full provider builder boundary');
+        const { code: builderCode } = await transformWithOxc(app.slice(buildStart, buildEnd), 'full-provider-builder-saved-credential.ts');
+        const invoke = vi.fn(async (command: string) => command === 'get_credential' ? 'stored-filen-key' : undefined);
+        const context = {
+            useLatestCallback: (fn: unknown) => fn,
+            normalizeProviderConnectionParams: (params: unknown) => params,
+            ConnectScope,
+            invoke,
+            resolveProfileS3Location,
+            connectTlsMode,
+            webdavConnectBasePath,
+            loadedCertificateCheck,
+            loadedOption,
+            loadedOptionOn,
+            scpFallbackConnectParam,
+        };
+        const { buildProviderParams } = new Function(...Object.keys(context), `${builderCode}\nreturn { buildProviderParams };`)(...Object.values(context)) as {
+            buildProviderParams: (params: Record<string, unknown>, initialPath: null) => Promise<{ providerParams: Record<string, unknown> }>;
+        };
+        const saved = {
+            protocol: 'filen', providerId: 'filen', savedServerId: 'profile-1',
+            server: 'filen.example.test', port: 443, username: 'user', password: '',
+            useSavedCredential: true, options: {},
+        };
+        const built = await buildProviderParams(saved, null);
+        expect(built.providerParams).toMatchObject({ use_saved_credential: true, password: '', profile_id: 'profile-1', filen_api_key: null });
+        expect(invoke.mock.calls.map(([command]) => command)).not.toContain('get_credential');
+        // Without the flag the page still reads the key itself.
+        const plain = await buildProviderParams({ ...saved, useSavedCredential: false, password: 'typed' }, null);
+        expect(plain.providerParams).toMatchObject({ use_saved_credential: false, password: 'typed', filen_api_key: 'stored-filen-key' });
+        expect(invoke).toHaveBeenCalledWith('get_credential', { account: 'filen_api_key_profile-1' });
     });
 
     it.each([

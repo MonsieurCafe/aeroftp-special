@@ -395,6 +395,7 @@ pub struct InternxtProvider {
     config: InternxtConfig,
     client: reqwest::Client,
     connected: bool,
+    account_id: Option<String>,
     /// JWT Bearer token for /drive/* endpoints (SecretString for memory zeroization)
     token: SecretString,
     /// Decrypted BIP39 mnemonic: never sent to frontend (SecretString for memory zeroization)
@@ -473,6 +474,7 @@ impl InternxtProvider {
             config,
             client,
             connected: false,
+            account_id: None,
             token: SecretString::from(String::new()),
             mnemonic: SecretString::from(String::new()),
             bucket: String::new(),
@@ -1434,6 +1436,7 @@ impl InternxtProvider {
         self.current_folder_id = self.root_folder_id.clone();
         self.basic_auth =
             Self::compute_basic_auth(&access_data.user.bridge_user, &access_data.user.user_id);
+        self.apply_access_user(&access_data.user);
 
         self.dir_cache_insert(
             "/".to_string(),
@@ -1461,16 +1464,25 @@ impl InternxtProvider {
                         self.current_folder_id = uuid;
                     }
                     Err(e) => {
-                        internxt_log(&format!(
-                            "[WEB AUTH] Initial path '{}' not found, staying at root: {}",
-                            initial, e
-                        ));
+                        let _ = self.disconnect().await;
+                        return Err(super::start_folder_error(&normalized, e));
                     }
                 }
             }
         }
 
         Ok(())
+    }
+}
+
+impl InternxtProvider {
+    fn apply_access_user(&mut self, user: &AccessUser) {
+        let stable_id = if user.uuid.trim().is_empty() {
+            &user.user_id
+        } else {
+            &user.uuid
+        };
+        self.account_id = (!stable_id.trim().is_empty()).then(|| stable_id.clone());
     }
 }
 
@@ -1491,10 +1503,21 @@ impl StorageProvider for InternxtProvider {
     }
 
     fn account_email(&self) -> Option<String> {
-        Some(self.config.email.clone())
+        self.connected.then(|| self.config.email.clone())
+    }
+
+    fn sync_namespace_identity(&self) -> Option<String> {
+        let account_id = self
+            .account_id
+            .as_deref()
+            .filter(|account_id| !account_id.trim().is_empty())?;
+        self.connected
+            .then(|| serde_json::json!(["internxt", account_id]).to_string())
     }
 
     async fn connect(&mut self) -> Result<(), ProviderError> {
+        self.connected = false;
+        self.account_id = None;
         let email = self.config.email.clone();
         // INT-023: use expose_secret() inline, avoid storing password in a plain String
         // TODO: integrate `zeroize` crate for any unavoidable intermediate Strings
@@ -1670,6 +1693,7 @@ impl StorageProvider for InternxtProvider {
         self.current_folder_id = self.root_folder_id.clone();
         self.basic_auth =
             Self::compute_basic_auth(&access_data.user.bridge_user, &access_data.user.user_id);
+        self.apply_access_user(&access_data.user);
 
         // Cache root
         self.dir_cache_insert(
@@ -1701,10 +1725,8 @@ impl StorageProvider for InternxtProvider {
                         self.current_folder_id = uuid;
                     }
                     Err(e) => {
-                        internxt_log(&format!(
-                            "[CONNECT] Initial path '{}' not found, staying at root: {}",
-                            initial, e
-                        ));
+                        let _ = self.disconnect().await;
+                        return Err(super::start_folder_error(&normalized, e));
                     }
                 }
             }
@@ -1715,6 +1737,7 @@ impl StorageProvider for InternxtProvider {
 
     async fn disconnect(&mut self) -> Result<(), ProviderError> {
         self.connected = false;
+        self.account_id = None;
         // SecretString: replace with empty, old value is zeroized on drop
         self.token = SecretString::from(String::new());
         self.mnemonic = SecretString::from(String::new());
@@ -1928,7 +1951,10 @@ impl StorageProvider for InternxtProvider {
             let atomic = super::atomic_write::AtomicFile::new(local_path)
                 .await
                 .map_err(|e| ProviderError::Other(format!("Failed to create file: {}", e)))?;
-            atomic.commit().await.ok();
+            atomic
+                .commit()
+                .await
+                .map_err(|e| ProviderError::Other(format!("Failed to finalize download: {}", e)))?;
             return Ok(());
         }
 
@@ -1945,10 +1971,14 @@ impl StorageProvider for InternxtProvider {
             &bucket_info.index,
         )?;
 
-        // Single-shard download. Multi-shard files (very large, typically >5GB) would need
-        // sequential shard download and concatenation. Not implemented yet.
-        // TODO: Multi-shard download support for very large files
-        let shard = &bucket_info.shards[0];
+        // A file stored in several parts cannot be put together yet: the first
+        // one alone would pass for the whole file.
+        let [shard] = bucket_info.shards.as_slice() else {
+            return Err(ProviderError::NotSupported(format!(
+                "{filename} is stored in {} parts on Internxt, and AeroFTP can only download files stored in one",
+                bucket_info.shards.len()
+            )));
+        };
         let dl_resp = self.send_retryable(self.client.get(&shard.url)).await?;
 
         if !dl_resp.status().is_success() {
@@ -1969,6 +1999,13 @@ impl StorageProvider for InternxtProvider {
 
         // Decrypt
         let decrypted = Self::decrypt_file_content(&encrypted_data, &key, &iv)?;
+        if decrypted.len() as i64 != bucket_info.size {
+            return Err(ProviderError::TransferFailed(format!(
+                "Internxt sent {} bytes of {filename}, which holds {}: nothing was written",
+                decrypted.len(),
+                bucket_info.size
+            )));
+        }
 
         // Write to file atomically
         let mut atomic = super::atomic_write::AtomicFile::new(local_path)
@@ -2178,9 +2215,15 @@ impl StorageProvider for InternxtProvider {
             ));
         }
         let (name, ext) = Self::split_name_ext(&filename);
-        self.create_file_meta(Some(&finish_data.id), &parent_uuid, &name, &ext, plain_size)
-            .await
-            .map_err(Self::annotate_stored_create_meta)?;
+        super::copy_stop::finish_anyway(self.create_file_meta(
+            Some(&finish_data.id),
+            &parent_uuid,
+            &name,
+            &ext,
+            plain_size,
+        ))
+        .await
+        .map_err(Self::annotate_stored_create_meta)?;
 
         progress.complete();
         internxt_log(&format!("Uploaded {} OK", filename));
@@ -4401,6 +4444,57 @@ mod tests {
         InternxtProvider::new(config)
     }
 
+    fn connect_account_for_test(provider: &mut InternxtProvider, uuid: &str, user_id: &str) {
+        provider.connected = true;
+        let user: AccessUser = serde_json::from_value(serde_json::json!({
+            "uuid": uuid,
+            "userId": user_id
+        }))
+        .unwrap();
+        provider.apply_access_user(&user);
+    }
+
+    #[tokio::test]
+    async fn internxt_identity_prefers_uuid_and_never_uses_email() {
+        let mut provider = test_provider();
+        assert!(provider.sync_namespace_identity().is_none());
+        assert!(provider.account_email().is_none());
+
+        connect_account_for_test(&mut provider, "uuid-a", "user-a");
+        let stable = serde_json::json!(["internxt", "uuid-a"]).to_string();
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+        assert!(!stable.contains("alice@example.com"));
+
+        connect_account_for_test(&mut provider, "uuid-a", "user-a");
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+        connect_account_for_test(&mut provider, "uuid-b", "user-a");
+        assert_ne!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+
+        connect_account_for_test(&mut provider, "", "fallback-user");
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(
+                serde_json::json!(["internxt", "fallback-user"])
+                    .to_string()
+                    .as_str()
+            )
+        );
+
+        provider.disconnect().await.unwrap();
+        assert!(provider.account_id.is_none());
+        assert!(provider.account_email().is_none());
+        assert!(provider.sync_namespace_identity().is_none());
+    }
+
     #[test]
     fn normalize_path_resolves_dotdot_and_collapses_duplicates() {
         assert_eq!(InternxtProvider::normalize_path(""), "/");
@@ -4781,6 +4875,20 @@ mod tests {
             ("/drive/auth/login", login),
             ("/drive/auth/cli/login/access", cli),
             ("/drive/auth/login/access", web),
+            // The root holds the folder `target` alone.
+            (
+                "/drive/folders/v2/content/R/folders",
+                (
+                    200,
+                    content_page(
+                        "folders",
+                        serde_json::json!([{"uuid": "T", "plainName": "target"}]),
+                        None,
+                    )
+                    .to_string(),
+                    None,
+                ),
+            ),
         ]));
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let seen = Arc::clone(&requests);
@@ -4859,6 +4967,41 @@ mod tests {
                 "POST /drive/auth/login/access",
             ]
         );
+    }
+
+    /// Requested 265: a missing start folder connected at the root without a
+    /// word, and the next write went there. Both logins open it: the CLI one
+    /// and the web one a plan without CLI access falls back to.
+    #[tokio::test]
+    async fn a_start_folder_that_does_not_open_refuses_the_connect() {
+        let mnemonic = ["abandon"; 11].join(" ") + " about";
+        let access = serde_json::json!({
+            "token": "t",
+            "newToken": "nt",
+            "user": {
+                "email": "alice@example.com",
+                "userId": "u1",
+                "mnemonic": InternxtProvider::encrypt_text_with_key(&mnemonic, "pw").unwrap(),
+                "rootFolderId": "R",
+                "bucket": "b1",
+                "bridgeUser": "alice@example.com",
+                "uuid": "user-uuid",
+            },
+        })
+        .to_string();
+        for (login, cli) in [("CLI", (200, access.as_str())), ("web", TIER_402)] {
+            let (mut provider, _) = provider_on_login_server(cli, (200, &access)).await;
+            provider.config.initial_path = Some("/target".into());
+            let opened = provider.connect().await;
+            assert!(opened.is_ok(), "setup, {login} login: {opened:?}");
+            assert_eq!(provider.current_folder_id, "T", "setup, {login} login");
+
+            let (mut provider, _) = provider_on_login_server(cli, (200, &access)).await;
+            provider.config.initial_path = Some("/missing".into());
+            let outcome = provider.connect().await;
+            super::super::assert_start_folder_refused(&outcome, &provider, "/missing");
+            assert!(provider.token.expose_secret().is_empty(), "{login} login");
+        }
     }
 
     /// The 402 comes after the credentials were accepted, so a fallback that
@@ -5151,6 +5294,100 @@ mod tests {
                     }
                 }
                 other => panic!("{status}: {other:?}"),
+            }
+        }
+    }
+
+    /// Once the contents are stored, a Stop does not keep the file from being
+    /// published, also when that is refused at first.
+    #[tokio::test]
+    async fn a_stop_after_the_contents_still_publishes_the_file() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let origin = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+        let shard = std::sync::Arc::clone(&origin);
+        let (base, seen) = fixture::serve(move |request, nth| {
+            if request.contains("/files/start") {
+                let url = shard.get().unwrap();
+                let body =
+                    format!(r#"{{"uploads":[{{"index":0,"uuid":"P","url":"{url}/shard"}}]}}"#);
+                return fixture::reply(200, body);
+            }
+            if request.contains("/files/finish") {
+                return fixture::reply(200, r#"{"id":"NEW"}"#);
+            }
+            if request.starts_with("POST /drive/files ") {
+                let status = if nth == 1 { 429 } else { 200 };
+                return fixture::reply(status, r#"{"uuid":"NEW_FILE"}"#);
+            }
+            fixture::reply(200, r#"{"files":[]}"#)
+        })
+        .await;
+        origin.set(base.clone()).unwrap();
+        let mut provider = test_provider();
+        provider.connected = true;
+        provider.root_folder_id = "R".into();
+        provider.bucket = "BUCKET".into();
+        provider.api_base = base.clone();
+        provider.network_base_override = Some(base);
+        let local = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(local.path(), b"newbytes").unwrap();
+        seen.stop_on(Some("POST /drive/files "));
+        let upload = provider.upload(local.path().to_str().unwrap(), "/new.txt", None);
+        stoppable(seen.as_ref(), upload).await.expect("published");
+        assert_eq!(seen.count("POST /drive/files "), 2);
+    }
+
+    /// A file in several parts, or one that arrives short, never takes the
+    /// place of the local copy; a whole one does.
+    #[tokio::test]
+    async fn a_download_that_is_not_the_whole_file_leaves_the_local_copy() {
+        use crate::providers::copy_stop::fixture;
+        for (parts, size, whole) in [(1, 8, true), (2, 16, false), (1, 9, false), (0, 0, true)] {
+            let origin = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+            let shard = std::sync::Arc::clone(&origin);
+            let (base, _seen) = fixture::serve(move |request, _| {
+                if request.contains("/info ") {
+                    let url = shard.get().unwrap();
+                    let shards: Vec<_> = (0..parts)
+                        .map(|index| serde_json::json!({"index": index, "hash": "h", "url": format!("{url}/shard")}))
+                        .collect();
+                    let info = serde_json::json!({"index": "ab".repeat(32), "size": size, "shards": shards});
+                    return fixture::reply(200, info.to_string());
+                }
+                if request.contains("/shard ") {
+                    return fixture::reply(200, "8 bytes!");
+                }
+                let file = serde_json::json!({"uuid": "F", "fileId": "ID", "bucket": "b0", "plainName": "big", "type": "bin", "size": size.to_string()});
+                fixture::reply(200, serde_json::json!({"files": [file]}).to_string())
+            })
+            .await;
+            origin.set(base.clone()).unwrap();
+            let mut provider = test_provider();
+            provider.connected = true;
+            provider.root_folder_id = "R".into();
+            provider.api_base = base.clone();
+            provider.network_base_override = Some(base);
+            let dir = tempfile::tempdir().unwrap();
+            let local = dir.path().join("big.bin");
+            std::fs::write(&local, b"the local copy").unwrap();
+            let result = provider
+                .download("/big.bin", local.to_str().unwrap(), None)
+                .await;
+            let kept = std::fs::read(&local).unwrap() == b"the local copy";
+            assert_eq!(
+                (result.is_ok(), kept),
+                (whole, !whole),
+                "{parts} parts: {result:?}"
+            );
+            if size == 0 {
+                // A folder in its place: the empty file cannot be put there.
+                let taken = dir.path().join("taken");
+                std::fs::create_dir(&taken).unwrap();
+                std::fs::write(taken.join("inside"), b"kept").unwrap();
+                let result = provider
+                    .download("/big.bin", taken.to_str().unwrap(), None)
+                    .await;
+                assert!(result.is_err(), "an empty file that was not written");
             }
         }
     }

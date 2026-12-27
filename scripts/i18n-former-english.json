@@ -6,7 +6,7 @@
         "enHash is the SHA-256 of the flattened current en.json. Change English and run --write in the same commit.",
         "A value listed here fails the gate when a locale still equals it and the current English does not."
     ],
-    "enHash": "ee8292c7da546c628cf2cf4387afd5fd1578cb535064c59ada3ddf5c0a4f6fd8",
+    "enHash": "c3af314d6f49a99154fc2dd3f1e7b0b6ef566da14cb5f8c52f997f5d691889cf",
     "former": {
         "about.aiCredits": [
             "AI: Claude Opus 4.5 + support models"
@@ -50,6 +50,9 @@
         "activity.rename_error": [
             "[{location}] Rename failed"
         ],
+        "activity.servercopy_start": [
+            "[Server copy] Copying {source} to {dest} on the server"
+        ],
         "aeroShare.privacy.discovery_both": [
             "n0 DNS + Mainline DHT (default)"
         ],
@@ -73,9 +76,6 @@
         ],
         "aerocryptNative.keyslotsF6Honesty": [
             "Removing a factor stops it opening the vault from now on. It does NOT re-encrypt your data: anyone who already kept a copy of the old vault header AND the removed credential can still open the data they had access to. To fully revoke access, re-encrypt the vault (rotate the Volume Key)."
-        ],
-        "aerocryptNative.markerMissingRestoredBody": [
-            "The remote marker (.aerocrypt.tsv) was missing and was rebuilt from the local keystore. Do not delete it again unless you switch to headerless — deleting it twice and losing the keystore locks you out."
         ],
         "aerocryptNative.noOverlayFound": [
             "No AeroCrypt overlay found in the current remote folder. Switch to \"Create new\" to make one."
@@ -155,56 +155,35 @@
         "aerosync.versionedBackupHint": [
             "Capture the destination copy under this directory before each overwrite or delete."
         ],
-        "ai.apiKeyNotConfigured": [
-            "API key not configured for {{provider}}. Open AI Settings to add one."
-        ],
         "ai.batch.pendingApprovalCount": [
             "{count} tool call(s) pending approval"
-        ],
-        "ai.codeContext": [
-            "Regarding this code from `{{file}}`:"
-        ],
-        "ai.executeApproval": [
-            "I want to execute **{{tool}}**. Approve or cancel:"
-        ],
-        "ai.executionComplete": [
-            "Completed {{count}} steps"
         ],
         "ai.extremeMode.description": [
             "Auto-approve ALL tool calls without confirmation dialogs. Increases multi-step limit from 10 to 50. Available in Cyberpunk theme only."
         ],
-        "ai.maxStepsReached": [
-            "Maximum steps reached ({{max}})"
-        ],
         "ai.mcpClient.networkAccess": [
             "Allow network access (all hosts)"
         ],
-        "ai.multiDiff.applyFiles": [
-            "Apply {{count}} files"
-        ],
-        "ai.multiDiff.filesChanged": [
-            "{{count}} files changed"
-        ],
-        "ai.multiDiff.selected": [
-            "{{selected}} of {{total}} selected"
-        ],
-        "ai.providerNotConfigured": [
-            "Provider not configured for {{provider}}"
-        ],
-        "ai.rag.indexed": [
-            "{{count}} files indexed"
-        ],
-        "ai.rateLimitReached": [
-            "Rate limit reached for {{provider}}. Try again in {{seconds}}s."
-        ],
         "ai.settings.autoRoutingTip": [
             "Tip: Leave as \"Auto (Default)\" to use the model selected in the chat header. Configure specific models only when you want different models for different tasks."
+        ],
+        "ai.settings.displayNamePlaceholder": [
+            "e.g., GPT-4 Turbo"
         ],
         "ai.settings.estimatedTokens": [
             "~{{count}} tokens"
         ],
         "ai.settings.knownModelHint": [
             "Known model — specs auto-filled"
+        ],
+        "ai.settings.maxResponseOrder": [
+            "A limit you set on the model comes first, then this value. If the model has no limit of yours and this value is 4096, Claude and Gemini use the maximum of the model, up to 32000 tokens, but only when reached directly at Anthropic and Google and only if AeroFTP knows that maximum. Otherwise this value applies.",
+            "A limit you set on the model comes first, then this value. If the model has no limit of yours and this value is 4096, Claude and Gemini use the maximum of the model, up to 32000 tokens, but only when reached directly at Anthropic and Google.",
+            "A limit you set on the model comes first, then this value. While this value is 4096, Claude and Gemini use the maximum of the model.",
+            "A limit you set on the model comes first. Claude and Gemini use the maximum of the model; the other providers use this value."
+        ],
+        "ai.settings.modelNamePlaceholder": [
+            "e.g., gpt-4-turbo, gemini-2.0-flash"
         ],
         "ai.settings.modelsAvailable": [
             "{{count}} model(s) available"
@@ -214,9 +193,6 @@
         ],
         "ai.settings.modelsCountLabel": [
             "{{count}} models"
-        ],
-        "ai.settings.modelsDetected": [
-            "{{count}} model(s) detected"
         ],
         "ai.settings.pluginBy": [
             "by {{author}}"
@@ -230,20 +206,8 @@
         "ai.settings.providersEnabled": [
             "{{count}} provider(s) enabled"
         ],
-        "ai.step": [
-            "Step {{current}}/{{max}}"
-        ],
         "ai.thinkingBlock.thoughtFor": [
             "Thought for {{seconds}}s"
-        ],
-        "ai.toolApproval.errorPrefix": [
-            "Error: {{error}}"
-        ],
-        "ai.toolApproval.preview": [
-            "Preview: {{preview}}"
-        ],
-        "ai.toolFailed": [
-            "Tool failed: {{error}}"
         ],
         "archive.filesSummary": [
             "{count} file(s), {size}"
@@ -256,9 +220,6 @@
         ],
         "browser.itemCount": [
             "{count} item(s)"
-        ],
-        "browser.syncPathMismatch": [
-            "Paths are out of sync — navigate to matching folders or disable sync navigation"
         ],
         "cloud.conflictsCount": [
             "{count} conflict(s) need attention"
@@ -288,9 +249,6 @@
         "connection.aerocloudDesc": [
             "Turn any FTP server into your personal cloud with automatic sync"
         ],
-        "connection.connectionNamePlaceholder": [
-            "Connection Name (e.g. My Filen Cloud)"
-        ],
         "connection.convertToMode": [
             "Convert to {{mode}}"
         ],
@@ -302,9 +260,6 @@
         ],
         "connection.jottacloudTokenHelp": [
             "Generate at jottacloud.com → Settings → Security. Token is single-use and expires quickly — paste it immediately after copying"
-        ],
-        "connection.kdriveTokenHelp": [
-            "Generate a token at manager.infomaniak.com → Developer → API Tokens"
         ],
         "connection.manualTotalStorageHint": [
             "Optional. Plan/account cap for backends with no quota API (FTP, S3, WebDAV) or that report only used space (Backblaze B2). The provider's own total always takes precedence."
@@ -332,9 +287,6 @@
             "Google accepts any loopback port. Copy this as the Authorized Redirect URI in your Google Cloud Console.",
             "Recommended: create a \"Desktop app\" OAuth Client ID in Google Cloud Console (no redirect URI needed). If using \"Web application\" type, set the redirect URI to http://127.0.0.1."
         ],
-        "connection.securityEncryption": [
-            "AES-256-GCM encryption with Argon2id key derivation for local storage"
-        ],
         "connection.securityKeyring": [
             "AES-256-GCM encrypted vault — stored locally on your device",
             "OS Keyring storage (libsecret on Linux, Keychain on macOS, Credential Manager on Windows)"
@@ -355,6 +307,12 @@
         ],
         "connection.twoFactorCode": [
             "2FA Code"
+        ],
+        "connection.unstableBody": [
+            "{provider} is not stable yet and the service may be unavailable. Connections can fail through no fault of your own."
+        ],
+        "connection.unstableTitle": [
+            "Experimental provider"
         ],
         "contextMenu.pcloudTrashTitle": [
             "pCloud Trash"
@@ -385,6 +343,12 @@
         ],
         "devtools.editorPanel.noFileSelected": [
             "No file selected for editing"
+        ],
+        "devtools.terminalPanel.commandNotSent": [
+            "Command not sent, the terminal is not open: {command}"
+        ],
+        "devtools.terminalPanel.lineNotEmpty": [
+            "The command was not sent to the terminal. The terminal already holds text you have not submitted. Press Ctrl+C to clear it, then try again. Pressing Enter would run that text."
         ],
         "devtools.title": [
             "DevTools"
@@ -440,9 +404,6 @@
         ],
         "github.pemVaultReady": [
             "PEM key found in vault — ready to connect"
-        ],
-        "introHub.breakdown.noData": [
-            "No protocol data yet — connect at least one server."
         ],
         "introHub.group.chipHint": [
             "Click to filter; right-click to rename or delete"
@@ -540,6 +501,9 @@
         "protocol.aerocloudTooltip": [
             "Turn any FTP server into your personal cloud with automatic sync"
         ],
+        "protocol.allowScpFallbackHint": [
+            "If the server has no SFTP, continue over SCP on the same connection, as WinSCP does."
+        ],
         "protocol.blompTooltip": [
             "Blomp - 40GB free cloud storage powered by OpenStack Swift",
             "Blomp — 40GB free cloud storage powered by OpenStack Swift"
@@ -567,6 +531,7 @@
             "S3-compatible, Pro plan required, 4 regions (EU/CA)"
         ],
         "protocol.discoverPuter": [
+            "Puter cloud storage via WebDAV (25 MB free, no card)",
             "Puter cloud storage via WebDAV (25 MB trial, no card)"
         ],
         "protocol.discoverTabDigital": [
@@ -699,19 +664,6 @@
         "savedServers.relocateMovedCleanupFailed": [
             "Moved \"{name}\" to {user}, but its Proton Drive session could not be removed from this account."
         ],
-        "savedServers.s3Provider": [
-            "{bucket} — {provider}",
-            "{{bucket}} — {{provider}}"
-        ],
-        "savedServers.standardDisplay": [
-            "{{username}}@{{host}}:{{port}}"
-        ],
-        "savedServers.webdavDisplay": [
-            "{{username}}@{{host}}"
-        ],
-        "settings.aerocloudDesc": [
-            "Personal FTP-based cloud sync"
-        ],
         "settings.aerocloudInfo": [
             "Turn any FTP/FTPS server into your personal cloud. Configure sync folders, intervals, and conflict resolution.",
             "Turn any server into your personal cloud. Supports all 20 protocols. Configure sync folders, intervals, and conflict resolution."
@@ -728,9 +680,6 @@
         "settings.bridgeImportDesc": [
             "Import profiles from rclone, WinSCP, or FileZilla"
         ],
-        "settings.cloudProviderDesc": [
-            "Configure cloud storage providers. AeroCloud uses your FTP server, OAuth2 providers need API credentials."
-        ],
         "settings.confirmPassword": [
             "Confirm password"
         ],
@@ -742,6 +691,9 @@
         ],
         "settings.duplicatesSkippedCount": [
             "{count} duplicate(s) skipped"
+        ],
+        "settings.fileAssociationIntegrationStore": [
+            "File types are registered by the Microsoft Store package; change defaults in Windows Settings > Default apps."
         ],
         "settings.fontSizeDesc": [
             "Adjust the interface text size"
@@ -775,6 +727,9 @@
         ],
         "settings.privacyRespect": [
             "AeroFTP respects your privacy. We collect minimal data to improve the application."
+        ],
+        "settings.resumeUnknownS3": [
+            "S3 server that none of your saved profiles uses"
         ],
         "settings.startMinimizedOnAutostartDesc": [
             "Hide the main window on autostart launch. AeroFTP keeps running in the system tray — open it from the tray icon when you need it."
@@ -834,6 +789,9 @@
         "syncPanel.canaryDryRun": [
             "Nothing is transferred: this previews what a full sync would do, computed from the sample (similar to rclone --dry-run)."
         ],
+        "syncPanel.leftOut": [
+            "Not synced, left as they are on both sides: {count}. Each is a symbolic link, or a path that could not be read."
+        ],
         "syncPanel.maniacWarningBody": [
             "No journal. No verification. No retry. Maximum raw speed. If something fails, it's gone. A full verification scan will run after sync completes."
         ],
@@ -883,9 +841,6 @@
         "transfer.crossProfile.subtitle": [
             "Floating panel: queue, log and progress stay visible while it runs."
         ],
-        "transfer.crossProfile.transferHint": [
-            "Keep an eye on Queue, Activity Log and Progress below. This panel stays lightweight on purpose."
-        ],
         "transfer.modeUnavailable": [
             "Transfer mode presets are currently available for FTP/FTPS only"
         ],
@@ -895,8 +850,21 @@
         "transfer.restoredHint": [
             "Restored from a previous session. Reconnect to the same server, then press Retry to re-run."
         ],
+        "transfer.restoredRowsRefused": [
+            "Transfers left by an earlier version and not restored: {count}. The server or account they belong to is not known. The restore itself changed no file, but a transfer that was interrupted may have left an incomplete one: check before you start them again from the file panels.",
+            "Transfers left by an earlier version and not restored: {count}. Their server is not known. No file was changed; start them again from the file panels."
+        ],
+        "transfer.resumeEndedByUnlock": [
+            "The app was locked and unlocked while transfers were being resumed. The remaining ones were not started. Resume them again."
+        ],
+        "transfer.serverCopyObjectsProgress": [
+            "{done}/{total} objects"
+        ],
         "ui.session.transferInProgress": [
             "Transfer in progress — tab switching disabled"
+        ],
+        "update.cliInUse": [
+            "The update did not start because aeroftp-cli is still running. Close the terminal or AI client that uses it, or end aeroftp-cli.exe in Task Manager, then try again."
         ],
         "vault.exportParityHint": [
             "Write a detached .aerovault.rec recovery file from the current data"

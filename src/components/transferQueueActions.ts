@@ -51,6 +51,9 @@ export interface AddItemOptions {
     restored?: boolean;
     /** Folder transfer flag (set at enqueue when known). */
     isFolder?: boolean;
+    /** The account the row belongs to. Without it, the one in the window:
+     *  what a batch adds after its start must carry the one it started for. */
+    account?: number | null;
 }
 
 /** Apply a queue status transition. Kept pure so event-order races can be
@@ -128,19 +131,29 @@ export function stopItems(
     );
 }
 
-/** "Retry all failed": every failed row goes back to pending, except the
- *  rows the user stopped. Returns the new list and the ids requeued. */
-export function retryAllFailed(items: TransferItem[]): { next: TransferItem[]; ids: string[] } {
+/** Whether "Retry all failed" sends this row again: a failed one, not stopped
+ *  by the user, that has an action to repeat. An AeroSync row and one a folder
+ *  transfer added file by file have none: put back to pending, nothing would
+ *  ever start them. */
+export function retriedByRetryAll(item: TransferItem, canRetry: (id: string) => boolean): boolean {
+    return item.status === 'error' && !!item.error && !item.cancelled && canRetry(item.id);
+}
+
+/** "Retry all failed": every row `retriedByRetryAll` names goes back to
+ *  pending. Returns the new list and the ids requeued. */
+export function retryAllFailed(items: TransferItem[], canRetry: (id: string) => boolean): { next: TransferItem[]; ids: string[] } {
     const ids: string[] = [];
     const next = items.map(item => {
-        if (item.status === 'error' && item.error && !item.cancelled) {
+        if (retriedByRetryAll(item, canRetry)) {
             ids.push(item.id);
             return {
                 ...item,
                 status: 'pending' as TransferStatus,
+                restored: false,
                 error: undefined,
                 progress: undefined,
                 startTime: Date.now(),
+                groupStart: undefined,
                 endTime: undefined,
             };
         }
@@ -174,6 +187,7 @@ export function applyItemProgress(
  *  the new rows or after the row settled. Without a registration (folder
  *  batches enqueue their rows lazily, on this very event) it is the pending row
  *  with the same name, path and direction, or `null` to create one.
+ *  A restored row waits for Resume and may refer to a different server.
  *
  *  A registered row is returned without checking it still exists: if the user
  *  removed it between registration and this event, the queue updates are
@@ -181,12 +195,12 @@ export function applyItemProgress(
  *  is deliberate; the transfer itself still runs and is logged. */
 export function rowForFileStart(
     registered: string | undefined,
-    items: ReadonlyArray<Pick<TransferItem, 'id' | 'filename' | 'path' | 'status' | 'type'>>,
+    items: ReadonlyArray<Pick<TransferItem, 'id' | 'filename' | 'path' | 'status' | 'type' | 'restored'>>,
     file: { filename: string; path: string; type: TransferType },
 ): string | null {
     if (registered) return registered;
     const pending = items.find(item =>
-        item.status === 'pending'
+        item.status === 'pending' && !item.restored
         && item.type === file.type
         && item.filename === file.filename
         && item.path === file.path);
@@ -205,6 +219,7 @@ function newQueueRow(entry: AddItemsEntry): TransferItem {
         restored: entry.options?.restored || undefined,
         isFolder: entry.options?.isFolder || undefined,
         isPlannedSync: entry.options?.plannedSync || undefined,
+        account: entry.options?.account,
     };
 }
 
@@ -225,6 +240,48 @@ export function addItem(
 /** Register a complete plan with one state update. */
 export function addItems(items: TransferItem[], entries: AddItemsEntry[]): TransferItem[] {
     return [...items, ...entries.map(newQueueRow)];
+}
+
+/** Files of a folder enter the queue one after the other: a pause this short
+ *  between two rows is still the same group of transfers. */
+const SAME_GROUP_GAP_MS = 10_000;
+
+/** When the latest group of transfers in the queue began, and when it ended
+ *  (`null` while a row waits or runs). Finished groups before it do not count,
+ *  and neither do rows waiting for the user's Start or Resume. */
+export function queueElapsedSpan(
+    items: ReadonlyArray<Pick<TransferItem, 'status' | 'startTime' | 'endTime' | 'restored' | 'groupStart'>>,
+): { startedAt: number | null; endedAt: number | null } {
+    const spans: { start: number; end: number }[] = [];
+    for (const { status, startTime, endTime, restored, groupStart } of items) {
+        // `restored` goes with the Resume: a row still marked never started.
+        if (startTime === undefined || status === 'staged' || restored) continue;
+        spans.push({ start: groupStart ?? startTime, end: isSettled(status) ? endTime ?? startTime : Infinity });
+    }
+    spans.sort((a, b) => a.start - b.start);
+    let startedAt: number | null = null;
+    let end = -Infinity;
+    for (const span of spans) {
+        if (startedAt === null || span.start > end + SAME_GROUP_GAP_MS) startedAt = span.start;
+        end = Math.max(end, span.end);
+    }
+    return { startedAt, endedAt: Number.isFinite(end) ? end : null };
+}
+
+/** The queue without the rows `gone` names. While a group runs, the rows of it
+ *  that stay remember when it began: the first one may be the one that goes.
+ *  `mine`: the rows of the account in the window, which are counted together. */
+export function dropRows(
+    items: TransferItem[],
+    gone: (item: TransferItem) => boolean,
+    mine: (item: TransferItem) => boolean = () => true,
+): TransferItem[] {
+    const { startedAt, endedAt } = queueElapsedSpan(items.filter(mine));
+    const kept = items.filter(item => !gone(item));
+    if (startedAt === null || endedAt !== null) return kept;
+    return kept.map(item => (item.status === 'pending' || item.status === 'transferring') && !item.restored && mine(item)
+        ? { ...item, groupStart: startedAt }
+        : item);
 }
 
 /** The title counter uses a run's complete plan when one is active. Other
@@ -271,7 +328,7 @@ export function startStaged(items: TransferItem[], id: string): TransferItem[] {
  *  the in-memory list (cancellation of the in-flight transfer is the
  *  caller's responsibility via the cancel_flag). */
 export function removeItem(items: TransferItem[], id: string): TransferItem[] {
-    return items.filter(item => item.id !== id);
+    return dropRows(items, item => item.id === id);
 }
 
 /** Move the item identified by `fromId` to `toIndex` (0-based, clamped to
@@ -332,6 +389,15 @@ export function statusCounts(items: TransferItem[]): StatusCounts {
 
 // ---- TQ-7c: startup resume-queue prompt helpers ----
 
+/** Whether a queue row represents work that can be interrupted by quitting
+ *  (actively transferring, or queued by the user; excludes staged entries and
+ *  idle journal-restored entries that have not been retried or resumed). */
+export function isInterruptibleTransfer(
+    item: Pick<TransferItem, 'status' | 'restored'>,
+): boolean {
+    return item.status === 'transferring' || (item.status === 'pending' && !item.restored);
+}
+
 /** Pending items restored from the journal after restart (banner target). */
 export function listRestoredPendingIds(items: ReadonlyArray<TransferItem>): string[] {
     const ids: string[] = [];
@@ -352,7 +418,8 @@ export function clearRestoredFlags(
         if (!item.restored) return item;
         if (only && !only.has(item.id)) return item;
         changed = true;
-        return { ...item, restored: false };
+        // It starts now, not when the app opened: the elapsed time counts from here.
+        return { ...item, restored: false, startTime: Date.now() };
     });
     return changed ? next : items;
 }
@@ -476,13 +543,18 @@ export function createFileBatchDispatcher<E>(options: {
     statusOf: (id: string) => string | undefined;
     /** Auto-start OFF: the first callback sends the whole batch. */
     firstStartRunsAll: boolean;
+    /** Taken at a callback that has to wait for its file; the answer says
+     *  whether that click still counts when its turn comes. */
+    gesture?: () => () => boolean;
+    /** A row whose click no longer counts: it is not sent, and still waits. */
+    expired?: (id: string) => void;
 }): FileBatchDispatcher {
     const index = new Map(options.ids.map((id, i) => [id, i]));
     const fired = { all: !options.firstStartRunsAll };
     // Rows whose file is being sent right now, and rows whose callback came
     // while they were (a same-tick Start, or a Retry pressed mid-batch).
     const inFlight = new Set<string>();
-    const deferred = new Set<string>();
+    const deferred = new Map<string, () => boolean>();
 
     const launch = async (ids: string[], userAction: boolean): Promise<void> => {
         if (ids.length === 0) return;
@@ -498,8 +570,12 @@ export function createFileBatchDispatcher<E>(options: {
             // A file that landed is never sent twice.
             const again = ids.filter(id =>
                 deferred.has(id) && !landed.has(id) && options.statusOf(id) === 'pending');
+            const counts = new Set(again.filter(id => deferred.get(id)!()));
             for (const id of ids) deferred.delete(id);
-            for (const id of again) void launch([id], true);
+            for (const id of again) {
+                if (counts.has(id)) void launch([id], true);
+                else options.expired?.(id);
+            }
         }
     };
 
@@ -522,7 +598,7 @@ export function createFileBatchDispatcher<E>(options: {
                 return;
             }
             if (inFlight.has(id)) {
-                deferred.add(id);
+                deferred.set(id, options.gesture?.() ?? (() => true));
                 return;
             }
             void launch([id], true);

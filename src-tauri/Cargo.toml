@@ -1,6 +1,6 @@
 [package]
 name = "aeroftp"
-version = "4.2.8"
+version = "4.2.9"
 description = "AeroFTP - Fast, Beautiful, Reliable FTP Client"
 authors = ["axpdev"]
 license = "GPL-3.0-or-later"
@@ -155,7 +155,7 @@ tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
-suppaftp = { version = "=12.2.1", features = ["tokio", "tokio-rustls-aws-lc-rs", "deprecated"] }
+suppaftp = { version = "=13.1.0", features = ["tokio", "tokio-rustls-aws-lc-rs", "deprecated"] }
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
 tokio-rustls = "0.26"
 rustls-pki-types = "1"
@@ -172,8 +172,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 portable-pty = "0.9"
 reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-notify = { version = "8", default-features = true }                          # Filesystem watcher (v8 required by debouncer-full 0.6)
-notify-debouncer-full = "0.6"                                               # Debouncer with rename tracking, event dedup, quiet-period batching
+notify = { version = "9", default-features = true }                          # Filesystem watcher (v9 required by debouncer-full 0.8)
+notify-debouncer-full = "0.8"                                               # Debouncer with rename tracking, event dedup, quiet-period batching
 tauri-plugin-single-instance = "2.4.2"
 tauri-plugin-autostart = "2"                                               # Launch on system startup
 tauri-plugin-window-state = "2"
@@ -209,7 +209,7 @@ rand_010 = { package = "rand", version = "0.10" }
 tauri-plugin-shell = "2"
 tauri-plugin-notification = "2.4.0"
 semver = "1.0.28"
-sigstore = { version = "0.14", default-features = false, features = ["verify", "sigstore-trust-root", "native-tls"] }
+sigstore = { version = "0.16", default-features = false, features = ["verify", "sigstore-trust-root", "native-tls"] }
 
 # Secure Credential Storage (v1.3.2 hotfix)
 argon2 = "0.6"
@@ -236,18 +236,37 @@ ring = "0.17.14"
 
 # Box, pCloud, Azure, Filen providers (v1.4.1)
 pbkdf2 = "0.12"
-num-bigint-dig = "0.8"
+num-bigint-dig = { version = "0.8", features = ["zeroize"] }  # mega_native zeroizes RSA key parts; sigstore 0.16 no longer enables this transitively
 uuid = { version = "1", features = ["v4"] }
 mime_guess = "2"
 
 # SFTP Support (Sprint 3 - v1.3.0)
 # SFTP channel writes: see sftp-upload-0byte-bug.md in memory
-russh = { version = "0.65.1", features = ["ring"] }
-russh-sftp = "2.1"
+# 0.67 keeps default features (aws-lc-rs plus the algorithm set). `ring` stays
+# enabled beside them, as on 0.65. cipher-3des and key-dsa stay off: they were
+# already opt-in on 0.65 and are legacy.
+# kex-sntrup is ON: `sntrup761x25519-sha512` is the post-quantum hybrid that
+# OpenSSH 9.0 to 9.8 offer by default (ML-KEM only arrived in 9.9), so without
+# it those servers negotiate classical curve25519. russh places it right after
+# `mlkem768x25519-sha256` in the default order. It pulls `sntrup-kem`
+# `=0.1.0-rc.0` (RustCrypto/KEMs, pinned exactly by russh), a release
+# candidate with no published audit. What the hybrid covers: the session key
+# mixes the X25519 secret, so a weakness in the lattice half cannot make the
+# key weaker than the classical exchange alone. What it does not cover: an
+# implementation defect (a panic or a wrong result) while decapsulating the
+# server's bytes, which happens before the host key is verified; on a
+# failed handshake the connection fails, with no fallback inside it. russh
+# enables `sntrup-kem/force-scalar`, so the AVX2 and NEON `unsafe` paths are
+# compiled out on every target and only the portable scalar path runs, the
+# one RustCrypto's CI tests (x86_64 and big-endian powerpc). The in-process
+# round trip `a_server_offering_only_sntrup761_is_reached` exercises it in
+# our unit suite.
+russh = { version = "0.67.1", features = ["ring", "kex-sntrup"] }
+russh-sftp = "4.0"
 ssh2 = { version = "0.9.5", features = ["vendored-openssl", "openssl-on-win32"] }
 
 # Archive Support with Encryption (v1.3.0+)
-sevenz-rust2 = { version = "0.24", features = ["aes256", "compress", "util"] }  # 7z with AES-256 + encrypted header (-mhe)
+sevenz-rust2 = { version = "0.28", features = ["aes256", "compress", "util"] }  # 7z with AES-256 + encrypted header (-mhe)
 unrar = "0.5"                                                          # RAR extraction
 trash = "5"                                                            # Cross-platform trash/recycle bin
 tar = "0.4.46"                                                        # TAR archives (CVE symlink chmod + PAX size fix)
@@ -256,8 +275,10 @@ xz2 = { version = "0.1", features = ["static"] }                       # XZ/LZMA
 bzip2 = "0.6"                                                         # Bzip2 compression
 arboard = "3"                                                         # Native clipboard access
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }  # Image editing + tray badge
+png = "0.18"                                                            # PNG with a palette (already in the tree through image)
 libc = "0.2"                                                              # Unix UID for badge socket path
 cap-std = "=4.0.3"                                                       # Confined worker file handles (Linux/macOS/Windows)
+rustix = { version = "1.1.6", features = ["fs", "process"] }             # aerorsync: rename without replace (renameat2 NOREPLACE, renameatx_np EXCL) and the process groups a chmod keeps setgid for; already in the tree through cap-std
 
 # Cryptomator vault support (v1.6.0)
 scrypt = "0.11"                                                        # Cryptomator KDF
@@ -284,7 +305,7 @@ tlsh2 = { version = "1.1", features = ["diff"] }                       # TLSH fu
 totp-rs = { version = "5", features = ["qr"] }                        # RFC 6238 TOTP with otpauth URI
 
 # Chat History SQLite (v2.3.0)
-rusqlite = { version = "0.32", features = ["bundled"] }                # SQLite with FTS5 (bundled = no system libsqlite3)
+rusqlite = { version = "0.32", features = ["backup", "bundled"] }      # SQLite with FTS5 (bundled = no system libsqlite3)
 
 # CLI Foundation (v2.3.0)
 clap = { version = "4", features = ["derive", "env"] }                  # CLI argument parser
@@ -294,7 +315,7 @@ rpassword = "7"                                                        # Secure 
 ctrlc = "3"                                                            # Graceful Ctrl+C with cleanup
 globset = "0.4"                                                        # Glob patterns for batch transfers
 tempfile = "3.27"                                                     # Temporary files for stdin upload/resume workflows
-libunftp = "0.25"                                                      # FTP server framework (serve ftp)
+libunftp = "0.27"                                                      # FTP server framework (serve ftp)
 unftp-core = "0.1"                                                     # FTP server storage/auth traits
 
 # Interactive TUI (ncdu disk explorer)
@@ -322,10 +343,10 @@ zstd = "0.14"
 # - Exact-pinned (like russh/tauri) because it is crypto-adjacent: blocks unreviewed
 #   minor bumps. Already the resolved version in Cargo.lock; revisit on audit review.
 reed-solomon-erasure = "=6.0.0"
-# aerorsync: XXH3-128 file-level checksum trailer (S8j). Provides
-# `xxhash_rust::xxh3::xxh3_128` used by the driver to compute the file
-# checksum rsync verifies at the end of a delta stream.
-xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"], optional = true }
+# XXH3: aerorsync's XXH3-128 file-level checksum trailer (S8j), which rsync
+# verifies at the end of a delta stream, and kDrive's XXH3-64 chunk hashes,
+# which the chunked upload session compares with the server's.
+xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"] }
 
 # Local speech-to-text: excluded on macOS (WKWebView has native Web Speech API)
 # and gated behind the `local-stt` feature on Linux/Windows. The feature is
@@ -346,12 +367,20 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    # MSIX StartupTask (store_startup_task.rs): StartupTask GetAsync /
+    # RequestEnableAsync / Disable / State, AppInstance::GetActivatedEventArgs
+    # for the launch kind, IAsyncOperation::get (Foundation).
+    "ApplicationModel",
+    "ApplicationModel_Activation",
+    "Foundation",
     # Vault file hardening (windows_acl.rs): SetNamedSecurityInfoW +
     # SetEntriesInAclW build the DACL from the process token's user SID.
     # Replaces the old `icacls %USERNAME%` shell-out, which could lock a
     # domain user out of their own vault.key / vault.db.
     "Win32_Security_Authorization",
     "Win32_System_Threading",
+    # update_cli_in_use.rs: which process runs the CLI an update must replace.
+    "Win32_System_RestartManager",
     # ACCESS_ALLOWED_ACE_TYPE, used by the handle-based owner-only DACL
     # verification in windows_acl.rs.
     "Win32_System_SystemServices",
@@ -374,6 +403,22 @@ windows = { version = "0.58", features = [
     # PuTTY session names are in the ANSI code page (putty_import.rs):
     # WideCharToMultiByte / MultiByteToWideChar with CP_ACP.
     "Win32_Globalization",
+    # GetCurrentPackageFullName: detect an MSIX (Microsoft Store) install
+    # so the updater, portable probe and registry integrations stand aside.
+    "Win32_Storage_Packaging_Appx",
+    # MSIX lane 1D (AeroCloud native Cloud Files sync root): the WinRT
+    # StorageProvider registration surface (Storage_Provider) plus the
+    # Foundation_Collections, Storage and Storage_Streams types it
+    # references, and the Win32 System IO / CorrelationVector APIs the
+    # Cloud Filter callbacks use. The numeric enum values live in
+    # cloud_filter_packaged_policy.rs so the policy tests run on every OS.
+    "Foundation_Collections",
+    "Storage",
+    "Storage_Provider",
+    "Storage_Streams",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_CorrelationVector",
 ] }
 # Windows Registry access for auto-update install-format detection.
 # Walks HKLM/HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall`
@@ -420,7 +465,7 @@ gtk = "0.18"
 # `web-process-terminated` signal appears.
 webkit2gtk = { version = "=2.0.2", features = ["v2_20"] }
 # AeroRsync ACL B2: POSIX.1e access ACLs, Linux fd-bound only.
-# posix-acl owns the safe model; acl-sys exposes acl_get_fd/acl_set_fd.
+# posix-acl owns the safe model; acl-sys exposes acl_get_fd/acl_set_fd and acl_set_file (a directory default ACL, written through /proc/self/fd/<n> with its own mask).
 # Optional: owned by feature `aerorsync`, so `--no-default-features` does
 # not link libacl. Do not use path-following helpers (exacl, getfacl/setfacl).
 posix-acl = { version = "1.2.0", optional = true }
@@ -459,7 +504,7 @@ page-load-selftest = ["tauri/test"]
 # file retain the legacy name for backward compatibility.
 # Disable with `--no-default-features` for leaner builds or when
 # debugging the classic binary-rsync path on Unix.
-aerorsync = ["dep:xxhash-rust", "dep:posix-acl", "dep:acl-sys"]
+aerorsync = ["dep:posix-acl", "dep:acl-sys"]
 
 # local-stt: local speech-to-text via whisper.cpp. Pulls in `whisper-rs`
 # (whisper.cpp Rust bindings) and `hound` (WAV decode). Default-on so
@@ -492,6 +537,17 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(mtp_libmtp)',
 ] }
 
+# Every `unsafe` block states, in a `// SAFETY:` comment directly above it, why
+# the callee's preconditions hold at that site. CI runs Clippy with
+# `-D warnings` on this crate with default features on Linux, where the
+# linux-validate job installs libmtp-dev so build.rs sets cfg `mtp_libmtp` and
+# the libmtp backend is linted too, and with default and no default features
+# on Windows, so a new undocumented block in those builds fails CI. Code
+# compiled only on macOS or only on Linux without the default features is not
+# linted by CI.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 # russh 0.63.1 closes GHSA-47hw-gvq5-r2gm (High, CVSS 7.5, published 2026-08-23),
 # which is a CLIENT-side defect and therefore ours: a hostile or compromised
 # server can fire channel-scoped `Handler` callbacks for channel IDs the client
@@ -518,6 +574,28 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 # on a peer-controlled frame length), on the Windows agent path. The handler
 # API change of 0.65.0 touches only publickey auth on a server, which
 # `aeroftp-cli serve sftp` does not implement.
+#
+# 0.66.0 (locked at 0.66.1, which only adds `start_session`) closes
+# GHSA-x27v-4rm5-89m6 (OpenSSH cert type was not checked: a host cert could
+# authenticate a user, and a user cert could pass as a server host key) and
+# GHSA-x28r-6p66-v6mv (the agent server treated an empty-passphrase LOCK as
+# success). AeroFTP does not call `authenticate_openssh_cert` and does not
+# run the russh agent server. `Names.cipher` is now `client_cipher` /
+# `server_cipher`; this crate never reads `Names`. `Preferred.cipher` is
+# unchanged. Default features no longer turn on 3DES, DSA or sntrup; this
+# manifest does not opt in. The default host-key list gains ML-DSA, which
+# the shared client policy advertises because it starts from
+# `Preferred::default()` and only rewrites `kex`.
+#
+# 0.67.0 (yanked) and 0.67.1 close ten more, published 2026-12-22 without a
+# RustSec entry. Ours on the CLIENT: GHSA-m769-ww2m-fh88 (a server grows the
+# client's memory by opening channels the default `Handler` accepted) and
+# GHSA-2g9f-8rqf-xc75 (the host key was not compared again on a rekey). Ours in
+# `aeroftp-cli serve sftp`: the pre-auth key exchange and channel limits
+# (GHSA-h769-3ghw-f874, GHSA-p6g7-g6hw-gpm6, GHSA-3fp6-2rcf-ph5j,
+# GHSA-hh72-x7wx-rm77). 0.67 also stops offering DH groups 15 to 18: the shared
+# client policy puts them back (`ssh_client_config::with_larger_dh_groups`), the
+# server does not. The receive window is now given back as a channel is read.
 #
 # There is no backport on the 0.62 line, and that is arithmetic rather than a
 # reading of a changelog: 0.62.7 was published 2026-08-17, four days BEFORE
@@ -573,23 +651,27 @@ unrar = { path = "vendor/unrar" }
 # vendor/proton-rpgp/AEROFTP-PATCH.md for the change list and removal condition.
 proton-rpgp = { path = "vendor/proton-rpgp" }
 n0-mainline = { git = "https://github.com/axpdev-lab/n0-mainline", rev = "25ee35e827f642635a1028606f0bbd4e9c530ae0" }
-# suppaftp: the v12.2.1 release commit plus ONE method,
+# suppaftp: the v13.1.0 release commit plus ONE method,
 # `ControlSocket::buffered_reply_bytes()`, on the tokio control guard, so the
 # data-channel watch in `providers/ftp.rs` can see a reply that the control
-# reader has already pulled off the socket. A server that sends `150` and the
-# final reply in one segment leaves the socket empty and the refusal inside
-# the BufReader, and a peek on the bare socket is blind to it: the transfer
-# then waits out the full data idle timeout for an answer that arrived with
-# the first one. The fork can be audited at a glance:
-# `git diff 18e0a88b 9aaa0002` (18e0a88b is upstream's v12.2.1 tag) shows
+# reader has already pulled off the socket. A server can send `150` and the
+# final reply close together, and the read that collects the `150` can pull
+# the refusal into the BufReader too, leaving the socket empty: a peek on the
+# bare socket is then blind to it, and the transfer would wait out the full
+# data idle timeout for an answer that arrived with the first one. The fork
+# can be audited at a glance:
+# `git diff 6238c84d 69b103b5` (6238c84d is upstream's v13.1.0 tag) shows
 # only that method, its two tests and a doc note.
 #
-# WHERE THE PIN LIVES: commit 9aaa0002 on branch `aeroftp/v12.2.1` of
+# WHERE THE PIN LIVES: commit 69b103b5 on branch `aeroftp/v13.1.0` of
 # axpdev-lab/suppaftp and, because a branch can move and a rev it no longer
 # reaches stops resolving for every uncached build, under the annotated tag
-# `aeroftp-v12.2.1-buffered-reply-bytes-9aaa0002`. The previous v12.1.0 pin
-# remains under `aeroftp-v12.1.0-buffered-reply-bytes-8d7c78f6`; the 4.2.0 pin
-# has `aeroftp-v10.0.2-buffered-reply-bytes-2d39fad`.
+# `aeroftp-v13.1.0-buffered-reply-bytes-69b103b5`. The previous pins remain
+# under `aeroftp-v12.2.1-buffered-reply-bytes-9aaa0002` (v12.2.1, which lacked
+# upstream's #205 flush of each async control command, so an FTPS session
+# could hang with the command still in the rustls buffer),
+# `aeroftp-v12.1.0-buffered-reply-bytes-8d7c78f6` and, for 4.2.0,
+# `aeroftp-v10.0.2-buffered-reply-bytes-2d39fad`.
 # Nothing on the fork stops a tag or a branch from moving yet: a ruleset on
 # `refs/tags/aeroftp-*` and the `aeroftp/*` branches is the owner's call; an
 # upstream pull request starts from a new branch, never by rewriting these.
@@ -600,32 +682,48 @@ n0-mainline = { git = "https://github.com/axpdev-lab/n0-mainline", rev = "25ee35
 # above.
 #
 # UPSTREAM: feature request https://github.com/veeso/suppaftp/issues/206,
-# filed 2026-10-22. No upstream API PR has been opened; wait for maintainer
-# feedback as CONTRIBUTING.md requests. A future PR requires tests and a local
-# `just check_code`. The tests exist now (two tokio tests in `control.rs`,
-# seen red under a mutation of the method); `just check_code` has not been
-# run, because its tools (just, dprint, cargo-deny) are not installed where
-# the branch was built. It also has a binding AI_POLICY.md: disclosure is
-# mandatory and must go through their PR template, and the contributor has to
-# be a person who understands the change and answers review in their own
-# words. The issue text, disclosure agreement and validation evidence are in
-# the local suppaftp strategy/handoff under `docs/dev`, outside the public tree.
+# filed 2026-10-22, no maintainer reply as of 2026-12-21. Upstream API PR
+# https://github.com/veeso/suppaftp/pull/213, opened 2026-12-21 from branch
+# `feat/buffered-reply-bytes` of axpdev-lab/suppaftp: the same method on the
+# sync, tokio and smol clients, with tests and `just check_code` passing, so
+# its rustdoc is more precise than the fork's tokio copy. Upstream's
+# AI_POLICY.md is binding: disclosure is mandatory and goes through their PR
+# template, and the contributor has to be a person who understands the change
+# and answers review in their own words. The issue text, PR draft and
+# validation evidence are under `docs/dev`, outside the public tree.
 #
 # COST OF STAYING FORKED, stated because it is easy to forget once it builds:
 # `cargo audit` matches advisories by crate name and version against the
 # crates.io index, and a git source is not that. So for as long as this entry
 # exists, suppaftp is outside the advisory scanning the released version would
 # get, and a RUSTSEC advisory landing on it may not turn the audit lane red.
-# The pin is v12.2.1 plus one method, so the exposure is that of v12.2.1, but
+# The pin is v13.1.0 plus one method, so the exposure is that of v13.1.0, but
 # nothing here will TELL us if that changes. That is a reason to file upstream
 # rather than to keep the fork comfortable.
 #
-# When an upstream API PR is opened, update the UPSTREAM note above: add the
-# PR's URL and the date it was opened next to issue 206, and drop "No upstream
-# API PR has been opened". That is the whole point of writing the state here:
+# When PR 213 is merged, closed or reshaped, update the UPSTREAM note above
+# with the outcome and its date, and when a release carries the method, follow
+# the EXIT CONDITION. That is the whole point of writing the state here:
 # "we will upstream it" is a sentence nobody can check six months later,
-# while "not opened as of a date" and a link are both things a reader can
-# verify in a second. A fork does not become permanent because the exit
-# condition is missing; it becomes permanent because the exit condition is
-# written in a form nobody can verify.
-suppaftp = { git = "https://github.com/axpdev-lab/suppaftp", rev = "9aaa000273cac54762855424d1274e17e02f8fa6" }
+# while "opened on a date" and a link are both things a reader can verify in
+# a second. A fork does not become permanent because the exit condition is
+# missing; it becomes permanent because the exit condition is written in a
+# form nobody can verify.
+suppaftp = { git = "https://github.com/axpdev-lab/suppaftp", rev = "69b103b57f1ef76ede1260707e735911783001bf" }
+
+# Argon2id at the audited cost (128 MiB, t=4) takes seconds per derivation in
+# an unoptimized build, and the CLI tests that init and bind encrypted folders
+# derive dozens of keys: compile the KDF crates optimized in dev and test
+# builds. Release builds are unchanged.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+# The Proton Drive tests that need an RSA key generate one on every run, and
+# the prime search (candidates, Miller-Rabin, modular powers) runs in this
+# crate: unoptimized it takes most of the proton_native suite, for a time that
+# changes with the random candidates. Release builds are unchanged.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

@@ -4,7 +4,8 @@
 import * as React from 'react';
 import { Cloud, Server as ServerIcon } from 'lucide-react';
 import { methodIcon } from '../connectionMethodIcons';
-import { getE2EBits, getProfileProtocolClass, ServerProfile, type ProviderType } from '../../types';
+import { ServerProfile } from '../../types';
+import { badgeSortLabel } from '../../utils/serverBadgeSort';
 import {
     MY_SERVERS_TABLE_COLUMNS,
     type MyServersSortableColId,
@@ -19,6 +20,7 @@ import { MyServersTableHeader } from './MyServersTableHeader';
 import { MyServersTableRow } from './MyServersTableRow';
 import { aggregateByDedupKey } from '../../utils/storageDedup';
 import { formatBytes } from '../../utils/formatters';
+import { quotaView } from '../../utils/quotaView';
 import type { PeerDriveState } from '../../hooks/usePeerDriveStates';
 
 type HealthStatus = 'up' | 'slow' | 'down' | 'pending' | 'unknown';
@@ -56,7 +58,6 @@ interface MyServersTableProps {
     onDragEnd: () => void;
     crossProfileSelection: string[];
     onSelect: (server: ServerProfile) => void;
-    cardLayout: 'compact' | 'detailed';
     getHealthStatus: (serverId: string) => { status: HealthStatus; latencyMs?: number } | undefined;
     onRetryHealth: (server: ServerProfile) => void;
     thresholds: StorageThresholds;
@@ -69,10 +70,12 @@ interface MyServersTableProps {
     getPeerState?: (server: ServerProfile) => PeerDriveState | undefined;
 }
 
-const pctOf = (server: ServerProfile) => {
-    const quota = server.lastQuota;
-    if (!quota || !quota.total || quota.total <= 0) return -1;
-    return (quota.used / quota.total) * 100;
+/** The figure a quota column shows, or -1 when it shows none. */
+const quotaOf = (server: ServerProfile, column: 'used' | 'total' | 'pct') => {
+    const view = quotaView(server);
+    const used = 'used' in view ? view.used : -1;
+    const total = 'total' in view ? view.total : -1;
+    return column === 'used' ? used : column === 'total' ? total : view.kind === 'full' ? (used / total) * 100 : -1;
 };
 
 const dateOf = (server: ServerProfile) => {
@@ -95,26 +98,10 @@ const PROTOCOL_ICON: Record<string, React.ReactNode> = {
     SFTP: methodIcon('SFTP', { size: 14, className: 'text-indigo-500' }),
     SCP: methodIcon('SCP', { size: 14, className: 'text-indigo-500' }),
     S3: methodIcon('S3', { size: 14, className: 'text-orange-500' }),
+    Swift: methodIcon('Swift', { size: 14, className: 'text-purple-500' }),
     Azure: <Cloud size={14} className="text-blue-600" />,
     AeroCloud: <Cloud size={14} className="text-purple-500" />,
     Crypt: methodIcon('Crypt', { size: 14, className: 'text-emerald-500' }),
-};
-
-const badgeSortLabel = (server: ServerProfile) => {
-    const proto = (server.protocol || 'ftp') as ProviderType;
-    // Profile-aware: crypt-overlay profiles (native or interop) sort under the
-    // shared "Crypt" family, matching their card badge and the breakdown.
-    const protocolClass = getProfileProtocolClass(server);
-    const e2eBits = protocolClass === 'E2E' ? getE2EBits(proto) : null;
-    // Match both the bare provider id (saved from the Quick Connect form)
-    // and the `-webdav` suffix variant (assigned by MyServersPanel's host
-    // heuristic when the saved profile predates the preset).
-    const pid = server.providerId || '';
-    if (pid === 'felicloud' || pid === 'felicloud-webdav' || pid === 'tabdigital' || pid === 'tabdigital-webdav') return 'API OCS';
-    return [
-        e2eBits ? `${protocolClass} ${e2eBits}-bit` : protocolClass,
-        server.providerId || server.protocol || '',
-    ].join(' ');
 };
 
 export function MyServersTable({
@@ -149,7 +136,6 @@ export function MyServersTable({
     onDragEnd,
     crossProfileSelection,
     onSelect,
-    cardLayout,
     getHealthStatus,
     getPeerState,
     onRetryHealth,
@@ -198,9 +184,9 @@ export function MyServersTable({
             index: () => 0,
             name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
             badges: (a, b) => badgeSortLabel(a).localeCompare(badgeSortLabel(b), undefined, { numeric: true, sensitivity: 'base' }),
-            used: (a, b) => (a.lastQuota?.used ?? -1) - (b.lastQuota?.used ?? -1),
-            total: (a, b) => (a.lastQuota?.total ?? -1) - (b.lastQuota?.total ?? -1),
-            pct: (a, b) => pctOf(a) - pctOf(b),
+            used: (a, b) => quotaOf(a, 'used') - quotaOf(b, 'used'),
+            total: (a, b) => quotaOf(a, 'total') - quotaOf(b, 'total'),
+            pct: (a, b) => quotaOf(a, 'pct') - quotaOf(b, 'pct'),
             time: (a, b) => dateOf(a) - dateOf(b),
             favorite: (a, b) => Number(favorites.has(b.id)) - Number(favorites.has(a.id)),
         };
@@ -291,7 +277,7 @@ export function MyServersTable({
                         const selectionIndex = crossProfileSelection.indexOf(server.id);
                         const selectionRole: 'source' | 'destination' | null =
                             selectionIndex === 0 ? 'source' : selectionIndex === 1 ? 'destination' : null;
-                        const health = cardLayout === 'detailed' ? getHealthStatus(server.id) : undefined;
+                        const health = getHealthStatus(server.id);
                         return (
                             <MyServersTableRow
                                 key={server.id}
@@ -333,7 +319,7 @@ export function MyServersTable({
                                 onSelect={onSelect}
                                 healthStatus={health?.status}
                                 healthLatencyMs={health?.latencyMs}
-                                onRetryHealth={cardLayout === 'detailed' ? onRetryHealth : undefined}
+                                onRetryHealth={onRetryHealth}
                                 thresholds={thresholds}
                                 density={density}
                                 resolveAlign={resolveAlign}

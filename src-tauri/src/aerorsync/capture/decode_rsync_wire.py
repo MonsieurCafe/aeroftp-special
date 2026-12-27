@@ -8,8 +8,8 @@ every multiplex frame, and the application stream of each direction decoded
 field by field with its offset, so a wire-evidence document can quote bytes
 and their meaning instead of a description.
 
-Scope is the B0/C0 wire campaign (`12-multi-entry-wire-evidence.md`,
-`13-filters-and-flags-wire-evidence.md`): file-list entries, incremental
+Scope is the B0/C0 wire campaign (the captures under
+`artifacts_real/frozen/b0c0/`): file-list entries, incremental
 file-list segments, NDX values, filter lists, files-from, item flags and the
 per-file transfer framing without compression. It is an instrument, not a
 reimplementation: when it meets a byte it does not understand it stops and
@@ -26,6 +26,16 @@ import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    import zstandard as _zstd
+except ImportError:
+    _zstd = None
+
+# What a payload that does not inflate raises (python-zstandard documents
+# ZstdError for every decompression failure). A broader catch would also
+# report a bug in this decoder as a payload that does not inflate.
+_ZSTD_ERRORS = (_zstd.ZstdError,) if _zstd is not None else ()
 
 MPLEX_BASE = 7
 MSG_NAMES = {
@@ -203,6 +213,8 @@ class FlistState:
     mtime: int = 0
     uid: int = 0
     gid: int = 0
+    # flist.c keeps the previous device's major: XMIT_SAME_RDEV_MAJOR reuses it.
+    rdev_major: int = 0
     ndx_start: int = 0
     entries: list = field(default_factory=list)
     all_entries: dict = field(default_factory=dict)
@@ -312,6 +324,15 @@ def decode_entry(out: Out, r: Reader, o: Opts, st: FlistState, ndx: int) -> bool
         xf = r.byte()
         if xf & 4:
             xf |= r.byte() << 8
+        # Classic flags end a list that met an I/O error with
+        # XMIT_EXTENDED_FLAGS|XMIT_IO_ERROR_ENDLIST and the error as a
+        # varint (flist.c::write_end_of_flist); a bare 0 is the clean end.
+        if xf == (1 << 2) | (1 << 12):
+            field_line(out, r, s, "flags 0x1004 = EXTENDED_FLAGS|IO_ERROR_ENDLIST: END OF LIST with an io_error")
+            s = r.pos
+            io = r.varint()
+            field_line(out, r, s, f"io_error = {io}")
+            return False
     if xf == 0:
         field_line(out, r, s, "flags 0 = END OF LIST")
         if o.varint_flags:
@@ -334,6 +355,7 @@ def decode_entry(out: Out, r: Reader, o: Opts, st: FlistState, ndx: int) -> bool
     field_line(out, r, s, f"name suffix {suffix!r} -> full name {name!r}")
     hl_short = False
     first = None
+    entry_rdev_major = None
     if (xf & (1 << 9)) and not (xf & (1 << 12)) and o.protocol >= 30:
         s = r.pos
         fh = r.varint()
@@ -345,6 +367,12 @@ def decode_entry(out: Out, r: Reader, o: Opts, st: FlistState, ndx: int) -> bool
     if hl_short:
         mode, mtime = first["mode"], first["mtime"]
         size = first["size"]
+        # recv_file_entry reloads a device leader's number too, so the next
+        # XMIT_SAME_RDEV_MAJOR inherits the leader's major, not the major of
+        # whichever device was decoded last.
+        entry_rdev_major = first["rdev_major"]
+        if entry_rdev_major is not None:
+            st.rdev_major = entry_rdev_major
     else:
         s = r.pos
         size = r.varlong(3)
@@ -379,8 +407,23 @@ def decode_entry(out: Out, r: Reader, o: Opts, st: FlistState, ndx: int) -> bool
                 n = r.byte()
                 lab += f", group name {r.take(n)!r}"
             field_line(out, r, s, lab)
-        if o.has("D") and (stat.S_ISCHR(mode) or stat.S_ISBLK(mode)):
-            raise Stop("device entry: rdev not modelled")
+        # -D is --devices --specials. A device carries its number; below
+        # protocol 31 a fifo or socket does too (flist.c::recv_file_entry).
+        is_device = stat.S_ISCHR(mode) or stat.S_ISBLK(mode)
+        is_special = stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+        if o.has("D") and (is_device or (is_special and o.protocol < 31)):
+            s = r.pos
+            if xf & (1 << 8):
+                major = st.rdev_major
+                lab = f"rdev major {major} (SAME_RDEV_MAJOR)"
+            else:
+                major = r.varint() & 0xFFFFFFFF
+                st.rdev_major = major
+                lab = f"rdev major {major}"
+            minor = r.varint() & 0xFFFFFFFF
+            field_line(out, r, s, f"{lab}, minor {minor}")
+            if is_device:
+                entry_rdev_major = major
         if o.has("l") and stat.S_ISLNK(mode):
             s = r.pos
             ln = r.varint()
@@ -400,7 +443,8 @@ def decode_entry(out: Out, r: Reader, o: Opts, st: FlistState, ndx: int) -> bool
         decode_xattr(out, r, st, )
     st.lastname = name
     st.mode, st.mtime = mode, mtime
-    e = {"ndx": ndx, "name": name.decode(errors="replace"), "mode": mode, "mtime": mtime, "size": size, "flags": xf}
+    e = {"ndx": ndx, "name": name.decode(errors="replace"), "mode": mode, "mtime": mtime, "size": size, "flags": xf,
+         "rdev_major": entry_rdev_major}
     st.entries.append(e)
     st.all_entries[ndx] = e
     if stat.S_ISDIR(mode):
@@ -571,8 +615,9 @@ def try_stats_tail(out: Out, r: Reader, o: Opts, st: FlistState) -> bool:
     parses. Measured on the frozen captures, that ambiguity made the first
     version stop counting NDX_DONE early. A candidate is accepted only if it
     is physically possible: total_size equals the sum of the regular-file
-    sizes in the decoded lists, and neither byte counter exceeds what the
-    capture shows that side sent."""
+    and symlink sizes in the decoded lists (flist.c adds F_LENGTH for
+    `S_ISREG(mode) || S_ISLNK(mode)`, a symlink's length being its target's),
+    and neither byte counter exceeds what the capture shows that side sent."""
     probe = Reader(r.buf[r.pos:], r.base + r.pos)
     try:
         vals = [probe.varlong(3) for _ in range(5)]
@@ -583,7 +628,7 @@ def try_stats_tail(out: Out, r: Reader, o: Opts, st: FlistState) -> bool:
         return False
     total_read, total_written, total_size = vals[:3]
     files_size = sum(e["size"] for e in st.all_entries.values()
-                     if "mode" in e and stat.S_ISREG(e["mode"]))
+                     if "mode" in e and (stat.S_ISREG(e["mode"]) or stat.S_ISLNK(e["mode"])))
     if total_size != files_size or total_written > o.raw_out or total_read > o.raw_in:
         return False
     s = r.pos
@@ -598,9 +643,89 @@ def try_stats_tail(out: Out, r: Reader, o: Opts, st: FlistState) -> bool:
     return True
 
 
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def decode_compressed_file_data(out, r, tgt, comp):
+    """Delta token stream under -z (token.c recv_zstd_token grammar, v3.2.7).
+
+    Flag byte: END_FLAG 0; TOKEN_LONG 0x20 / TOKENRUN_LONG 0x21 (32-bit token,
+    optional 16-bit run); DEFLATED_DATA (flag & 0xC0) == 0x40 with a 14-bit
+    length (6 flag bits + 1 byte); TOKEN_REL 0x80 / TOKENRUN_REL 0xc0 with a
+    6-bit relative token and optional 16-bit run. Literal bytes travel only
+    inside DEFLATED_DATA payloads; match tokens stay in the clear.
+
+    comp carries per-stream state: is_zstd is decided by the first payload's
+    frame magic (a zstd CCtx writes its header first), dctx is the optional
+    streaming decompressor, comp_bytes/lit_bytes the running totals, and
+    inflate_failed is set once a payload does not inflate: the magic and the
+    outer framing do not validate the zstd stream, so from then on the
+    stream's literal count is unavailable, never a partial number. Without
+    the zstandard module the decode is framing only and names no count.
+    """
+    rx_token = 0
+    while True:
+        s = r.pos
+        flag = r.byte()
+        if (flag & 0xC0) == 0x40:
+            n = ((flag & 0x3F) << 8) + r.byte()
+            payload = r.take(n)
+            if comp["is_zstd"] is None:
+                comp["is_zstd"] = payload.startswith(ZSTD_MAGIC)
+                if not comp["is_zstd"]:
+                    raise Stop("compressed token stream (-z) is not zstd; "
+                               "non-zstd compressors are not modelled")
+                if _zstd is not None:
+                    try:
+                        comp["dctx"] = _zstd.ZstdDecompressor().decompressobj()
+                    except _ZSTD_ERRORS:
+                        comp["dctx"] = None
+                        comp["inflate_failed"] = True
+            comp["comp_bytes"] += n
+            note = "zstd, session CCtx"
+            if comp.get("dctx") is not None:
+                try:
+                    produced = comp["dctx"].decompress(payload)
+                    comp["lit_bytes"] += len(produced)
+                    note += f", {len(produced)} literal bytes out"
+                except _ZSTD_ERRORS:
+                    # One session stream: after a payload that does not
+                    # inflate, later payloads cannot be counted either.
+                    comp["dctx"] = None
+                    comp["inflate_failed"] = True
+                    note += ", inflate failed"
+            field_line(tgt, r, s, f"DEFLATED_DATA len={n} ({note})")
+            continue
+        if flag == 0:
+            field_line(tgt, r, s, "END_FLAG (end of file data)")
+            break
+        if flag & 0x80:
+            rx_token += flag & 0x3F
+            run = (flag >> 6) & 1
+        else:
+            rx_token = r.int32()
+            run = flag & 1
+        nrun = 0
+        if run:
+            nrun = r.byte() + (r.byte() << 8)
+        field_line(tgt, r, s, f"match token -1-rx_token={-(rx_token + 1)} run={nrun + 1}")
+        if nrun:
+            # r_running semantics: the header returns once, then rx_run more
+            # consecutive block indexes follow.
+            rx_token += nrun
+    tail = f"compressed token data: {comp['comp_bytes']} bytes (zstd payloads)"
+    if comp.get("inflate_failed"):
+        tail += ", literal count unavailable (zstd inflate failed)"
+    elif _zstd is not None:
+        tail += f", {comp['lit_bytes']} literal bytes"
+    field_line(tgt, r, r.pos, tail)
+
+
 def transfer_phase(out: Out, r: Reader, o: Opts, st: FlistState, role: str, max_items: int):
     """Walk the post-list stream of one side. role is 'sender' or 'generator'."""
     ndxs = NdxState()
+    comp = {"is_zstd": None, "dctx": None, "comp_bytes": 0, "lit_bytes": 0,
+            "inflate_failed": False}
     out(f"-- {role} stream after the initial file list")
     printed = 0
     counts = {"file": 0, "done": 0, "segments": 0}
@@ -695,19 +820,21 @@ def transfer_phase(out: Out, r: Reader, o: Opts, st: FlistState, role: str, max_
                 field_line(tgt, r, s, f"{count} block signatures")
         else:
             if o.has("z"):
-                raise Stop("compressed token stream (-z) is not modelled by this decoder; "
-                           "07-deflate-token-wire-evidence.md covers it")
-            while True:
-                s = r.pos
-                tok = r.int32()
-                if tok == 0:
-                    field_line(tgt, r, s, "token 0 = end of file data")
-                    break
-                if tok > 0:
-                    lit = r.take(tok)
-                    field_line(tgt, r, s, f"literal {tok} bytes {lit[:16]!r}")
-                else:
-                    field_line(tgt, r, s, f"match block {-(tok + 1)}")
+                comp["comp_bytes"] = 0
+                comp["lit_bytes"] = 0
+                decode_compressed_file_data(out, r, tgt, comp)
+            else:
+                while True:
+                    s = r.pos
+                    tok = r.int32()
+                    if tok == 0:
+                        field_line(tgt, r, s, "token 0 = end of file data")
+                        break
+                    if tok > 0:
+                        lit = r.take(tok)
+                        field_line(tgt, r, s, f"literal {tok} bytes {lit[:16]!r}")
+                    else:
+                        field_line(tgt, r, s, f"match block {-(tok + 1)}")
             s = r.pos
             field_line(tgt, r, s, f"whole-file checksum {r.take(o.csum_len).hex()}")
     if printed > max_items:
@@ -790,7 +917,11 @@ def main() -> int:
         cv = handshake_client(out, rc, o)
         o.protocol = min(sv, cv)
         out(f"   negotiated protocol {o.protocol}")
-        if "v" in caps:
+        # compat.c: the strings are negotiated only when the server set
+        # CF_VARINT_FLIST_FLAGS, which it does only if it knows the client's
+        # 'v'. A server older than 3.2 ignores the 'v' and never sets it.
+        negotiate = o.varint_flags
+        if negotiate:
             out("== negotiated strings")
             negotiated(out, rc, o, "client", compress)
             srv = negotiated(out, rs, o, "server", compress)
@@ -799,8 +930,8 @@ def main() -> int:
         seed = rs.int32()
         field_line(out, rs, s, f"checksum seed {seed}")
         # First common algorithm in the client's order wins (compat.c).
-        cli_list = cin[5:5 + cin[4]].decode().split() if "v" in caps else ["md5"]
-        winner = next((x for x in cli_list if x in srv), "md5") if "v" in caps else "md5"
+        cli_list = cin[5:5 + cin[4]].decode().split() if negotiate else ["md5"]
+        winner = next((x for x in cli_list if x in srv), "md5") if negotiate else "md5"
         o.csum_len = CSUM_LEN.get(winner, 16)
         out(f"   checksum winner {winner!r} -> {o.csum_len} bytes")
         out("")

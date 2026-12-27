@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { ServerProfile } from '../types';
 import { secureGet, secureDelete } from './secureStorage';
+import { countUnlock } from './unlockCount';
 
 export interface UserMetadata {
     id: number;
@@ -147,12 +148,23 @@ export const copyUser = (
 let accountChanges = 0;
 export const accountChangeGeneration = (): number => accountChanges;
 
-const changingAccount = async <T>(run: () => Promise<T>): Promise<T> => {
+const accountListeners = new Set<() => void>();
+/** Calls `listener` each time {@link accountChangeGeneration} moves, for a view of one account's data. */
+export const subscribeAccountChanges = (listener: () => void): (() => void) => {
+    accountListeners.add(listener);
+    return () => { accountListeners.delete(listener); };
+};
+const countAccountChange = () => {
     accountChanges += 1;
+    accountListeners.forEach(listener => listener());
+};
+
+const changingAccount = async <T>(run: () => Promise<T>): Promise<T> => {
+    countAccountChange();
     try {
         return await run();
     } finally {
-        accountChanges += 1;
+        countAccountChange();
     }
 };
 
@@ -162,7 +174,7 @@ export const unlockUser = async (
     userId: number,
     passphrase?: string | null,
 ): Promise<UserUnlockStatus> => {
-    const status = await changingAccount(() => invoke<UserUnlockStatus>('user_partitions_unlock_user', { userId, passphrase }));
+    const status = await changingAccount(() => countUnlock(() => invoke<UserUnlockStatus>('user_partitions_unlock_user', { userId, passphrase })));
     if (status.securityReset?.length) {
         window.dispatchEvent(new CustomEvent(SECURITY_RESET_EVENT, { detail: status.securityReset }));
     }
@@ -175,12 +187,13 @@ export const lockUserSession = (): Promise<void> =>
 export const getUnlockStatus = (): Promise<UserUnlockStatus> =>
     invoke<UserUnlockStatus>('user_partitions_unlock_status');
 
+/** Resolves to whether the open connection is refused now and needs a reconnect. */
 export const changeUserPassphrase = (
     userId: number,
     oldPassphrase?: string | null,
     newPassphrase?: string | null,
-): Promise<void> =>
-    invoke<void>('user_partitions_change_passphrase', {
+): Promise<boolean> =>
+    invoke<boolean>('user_partitions_change_passphrase', {
         userId,
         oldPassphrase,
         newPassphrase,
@@ -284,9 +297,6 @@ export async function seedActiveSettingFromLegacyGlobal<T>(
 
 export const setActiveUserSetting = <T = unknown>(scope: string, value: T): Promise<void> =>
     invoke<void>('user_partitions_set_active_setting', { scope, value });
-
-export const deleteActiveUserSetting = (scope: string): Promise<void> =>
-    invoke<void>('user_partitions_delete_active_setting', { scope });
 
 // MU-7: cross-user dedup match metadata. The backend returns only public
 // fields about the OTHER user account that already saved the same profile.

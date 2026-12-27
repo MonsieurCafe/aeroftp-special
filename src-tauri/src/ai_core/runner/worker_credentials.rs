@@ -58,18 +58,40 @@ pub trait WorkerCredentialSource: Send + Sync {
     }
 }
 
-pub struct VaultWorkerCredentialSource;
+/// The vault, for the account that started the run. Each read checks it again:
+/// a run ends at the next one after a lock or a change of account, and an
+/// unlock does not start it again. A change of the account's password does not
+/// end it.
+pub struct VaultWorkerCredentialSource {
+    owner: crate::sync_owner::GuiOwnerContext,
+}
+
+impl VaultWorkerCredentialSource {
+    pub(crate) fn for_the_account_of_now() -> Result<Self, String> {
+        Ok(Self {
+            owner: crate::sync_owner::GuiOwnerContext::capture()?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn account_holds(&self) -> bool {
+        self.vault().is_ok()
+    }
+
+    fn vault(&self) -> Result<crate::credential_store::CredentialStore, String> {
+        self.owner
+            .validate()
+            .map_err(|_| "The app was locked or the account changed".to_string())?;
+        crate::credential_store::CredentialStore::from_cache()
+            .ok_or_else(|| "Credential vault is locked".into())
+    }
+}
 
 fn nonempty_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.trim() != id || id.eq_ignore_ascii_case("active") {
         return Err("An exact saved ID is required".into());
     }
     Ok(())
-}
-
-fn vault() -> Result<crate::credential_store::CredentialStore, String> {
-    crate::credential_store::CredentialStore::from_cache()
-        .ok_or_else(|| "Credential vault is locked".into())
 }
 
 fn revision_key() -> &'static Zeroizing<[u8; 32]> {
@@ -200,12 +222,16 @@ fn snapshot_from_record(
         .filter(|value| !value.is_empty())
         .or_else(|| profile.get("host").and_then(Value::as_str))
         .ok_or("S3 worker endpoint missing")?;
-    let (host, embedded_port) = crate::cloud_provider_factory::parse_server_field(host);
     let port = profile
         .get("port")
         .and_then(Value::as_u64)
         .filter(|value| (1..=u16::MAX as u64).contains(value))
         .map(|value| value as u16);
+    let (host, port) = crate::cloud_provider_factory::server_address(
+        crate::providers::ProviderType::S3,
+        host,
+        port,
+    );
     let config = crate::providers::ProviderConfig {
         name: profile
             .get("name")
@@ -214,7 +240,7 @@ fn snapshot_from_record(
             .into(),
         provider_type: crate::providers::ProviderType::S3,
         host,
-        port: embedded_port.or(port),
+        port,
         username: profile
             .get("username")
             .and_then(Value::as_str)
@@ -235,7 +261,7 @@ fn snapshot_from_record(
 
 impl WorkerCredentialSource for VaultWorkerCredentialSource {
     fn model_pin(&self, provider_id: &str) -> Result<ModelPin, String> {
-        let store = vault()?;
+        let store = self.vault()?;
         let record = model_record(&store, provider_id)?;
         let provider_type = record
             .get("type")
@@ -261,7 +287,7 @@ impl WorkerCredentialSource for VaultWorkerCredentialSource {
     }
 
     fn model_key(&self, provider_id: &str) -> Result<Zeroizing<String>, String> {
-        let store = vault()?;
+        let store = self.vault()?;
         let record = model_record(&store, provider_id)?;
         let provider_type = record
             .get("type")
@@ -273,7 +299,7 @@ impl WorkerCredentialSource for VaultWorkerCredentialSource {
     }
 
     fn server_pin(&self, profile_id: &str) -> Result<ServerPin, String> {
-        let store = vault()?;
+        let store = self.vault()?;
         let profile = server_record(&store, profile_id)?;
         let encoded = serde_json::to_vec(&profile).map_err(|_| "Invalid server profile")?;
         let secret = crate::user_partitions::resolve_active_credential(
@@ -288,7 +314,7 @@ impl WorkerCredentialSource for VaultWorkerCredentialSource {
     }
 
     fn server_snapshot(&self, profile_id: &str) -> Result<PinnedServerSnapshot, String> {
-        let store = vault()?;
+        let store = self.vault()?;
         let profile = server_record(&store, profile_id)?;
         let secret = active_secret(&store, &format!("server_{profile_id}"))?;
         snapshot_from_record(profile_id, &profile, secret)

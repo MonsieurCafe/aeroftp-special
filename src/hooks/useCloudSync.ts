@@ -12,12 +12,17 @@
  *   - menu-event listener for tray actions (sync_now, pause, open_folder, check_update)
  */
 
-import { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useCallback, useEffect, useRef, useLayoutEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { createTauriListener } from './useTauriListener';
 import { logger } from '../utils/logger';
 import { selectAeroCloudProfile } from '../utils/liveConnection';
 import { loadSavedServerProfiles } from '../utils/serverProfileStore';
+import {
+  createRecoveryNoticeAckDriver,
+  createRecoveryNoticeSession,
+  type RecoveryBackupNotice,
+} from './cloudRecoveryNotices';
 import type { ActivityLogContextValue } from './useActivityLog';
 import type { useHumanizedLog } from './useHumanizedLog';
 
@@ -27,8 +32,13 @@ interface UseCloudSyncOptions {
   t: (key: string, params?: Record<string, string | number>) => string;
   checkForUpdate: (manual?: boolean) => void;
   isAppLocked: boolean;
-  /** Called after sync completes: use to refresh file panels */
-  onSyncComplete?: () => void;
+  /** The vault or the account is locked: nobody sees the Activity Log. */
+  windowLocked: boolean;
+  /** The account in the window; `undefined` until it is known. */
+  account: number | null | undefined;
+  /** The file panels a cycle refreshes when it ends: the remote one only
+   *  while a server is open, as a cycle needs none. */
+  filePanels?: { isConnected: boolean; refreshRemote: () => void; refreshLocal: () => void };
 }
 
 /**
@@ -54,6 +64,8 @@ const configRereads = new Set<() => void>();
 interface CloudConfigRead {
   enabled: boolean;
   paused?: boolean;
+  /** Paused because it waits for its account, not by the user: the worker runs. */
+  waits_for_account?: boolean;
   cloud_name?: string;
   server_profile?: string;
   server_profile_id?: string | null;
@@ -65,13 +77,16 @@ interface CloudConfigRead {
 }
 
 export function useCloudSync(options: UseCloudSyncOptions) {
-  const { activityLog, humanLog, t, checkForUpdate, isAppLocked } = options;
+  const { activityLog, humanLog, t, checkForUpdate, isAppLocked, windowLocked, account } = options;
 
   // Cloud state
   const [showCloudPanel, setShowCloudPanel] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [isCloudActive, setIsCloudActive] = useState(false);
   const [isCloudPaused, setIsCloudPaused] = useState(false);
+  // Paused or disabled, with the transfers of the running cycle still ending.
+  const [cloudStopping, setCloudStopping] = useState(false);
+  const [isCloudWaiting, setIsCloudWaiting] = useState(false);
   const [cloudServerName, setCloudServerName] = useState<string>('');
   const [cloudLastSync, setCloudLastSync] = useState<string | null>(null);
   const [cloudLocalFolder, setCloudLocalFolder] = useState<string>('');
@@ -115,6 +130,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
     appliedTarget.current = { profileId, remoteFolder: config.remote_folder || '', localFolder: config.local_folder || '' };
     setIsCloudActive(config.enabled);
     setIsCloudPaused(Boolean(config.paused));
+    setIsCloudWaiting(Boolean(config.waits_for_account));
     setCloudServerName(config.cloud_name || config.server_profile || '');
     setCloudLastSync(config.last_sync || null);
     setCloudLocalFolder(config.local_folder || '');
@@ -130,6 +146,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
     appliedTarget.current = null;
     setIsCloudActive(false);
     setIsCloudPaused(false);
+    setIsCloudWaiting(false);
     setCloudServerName('');
     setCloudLastSync(null);
     setCloudLocalFolder('');
@@ -167,10 +184,95 @@ export function useCloudSync(options: UseCloudSyncOptions) {
   };
 
   // Refs for callbacks to avoid stale closures without re-subscribing
-  const callbacksRef = useRef({ activityLog, humanLog, t, checkForUpdate, cloudServerName, onSyncComplete: options.onSyncComplete });
-  useLayoutEffect(() => { callbacksRef.current = { activityLog, humanLog, t, checkForUpdate, cloudServerName, onSyncComplete: options.onSyncComplete }; });
+  const callbacksRef = useRef({ activityLog, humanLog, t, checkForUpdate, cloudServerName, filePanels: options.filePanels, windowLocked, account });
+  useLayoutEffect(() => { callbacksRef.current = { activityLog, humanLog, t, checkForUpdate, cloudServerName, filePanels: options.filePanels, windowLocked, account }; });
+  // Shared per-window recovery notice session and retry driver across
+  // `cloud_sync_complete` (`preserved_backups`), `cloud-sync-recovery-backup`
+  // (`preservedBackups`), and mount-time `list_pending_cloud_recovery_backup_notices`.
+  const recoveryNoticeSessionRef = useRef(createRecoveryNoticeSession());
+  const recoveryAckDriverRef = useRef(
+    createRecoveryNoticeAckDriver({
+      session: recoveryNoticeSessionRef.current,
+      ackFn: (notices: RecoveryBackupNotice[]) =>
+        invoke<RecoveryBackupNotice[]>('ack_cloud_recovery_backup_notices', {
+          notices,
+        }),
+    })
+  );
+
+  // Arm driver on mount and clear any pending retry timer strictly on unmount
+  // (never cancelled by unrelated `activityLog.entries` updates).
+  useEffect(() => {
+    const driver = recoveryAckDriverRef.current;
+    driver.activate();
+    return () => {
+      driver.dispose();
+    };
+  }, []);
+
+  // Acknowledge recovery backup notices strictly AFTER React commits
+  // `activityLog.entries` and only for notices still present in the 500-entry
+  // ring buffer (evicted, overflow, or unconfirmed notices remain pending).
+  useEffect(() => {
+    void recoveryAckDriverRef.current.onCommittedEntries(activityLog.entries);
+  }, [activityLog.entries]);
+
+  // Told while nobody could read them, by the account they are for: recorded,
+  // and so acknowledged, once the backend confirms that account is back.
+  const heldBackups = useRef(new Map<number | null, RecoveryBackupNotice[]>());
+  const noticesAccount = useRef(account);
+
+  const recordRecoveryBackups = useCallback((backups: RecoveryBackupNotice[]) => {
+    if (!Array.isArray(backups) || backups.length === 0) return;
+    const { activityLog: al } = callbacksRef.current;
+    const ingestResult = recoveryNoticeSessionRef.current.ingest(backups, al);
+    // Only retry ACK synchronously for notices ALREADY committed in an
+    // earlier render (`awaitingCommit === false`) when no new log row was
+    // added. Retry timer scheduling is centralized in `recoveryAckDriverRef`.
+    if (ingestResult.requeuedCommittedCount > 0) {
+      void recoveryAckDriverRef.current.onRequeuedCommitted(al.entries);
+    }
+  }, []);
+
+  // A cycle told them to `told`. The window learns of another account a moment
+  // after the backend, and a cycle may end after the change: only the account
+  // they are for sees them, and the backend keeps the others for theirs.
+  const tellRecoveryBackups = useCallback((backups: RecoveryBackupNotice[], told: number | null) => {
+    const { windowLocked: nobodyLooks, account: inWindow } = callbacksRef.current;
+    if (nobodyLooks || inWindow === undefined) {
+      heldBackups.current.set(told, [...heldBackups.current.get(told) ?? [], ...backups]);
+    } else if (told === inWindow) {
+      recordRecoveryBackups(backups);
+    }
+  }, [recordRecoveryBackups]);
+
+  // Surface any durable recovery backup notices persisted before UI mount or
+  // across a crash between SQLite intent retirement and event delivery. Asked
+  // once the account in the window is known, and again for another one: each
+  // sees, and so acknowledges, only its own.
+  useEffect(() => {
+    if (account === undefined || windowLocked) return;
+    if (noticesAccount.current !== account) {
+      if (noticesAccount.current !== undefined) recoveryNoticeSessionRef.current.startOver();
+      noticesAccount.current = account;
+    }
+    let current = true;
+    void invoke<RecoveryBackupNotice[] | null>('list_pending_cloud_recovery_backup_notices', { account })
+      .then((pending) => {
+        // `null`: another account is active, and the window is about to know.
+        if (!current || pending === null) return;
+        const held = heldBackups.current.get(account) ?? [];
+        heldBackups.current.delete(account);
+        recordRecoveryBackups([...held, ...pending]);
+      })
+      .catch((err) => {
+        logger.debug('Failed to list pending cloud recovery backup notices:', err);
+      });
+    return () => { current = false; };
+  }, [account, windowLocked, recordRecoveryBackups]);
 
   useEffect(() => {
+    let mounted = true;
     const formatBytes = (bytes: number): string => {
       if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
       const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -217,8 +319,10 @@ export function useCloudSync(options: UseCloudSyncOptions) {
 
     // Listen for cloud sync status events: createTauriListener protects
     // against the orphan-listener race when cleanup fires before `listen()` resolves.
-    const unlistenStatus = createTauriListener<{ status: string; message: string }>('cloud-sync-status', (event) => {
+    const unlistenStatus = createTauriListener<{ status: string; message: string; finishing?: boolean }>('cloud-sync-status', (event) => {
       const { status, message } = event.payload;
+      // Before the debounce: the end of a stop repeats its status.
+      setCloudStopping(event.payload.finishing === true);
       const { activityLog: al, humanLog: hl, t: tr, cloudServerName: csn } = callbacksRef.current;
       logger.debug('Cloud status:', status, message);
 
@@ -316,6 +420,16 @@ export function useCloudSync(options: UseCloudSyncOptions) {
       }
     });
 
+    const unlistenRecoveryBackup = createTauriListener<{
+      preservedBackups?: { originalPath: string; backupPath: string }[];
+      account: number | null;
+    }>('cloud-sync-recovery-backup', (event) => {
+      const preservedBackups = Array.isArray(event.payload?.preservedBackups)
+        ? event.payload.preservedBackups
+        : [];
+      tellRecoveryBackups(preservedBackups, event.payload.account);
+    });
+
     // Listen for cloud sync completion: update the existing "Syncing..." log entry
     // instead of creating a duplicate. Clear cloudSyncLogId so the later 'active' status
     // event doesn't create yet another update.
@@ -323,16 +437,30 @@ export function useCloudSync(options: UseCloudSyncOptions) {
       uploaded: number;
       downloaded: number;
       errors: string[];
+      skipped_details?: { left_out?: boolean; deferred?: boolean }[];
       file_details?: { path: string; direction: string; size: number }[];
+      preserved_backups?: { originalPath: string; backupPath: string }[];
+      account: number | null;
     }>('cloud_sync_complete', (event) => {
-      const { activityLog: al, t: tr } = callbacksRef.current;
+      const { activityLog: al, t: tr, account: inWindow } = callbacksRef.current;
       const result = event.payload;
       const hasErrors = result.errors.length > 0;
-      const syncedFiles = Array.isArray(result.file_details) ? result.file_details : [];
+      // The names of the files are for the account whose cycle it was.
+      const syncedFiles = Array.isArray(result.file_details) && result.account === inWindow ? result.file_details : [];
+      const preservedBackups = Array.isArray(result.preserved_backups)
+        ? result.preserved_backups
+        : [];
       const details = undefined;
-      const msg = hasErrors
+      const outcome = hasErrors
         ? tr('cloud.syncError', { count: result.errors.length.toString() })
         : tr('cloud.syncComplete', { uploaded: result.uploaded.toString(), downloaded: result.downloaded.toString() });
+      const leftOut = (result.skipped_details ?? []).filter(entry => entry.left_out).length;
+      const deferred = (result.skipped_details ?? []).filter(entry => entry.deferred).length;
+      const msg = [
+        outcome,
+        ...(deferred > 0 ? [`${tr('syncPanel.reportSkipped')}: ${deferred}`] : []),
+        ...(leftOut > 0 ? [tr('syncPanel.leftOut', { count: leftOut.toString() })] : []),
+      ].join('. ');
 
       if (cloudSyncLogId) {
         al.updateEntry(cloudSyncLogId, {
@@ -344,6 +472,8 @@ export function useCloudSync(options: UseCloudSyncOptions) {
       } else {
         al.log('INFO', msg, hasErrors ? 'error' : 'success', details);
       }
+
+      tellRecoveryBackups(preservedBackups, result.account);
 
       // Also emit per-file records for clearer activity browsing/copying
       if (!hasErrors && syncedFiles.length > 0) {
@@ -365,25 +495,29 @@ export function useCloudSync(options: UseCloudSyncOptions) {
         }
       }
 
-      // Refresh file panels after sync
-      callbacksRef.current.onSyncComplete?.();
+      const { filePanels } = callbacksRef.current;
+      if (filePanels?.isConnected) filePanels.refreshRemote();
+      filePanels?.refreshLocal();
     });
 
     const reread = rereadConfig.current;
     return () => {
+      mounted = false;
       configRereads.delete(reread);
       rereadConfig.current = () => {};
       // A read still in flight belongs to this mount.
       latestRead.current += 1;
       unlistenStatus();
       unlistenMenu();
+      unlistenRecoveryBackup();
       unlistenSyncComplete();
     };
   }, []);
 
-  // Auto-start background sync only after vault is unlocked and not paused
+  // Auto-start background sync only after vault is unlocked and not paused by
+  // the user. A sync that waits for its account runs: it sees the account return.
   useEffect(() => {
-    if (isAppLocked || !isCloudActive || isCloudPaused) return;
+    if (isAppLocked || !isCloudActive || (isCloudPaused && !isCloudWaiting)) return;
 
     const startSync = async () => {
       logger.debug('Vault unlocked and cloud enabled, starting background sync...');
@@ -395,12 +529,13 @@ export function useCloudSync(options: UseCloudSyncOptions) {
       }
     };
     startSync();
-  }, [isAppLocked, isCloudActive, isCloudPaused]);
+  }, [isAppLocked, isCloudActive, isCloudPaused, isCloudWaiting]);
 
   return {
     showCloudPanel,
     setShowCloudPanel,
     cloudSyncing,
+    cloudStopping,
     isCloudActive,
     isCloudPaused,
     cloudServerName,

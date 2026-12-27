@@ -160,7 +160,7 @@
       }
     ]
   },
-  "app_version": "4.2.7",
+  "app_version": "4.2.9",
   "cli": {
     "count": 99,
     "subcommands": [
@@ -574,7 +574,7 @@
     "mcp_tools_aliases": 38,
     "mcp_tools_primary": 40,
     "mcp_tools_total": 78,
-    "tauri_commands": 820
+    "tauri_commands": 842
   },
   "mcp": {
     "count": 78,
@@ -610,7 +610,7 @@
         "namespace": "aeroftp_"
       },
       {
-        "description": "Find-and-replace on a remote UTF-8 text file without downloading it locally. Replaces all occurrences by default, or only the first when `first=true`. Returns the number of replacements and bytes before/after. If no match is found, the file is NOT re-uploaded (no-op). Rejects binary files, files larger than 10 MB, and directories. On a server that cannot replace a file in one step the edit is refused and nothing is written. Where that server's replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, WebDAV), `allow_non_atomic` true accepts it: the previous file is set aside, the new one is moved into its place, and the old one is then deleted.",
+        "description": "Find-and-replace on a remote UTF-8 text file without downloading it locally. Replaces all occurrences by default, or only the first when `first=true`. Returns the number of replacements and bytes before/after. If no match is found, the file is NOT re-uploaded (no-op). Rejects binary files, files larger than 10 MB, and directories. On a server that cannot replace a file in one step the edit is refused and nothing is written. Where that server's replace sets the previous file aside (MEGA through the native API, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, Dosya, WebDAV), `allow_non_atomic` true accepts it: the previous file is set aside, the new one is moved into its place, and the old one is then deleted.",
         "name": "aeroftp_edit",
         "namespace": "aeroftp_"
       },
@@ -810,12 +810,12 @@
         "namespace": "remote_"
       },
       {
-        "description": "Get storage usage and quota for a remote server. By default returns the provider's reported quota (fast, one API call). For backends with no quota API (raw FTP/FTPS, most S3/WebDAV) set scan:true to recursively sum file sizes and get a real used figure (mirrors CLI `df --scan`); combined with a provider total it yields used/total/used_percent. The scan is bounded (depth 100, 500k entries; scan_truncated:true when a cap is hit) and never runs unless you opt in. Use full:true to scan from the account root, or path to scan a specific subtree (default '/').",
+        "description": "Get storage usage and quota for a remote server. By default returns the provider's reported quota (fast, one API call). For backends with no quota API (raw FTP/FTPS, most S3/WebDAV) set scan:true to recursively sum file sizes and get a real used figure (mirrors CLI `df --scan`); combined with a provider total it yields used/total/used_percent. total_bytes is null when the limit was not determined (the service sends none, or its quota could not be read), and with it free_bytes in the default answer or used_percent in a scan: null is neither proof of unlimited space nor a full disk. The scan is bounded (depth 100, 500k entries; scan_truncated:true when a cap is hit) and never runs unless you opt in. Use full:true to scan from the account root, or path to scan a specific subtree (default '/').",
         "name": "aeroftp_storage_quota",
         "namespace": "aeroftp_"
       },
       {
-        "description": "Alias of aeroftp_storage_quota (supports the same scan/full/path arguments).",
+        "description": "Alias of aeroftp_storage_quota (supports the same scan/full/path arguments). A null total_bytes, and the free_bytes or used_percent beside it, means that the limit was not determined.",
         "name": "remote_storage_quota",
         "namespace": "remote_"
       },
@@ -890,7 +890,7 @@
         "namespace": "remote_"
       },
       {
-        "description": "Find and optionally remove orphan `.aerotmp` files left by interrupted uploads (proftpd / sftp atomic-write pattern). With `dry_run=true` (default) returns the list of orphan paths and total bytes; with `dry_run=false` deletes them and reports `cleaned`/`bytes_freed`. Hard cap: 100k entries scanned. Mirrors `aeroftp cleanup` from the CLI.",
+        "description": "Find and optionally remove orphan `.aerotmp` files left by interrupted uploads (proftpd / sftp atomic-write pattern). With `dry_run=true` (default) returns the list of orphan paths and total bytes; with `dry_run=false` deletes them and reports `cleaned`/`bytes_freed`. Hard cap: 100k entries scanned. On Backblaze B2 it also lists, and with dry_run false cancels, unfinished large-file uploads at least min_age_hours old. Mirrors `aeroftp cleanup` from the CLI.",
         "name": "aeroftp_cleanup",
         "namespace": "aeroftp_"
       },
@@ -920,7 +920,7 @@
         "namespace": "remote_"
       },
       {
-        "description": "Detect duplicates on remote. similarity='exact' (default): fast path SHA-256 after size prefilter (unchanged behavior). similarity='non-identical': stage capped downloads (preserve ext for modality) then shared engine (pHash/SimHash/TLSH). Supports distance. Same modes + dry_run + caps. Returns similarity in response.",
+        "description": "Detect duplicates on remote. similarity='exact' (default): fast path SHA-256 after size prefilter (unchanged behavior). similarity='non-identical': stage capped downloads (preserve ext for modality) then shared engine (pHash/SimHash/TLSH). Supports distance. Same modes + dry_run + caps. Returns similarity in response, and `skipped`: files not compared for their size.",
         "name": "aeroftp_dedupe",
         "namespace": "aeroftp_"
       },
@@ -972,10 +972,14 @@
     ]
   },
   "parity": {
-    "name_matched_count": 478,
+    "name_matched_count": 481,
     "name_unmatched": [
       "app_ready",
       "set_close_to_tray",
+      "ack_native_quit_request",
+      "prepare_quit_app",
+      "cancel_prepared_quit",
+      "quit_app",
       "is_autostart_launch",
       "local_panel_watch",
       "local_panel_watch_stop",
@@ -1001,8 +1005,15 @@
       "file_associations_status",
       "file_associations_set_integration",
       "take_open_requests",
+      "open_launch_url",
+      "parse_launch_url",
       "file_associations_set_default",
       "file_associations_open_settings",
+      "url_handlers_status",
+      "url_handlers_apply",
+      "store_startup_task_state",
+      "store_startup_task_enable",
+      "store_startup_task_disable",
       "preview_remote_file",
       "detect_server_favicon",
       "detect_provider_favicon",
@@ -1028,6 +1039,7 @@
       "get_cloud_config",
       "save_cloud_config_cmd",
       "get_cloud_pairs_config",
+      "get_cloud_open_items",
       "save_cloud_pairs_config_cmd",
       "add_cloud_pair",
       "remove_cloud_pair",
@@ -1035,11 +1047,13 @@
       "update_excluded_folders",
       "restore_file_version",
       "get_default_cloud_folder",
+      "ack_cloud_recovery_backup_notices",
       "init_credential_store",
       "unlock_auto_keyring_credential_store",
       "bootstrap_master_credential_store",
       "get_credential_store_status",
       "store_credential",
+      "save_launch_url_profile_atomic",
       "store_oauth_app",
       "store_overlay_metadata",
       "get_credential",
@@ -1055,6 +1069,7 @@
       "user_partitions_repair_rebuild",
       "restart_app",
       "user_partitions_relocate_server_profile",
+      "settle_saved_jianguoyun_dav_folder",
       "user_partitions_add_user",
       "user_partitions_unlock_user",
       "user_partitions_lock_session",
@@ -1158,6 +1173,7 @@
       "aerocrypt_verify_recovery_kit",
       "provider_login_folder",
       "provider_start_folder",
+      "provider_place_path",
       "provider_probe_alive",
       "provider_change_dir",
       "provider_detect_aero_remote",
@@ -1165,6 +1181,8 @@
       "provider_chmod",
       "provider_connection_generation",
       "provider_gui_target_epoch",
+      "provider_gui_owner",
+      "provider_gui_overlay_epoch",
       "provider_gui_target_binding",
       "provider_gui_verify_resume_owner",
       "provider_checksum",
@@ -1257,6 +1275,7 @@
       "pty_resize",
       "pty_close",
       "ssh_shell_open",
+      "ssh_shell_ready",
       "ssh_shell_resize",
       "ssh_shell_close",
       "sftp_accept_host_key",
@@ -1317,7 +1336,7 @@
       "checkpoint_endpoints",
       "checkpoint_forget_endpoint"
     ],
-    "name_unmatched_count": 342,
+    "name_unmatched_count": 361,
     "note": "Name-based structural diff, not a semantic one. `name_matched` are Tauri commands whose token set matches a CLI/MCP/agent command (a LOWER bound on real coverage, since differently-named equivalents are missed). `name_unmatched` is the remainder: an UPPER bound for manual triage, dominated by GUI, OS-integration and internal commands with no command-line meaning, plus real capabilities named differently. Neither figure is a capability-gap count; curating genuine gaps stays manual (tracker #9)."
   },
   "schema_version": 1,
@@ -1331,6 +1350,10 @@
       "transfer_queue_scan_remote_tree",
       "app_ready",
       "set_close_to_tray",
+      "ack_native_quit_request",
+      "prepare_quit_app",
+      "cancel_prepared_quit",
+      "quit_app",
       "is_autostart_launch",
       "portable_info",
       "copy_to_clipboard",
@@ -1390,8 +1413,15 @@
       "file_associations_status",
       "file_associations_set_integration",
       "take_open_requests",
+      "open_launch_url",
+      "parse_launch_url",
       "file_associations_set_default",
       "file_associations_open_settings",
+      "url_handlers_status",
+      "url_handlers_apply",
+      "store_startup_task_state",
+      "store_startup_task_enable",
+      "store_startup_task_disable",
       "ftp_read_file_base64",
       "read_local_file",
       "read_local_file_base64",
@@ -1461,6 +1491,7 @@
       "get_cloud_config",
       "save_cloud_config_cmd",
       "get_cloud_pairs_config",
+      "get_cloud_open_items",
       "save_cloud_pairs_config_cmd",
       "add_cloud_pair",
       "remove_cloud_pair",
@@ -1487,6 +1518,8 @@
       "generate_share_link_remote",
       "generate_server_share_link",
       "get_default_cloud_folder",
+      "list_pending_cloud_recovery_backup_notices",
+      "ack_cloud_recovery_backup_notices",
       "trigger_cloud_sync",
       "start_background_sync",
       "stop_background_sync",
@@ -1498,6 +1531,7 @@
       "flatpak_config_import_status",
       "flatpak_config_import_apply",
       "store_credential",
+      "save_launch_url_profile_atomic",
       "store_oauth_app",
       "store_overlay_metadata",
       "get_credential",
@@ -1523,6 +1557,7 @@
       "user_partitions_store_legacy_server_profiles",
       "user_partitions_read_legacy_server_profiles",
       "user_partitions_relocate_server_profile",
+      "settle_saved_jianguoyun_dav_folder",
       "user_partitions_add_user",
       "user_partitions_copy_user",
       "user_partitions_unlock_user",
@@ -1539,7 +1574,6 @@
       "user_partitions_storage_stats",
       "user_partitions_get_active_setting",
       "user_partitions_set_active_setting",
-      "user_partitions_delete_active_setting",
       "mcp_client_list_servers",
       "mcp_client_upsert_server",
       "mcp_client_remove_server",
@@ -1791,6 +1825,7 @@
       "provider_crypt_cwd_in_view",
       "provider_login_folder",
       "provider_start_folder",
+      "provider_place_path",
       "provider_probe_alive",
       "provider_list_files",
       "provider_change_dir",
@@ -1811,6 +1846,8 @@
       "provider_chmod",
       "provider_connection_generation",
       "provider_gui_target_epoch",
+      "provider_gui_owner",
+      "provider_gui_overlay_epoch",
       "provider_gui_target_binding",
       "provider_gui_verify_resume_owner",
       "provider_server_copy",
@@ -2021,6 +2058,9 @@
       "kdrive_restore_from_trash",
       "kdrive_permanently_delete_trash",
       "kdrive_empty_trash",
+      "dosya_list_trash",
+      "dosya_restore_from_trash",
+      "dosya_empty_trash",
       "b2_list_hidden",
       "b2_restore_hidden",
       "b2_permanent_delete",
@@ -2033,6 +2073,7 @@
       "pty_resize",
       "pty_close",
       "ssh_shell_open",
+      "ssh_shell_ready",
       "ssh_shell_write",
       "ssh_shell_resize",
       "ssh_shell_close",
@@ -2144,6 +2185,6 @@
       "checkpoint_endpoints",
       "checkpoint_forget_endpoint"
     ],
-    "count": 820
+    "count": 842
   }
 }

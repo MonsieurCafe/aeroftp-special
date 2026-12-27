@@ -7,7 +7,7 @@ import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react
 import { invoke } from '@tauri-apps/api/core';
 import { pickFile, pickSave } from '../utils/pickPath';
 import { sendNotification } from '@tauri-apps/plugin-notification';
-import { X, Settings, Server, Upload, Download, Palette, FolderOpen, Wifi, FileCheck, Cloud, ExternalLink, Key, KeyRound, Clock, Shield, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, CheckCircle2, MonitorCheck, Power, Sun, Moon, MoonStar, Leaf, Snowflake, Monitor, Image, Shapes, Info, Boxes, Share2, Users, Bell, ShieldOff } from 'lucide-react';
+import { X, Settings, Server, Upload, Download, Palette, FolderOpen, Wifi, FileCheck, Cloud, Key, KeyRound, Clock, Shield, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, CheckCircle2, Power, Sun, Moon, MoonStar, Leaf, Snowflake, Monitor, Image, Shapes, Boxes, Share2, Users, Bell, ShieldOff } from 'lucide-react';
 import { AeroShareContacts } from './AeroShare/AeroShareContacts';
 import { CheckpointEndpoints } from './CheckpointEndpoints';
 import { AeroSharePrivacySettings } from './AeroShare/AeroSharePrivacySettings';
@@ -18,16 +18,15 @@ import { AppearanceModeControls } from './settings/AppearanceModeControls';
 import { useIconTheme } from '../hooks/useIconTheme';
 import { getIconThemeProvider, type IconTheme } from '../utils/iconThemes';
 import { enable as enableAutostart, disable as disableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
+import { isKnownStartupTaskState, isMsixInstall, startupTaskEnabled, startupTaskHintKey, storeStartupTaskSet, storeStartupTaskState } from '../utils/storeAutostart';
 import { ServerProfile } from '../types';
 import { LanguageSelector } from './LanguageSelector';
-import { PROVIDER_LOGOS } from './ProviderLogos';
 import { ExportImportDialog } from './ExportImportDialog';
 import { accountChangeGeneration } from '../utils/userPartitions';
 import { KeystoreImportResultModal, KeystoreImportResult } from './KeystoreImportResultModal';
 import { RepairMultiUserPanel } from './RepairMultiUserPanel';
 import { GENERIC_BRIDGE_SOURCES, BRIDGE_FORMAT_EXTENSIONS } from './bridge/bridgeSources';
 import { ConfirmDialog } from './Dialogs';
-import { ImportExportIcon } from './icons/ImportExportIcon';
 import { LOCK_SCREEN_PATTERNS } from './LockScreen';
 import { APP_BACKGROUND_PATTERNS, APP_BACKGROUND_KEY, DEFAULT_APP_BACKGROUND } from '../utils/appBackgroundPatterns';
 import { IMAGE_PREVIEW_BG_PRESETS, readImagePreviewBg, writeImagePreviewBg, resolveImagePreviewBgStyle, resolveImagePreviewBgHex } from '../utils/imagePreviewBg';
@@ -37,6 +36,7 @@ import { TotpSetup } from './TotpSetup';
 import { PasswordStrengthBar } from './vault/PasswordStrengthBar';
 import { PasswordMatchHint } from './common/PasswordMatchHint';
 import { SettingsAeroCloudTab } from './settings/SettingsAeroCloudTab';
+import { SettingsOAuthApps, type OAuthAppKeys } from './settings/SettingsOAuthApps';
 import { FileAssociationsPanel } from './settings/FileAssociationsPanel';
 import { Checkbox } from './ui/Checkbox';
 import { CustomIconsManager } from './CustomIconsManager';
@@ -71,8 +71,7 @@ import {
 } from '../utils/sftpDownloadPresets';
 
 import type { UpdateInfo } from '../hooks/useAutoUpdate';
-import { useI18n, Language, AVAILABLE_LANGUAGES } from '../i18n';
-import { openUrl } from '../utils/openUrl';
+import { useI18n } from '../i18n';
 import { KeystoreImportPreview } from './KeystoreImportPreview';
 import { decisionsPayload, defaultDecisions, type ProfileDecision, type ProfilePreview } from '../utils/keystoreImportPreview';
 import { keystoreImportModalResult, keystoreImportSummary } from '../utils/keystoreImportSummary';
@@ -92,14 +91,23 @@ interface ActivityLogCallback {
 
 interface SettingsPanelProps {
     isOpen: boolean;
+    /** The lock screen is up. The panel stays mounted under it, with its unsaved edits. */
+    isAppLocked?: boolean;
     onClose: () => void;
     onOpenCloudPanel?: () => void;
+    /** AeroCloud was paused or disabled and its running transfers still end. */
+    cloudStopping: boolean;
     onActivityLog?: ActivityLogCallback;
     initialTab?: TabId;
+    /** Changes with every request to open on a tab, a provider or a file, so a
+     *  repeated one is followed while the panel is already open. */
+    openRequest?: number;
     /** Sub-tab to land on when initialTab is 'ui'. The panel stays mounted for
      *  the life of the app, so its sub-tab remembers the last visit; a caller
      *  that wants a specific pane has to say so. */
     initialAppearanceSubTab?: AppearanceSubTabId;
+    /** Provider whose card to open on the OAuth tab (its keys are missing). */
+    initialOAuthProvider?: string;
     /** Path of a .aeroftp-keystore opened via OS file association. When
      *  set (and the panel is open) the Backup tab is selected and the
      *  keystore is preloaded for import, so a double-clicked keystore
@@ -130,16 +138,7 @@ const getSelectedFontPreset = (fontFamily: string) => {
 };
 const OAUTH_SETTINGS_KEY = 'aeroftp_oauth_settings';
 
-interface OAuthSettings {
-    googledrive: { clientId: string; clientSecret: string };
-    dropbox: { clientId: string; clientSecret: string };
-    onedrive: { clientId: string; clientSecret: string };
-    box: { clientId: string; clientSecret: string };
-    pcloud: { clientId: string; clientSecret: string };
-    fourshared: { clientId: string; clientSecret: string };
-    zohoworkdrive: { clientId: string; clientSecret: string };
-    yandexdisk: { clientId: string; clientSecret: string };
-}
+type OAuthSettings = OAuthAppKeys;
 
 const defaultOAuthSettings: OAuthSettings = {
     googledrive: { clientId: '', clientSecret: '' },
@@ -374,13 +373,13 @@ const CheckUpdateButton: React.FC<CheckUpdateButtonProps> = ({ onActivityLog }) 
     );
 };
 
-export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onOpenCloudPanel, onActivityLog, initialTab, initialAppearanceSubTab, initialKeystoreImportPath, onServersChanged, theme: appThemeProp = 'auto', setTheme: setAppTheme }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, isAppLocked = false, onClose, onOpenCloudPanel, cloudStopping, onActivityLog, initialTab, openRequest, initialAppearanceSubTab, initialOAuthProvider, initialKeystoreImportPath, onServersChanged, theme: appThemeProp = 'auto', setTheme: setAppTheme }) => {
     const { effectiveTheme: previewTheme, mode: appearanceMode } = useAppearance();
     const [activeTab, setActiveTab] = useState<TabId>((initialTab as string) === 'servers' ? 'backup' : initialTab || 'general');
     const [appearanceSubTab, setAppearanceSubTab] = useState<AppearanceSubTabId>('interface');
     const { iconTheme, setIconTheme } = useIconTheme();
 
-    // Reset to initialTab when panel opens with a specific tab
+    // Go to initialTab when the panel opens on it, and at each new request while it is open
     useEffect(() => {
         if (isOpen && initialTab) {
             setActiveTab((initialTab as string) === 'servers' ? 'backup' : initialTab);
@@ -388,22 +387,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                 setAppearanceSubTab(initialAppearanceSubTab);
             }
         }
-    }, [isOpen, initialTab, initialAppearanceSubTab]);
+    }, [isOpen, initialTab, initialAppearanceSubTab, openRequest]);
     const [settings, setSettings] = useState<AppSettings>(defaultSettings);
     const settingsBase = useRef<AppSettings>(defaultSettings);
     const settingsDraft = useRef<AppSettings>(defaultSettings);
     useLayoutEffect(() => { settingsDraft.current = settings; }, [settings]);
     const panelOpen = useRef(isOpen);
-    useLayoutEffect(() => { panelOpen.current = isOpen; }, [isOpen]);
+    // Which opening, or request while open, this is: a save closes only the one
+    // it was started in.
+    const panelOpening = useRef(0);
+    // Another account mounts the panel anew: a save of this one closes no other.
+    useEffect(() => () => { panelOpening.current++; }, []);
+    useLayoutEffect(() => {
+        panelOpen.current = isOpen;
+        if (isOpen) panelOpening.current++;
+    }, [isOpen, openRequest]);
     const settingsLoadRevision = useRef(0);
     const [portableMode, setPortableMode] = useState<boolean | null>(null);
+    // Install source from portable_info; 'msix' drives the StartupTask commands
+    // instead of the autostart plugin (the package manifest owns autostart).
+    const [installFormat, setInstallFormat] = useState<string | null>(null);
+    const [autostartHintKey, setAutostartHintKey] = useState<string | null>(null);
     const autostartAtOpen = useRef<boolean | null>(null);
     const autostartEditRevision = useRef(0);
+    // Counts completed OS autostart writes: a post-import read that started
+    // before one of them is discarded whole, whatever the edit revision.
+    const autostartOsWriteCount = useRef(0);
     // Whether the user changed the autostart checkbox since the panel opened:
     // Save Changes writes the OS state only for such an edit.
     const autostartTouched = useRef(false);
     const [oauthSettings, setOauthSettings] = useState<OAuthSettings>(defaultOAuthSettings);
     const oauthEdits = useRef<Partial<Record<keyof OAuthSettings, { clientId?: boolean; clientSecret?: boolean }>>>({});
+    // Settles when the save in progress, if any, has written the OAuth keys or failed.
+    const oauthWrites = useRef<Promise<void>>(Promise.resolve());
     const [servers, setServers] = useState<ServerProfile[]>([]);
     // The account `servers` was read under, captured in that read; the export
     // dialog sends it so the backend refuses the export on an account switch.
@@ -511,7 +527,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
     const { density: myServersDensity, setDensity: setMyServersDensity } = useMyServersDensity();
     const [showMasterPassword, setShowMasterPassword] = useState(false);
     const [masterPasswordError, setMasterPasswordError] = useState('');
-    const [showOAuthSecrets, setShowOAuthSecrets] = useState(false);
 
     // TOTP 2FA state
     const [showTotpSetup, setShowTotpSetup] = useState(false);
@@ -598,8 +613,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
     // button (after the OS dialog) and by the file-association deep link
     // so a double-clicked .aeroftp-keystore reaches the same import /
     // key-entry UI. Reading metadata is what renders that screen.
+    const keystoreFileRef = useRef<string | null>(null);
+    useLayoutEffect(() => { keystoreFileRef.current = keystoreImportFilePath; }, [keystoreImportFilePath]);
+    const keystoreLoadRef = useRef(0);
     const loadKeystoreFromPath = useCallback(async (path: string) => {
+        const load = ++keystoreLoadRef.current;
         setKeystoreMessage(null);
+        // Another file, or its password, must not stay ready to import while
+        // this one is read, or if it cannot be read.
+        if (keystoreFileRef.current !== path) {
+            setKeystoreMetadata(null);
+            setKeystoreImportFilePath(null);
+            setKeystoreImportPassword('');
+        }
         try {
             const meta = await invoke<{
                 exportDate: string;
@@ -613,10 +639,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                     configEntries: number;
                 };
             }>('read_keystore_metadata', { filePath: path });
+            if (load !== keystoreLoadRef.current) return;
             setKeystoreMetadata(meta);
             setKeystoreImportFilePath(path);
         } catch (err) {
-            setKeystoreMessage({ type: 'error', text: String(err) });
+            if (load === keystoreLoadRef.current) setKeystoreMessage({ type: 'error', text: String(err) });
         }
     }, []);
 
@@ -629,18 +656,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
             keystoreDeepLinkRef.current = null;
             return;
         }
-        if (
-            initialKeystoreImportPath &&
-            keystoreDeepLinkRef.current !== initialKeystoreImportPath
-        ) {
-            keystoreDeepLinkRef.current = initialKeystoreImportPath;
+        if (initialKeystoreImportPath) {
             setActiveTab('backup');
             // Reveal the inline keystore panel: a double-clicked .aeroftp-keystore
             // arrives for import, so the #270 reveal-inline gate must be open.
             setKeystoreAction('import');
-            void loadKeystoreFromPath(initialKeystoreImportPath);
+            // The same file asked for again keeps what was typed for it, unless
+            // it is no longer the one selected here.
+            if (keystoreDeepLinkRef.current !== initialKeystoreImportPath || keystoreFileRef.current !== initialKeystoreImportPath) {
+                keystoreDeepLinkRef.current = initialKeystoreImportPath;
+                void loadKeystoreFromPath(initialKeystoreImportPath);
+            }
         }
-    }, [isOpen, initialKeystoreImportPath, loadKeystoreFromPath]);
+    }, [isOpen, initialKeystoreImportPath, openRequest, loadKeystoreFromPath]);
 
     // i18n hook
     const { language, setLanguage, t, availableLanguages } = useI18n();
@@ -669,8 +697,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
 
     useEffect(() => {
         let disposed = false;
-        invoke<{ is_portable: boolean }>('portable_info')
-            .then(info => { if (!disposed) setPortableMode(info.is_portable); })
+        invoke<{ is_portable: boolean; install_format?: string }>('portable_info')
+            .then(info => {
+                if (disposed) return;
+                setPortableMode(info.is_portable);
+                setInstallFormat(info.install_format ?? null);
+            })
             .catch(e => logger.debug('Portable mode detection failed:', e));
         return () => { disposed = true; };
     }, []);
@@ -716,6 +748,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                         setServers([]);
                         setServersAccountId(null);
                     }
+
+                    // A panel reopened during a save would show the keys that
+                    // save replaces, and the next save would put them back.
+                    await oauthWrites.current;
 
                     // Resolve modern and legacy app pairs inside the vault only.
                     const loadOAuthFromStore = async () => {
@@ -794,19 +830,47 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
     useEffect(() => {
         autostartAtOpen.current = null;
         autostartTouched.current = false;
+        setAutostartHintKey(null);
         if (!isOpen || portableMode !== false) return;
         let disposed = false;
         const revision = autostartEditRevision.current;
-        isAutostartEnabled()
-            .then(enabled => {
+        const msix = isMsixInstall(installFormat);
+        const read = msix
+            ? storeStartupTaskState().then(info => {
+                // An unreadable or out-of-range ("unknown") state is not
+                // "disabled": leave the checkbox untouched. The hint rides
+                // along with the value and is published only after the
+                // revision guard below, so a stale read cannot overwrite the
+                // hint of a newer edit.
+                const known = !!info && isKnownStartupTaskState(info.state);
+                return {
+                    hintKey: known ? startupTaskHintKey(info!.state) : null,
+                    enabled: known ? startupTaskEnabled(info!.state) : null,
+                };
+              })
+            : isAutostartEnabled()
+                .then(enabled => ({ hintKey: null as string | null, enabled: enabled as boolean | null }))
+                .catch(() => ({ hintKey: null as string | null, enabled: null as boolean | null }));
+        read
+            .then(({ hintKey, enabled }) => {
                 // A checkbox edit or an import refresh made during the read is newer.
                 if (disposed || autostartEditRevision.current !== revision) return;
+                if (enabled === null || enabled === undefined) {
+                    // On the Store build an unreadable or "unknown" StartupTask
+                    // state must not look like "disabled": surface the already
+                    // translated Unknown label and keep the checkbox usable for
+                    // an explicit choice. The next successful read or save
+                    // republishes the verified value and clears this hint.
+                    if (msix) setAutostartHintKey('settings.fileAssociationUnknown');
+                    return;
+                }
+                setAutostartHintKey(hintKey);
                 autostartAtOpen.current = enabled;
                 setSettings(prev => ({ ...prev, launchOnStartup: enabled }));
             })
             .catch(e => logger.debug('Autostart status check failed:', e));
         return () => { disposed = true; };
-    }, [isOpen, portableMode]);
+    }, [isOpen, portableMode, installFormat]);
 
     useEffect(() => {
         if (isOpen) return;
@@ -866,6 +930,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
         const base = settingsBase.current;
         const captured = { ...settings, guiPresentation: normalizeGuiPresentation(settings.guiPresentation), fontSize: clampAppFontSize(settings.fontSize),
             fontFamily: normalizeAppFontFamily(settings.fontFamily), introHubIconSize: clampIntroHubIconSize(settings.introHubIconSize) };
+        // Capture the autostart edit revision and touched flag together with
+        // the draft: an edit made during the OAuth awaits below is newer than
+        // the captured draft and must not be written under this revision.
+        const autostartRevisionAtCapture = autostartEditRevision.current;
+        const autostartTouchedAtCapture = autostartTouched.current;
+        // The same for the OAuth fields. A copy: typing adds to the live record,
+        // and reopening the panel starts a new one.
+        const oauthEditsAtCapture = { ...oauthEdits.current };
+        const openingAtCapture = panelOpening.current;
+        let oauthWritten = () => {};
+        oauthWrites.current = new Promise<void>(resolve => { oauthWritten = resolve; });
         try {
             const scope = await bindSettingsScope(new ConnectScope(() => { if (!panelOpen.current) throw new GuiError('lease_interrupted'); }));
             // A partition that cannot be read refuses the save. The list itself is
@@ -882,7 +957,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                 const creds = oauthSettings[p];
                 // A field the user emptied is stored empty, which readers take as no
                 // value; one that was always empty stays out of the vault.
-                const edited = oauthEdits.current[p];
+                const edited = oauthEditsAtCapture[p];
                 const clientId = creds.clientId || edited?.clientId ? creds.clientId : null;
                 const clientSecret = creds.clientSecret || edited?.clientSecret ? creds.clientSecret : null;
                 if (clientId !== null || clientSecret !== null) {
@@ -891,6 +966,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                     await invoke('store_oauth_app', { provider: p, clientId, clientSecret });
                 }
             }
+            oauthWritten();
             // Remove legacy OAuth settings from localStorage
             localStorage.removeItem(OAUTH_SETTINGS_KEY);
             // Apply system menu setting immediately
@@ -898,39 +974,105 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
             // Only a checkbox edit writes the OS state, and only when it differs
             // from the state read at open; with no state read (the read failed)
             // the edit is applied as it is.
-            if (portableMode === false && autostartTouched.current && captured.launchOnStartup !== autostartAtOpen.current) {
-                const revision = autostartEditRevision.current;
+            // A failed or OS-refused autostart change must not be reported
+            // as a successful save: the other preferences stay persisted,
+            // but the panel stays open with the error feedback.
+            let autostartFailed = false;
+            let autostartFailureMessage: string | null = null;
+            if (portableMode === false && autostartTouchedAtCapture && captured.launchOnStartup !== autostartAtOpen.current) {
+                const revision = autostartRevisionAtCapture;
                 try {
-                    if (captured.launchOnStartup) {
-                        await enableAutostart();
+                    if (isMsixInstall(installFormat)) {
+                        // Store build: drive the manifest StartupTask; the OS may
+                        // refuse (DisabledByUser/Policy), which the hint shows.
+                        // A failed command throws: the catch below re-reads the
+                        // real OS state instead of reporting "disabled".
+                        const state = await storeStartupTaskSet(captured.launchOnStartup);
+                        if (!isKnownStartupTaskState(state)) throw new Error(`unknown StartupTask state "${state}"`);
+                        const enabled = startupTaskEnabled(state);
+                        autostartAtOpen.current = enabled;
+                        autostartOsWriteCount.current++;
+                        if (autostartEditRevision.current === revision) {
+                            setAutostartHintKey(startupTaskHintKey(state));
+                            setSettings((prev) => ({ ...prev, launchOnStartup: enabled }));
+                        }
+                        // The OS answered but with a different state than
+                        // requested: a refusal of this single choice, not a
+                        // successful toggle.
+                        if (enabled !== captured.launchOnStartup) {
+                            autostartFailed = true;
+                            const hintKey = startupTaskHintKey(state);
+                            // Specific hint when one exists; otherwise the generic
+                            // Store autostart description with the existing
+                            // saveFailed title. The raw state goes to the debug log.
+                            autostartFailureMessage = hintKey ? t(hintKey) : t('settings.autostartStoreDesc');
+                            logger.debug('Autostart refused by the OS, state:', state);
+                        }
                     } else {
-                        await disableAutostart();
+                        if (captured.launchOnStartup) {
+                            await enableAutostart();
+                        } else {
+                            await disableAutostart();
+                        }
+                        autostartAtOpen.current = captured.launchOnStartup;
+                        autostartOsWriteCount.current++;
                     }
-                    autostartAtOpen.current = captured.launchOnStartup;
                 } catch (e) {
                     logger.debug('Autostart toggle failed:', e);
-                    const actual = await isAutostartEnabled().catch(() => null);
+                    autostartFailed = true;
+                    autostartFailureMessage = e instanceof Error ? e.message : String(e);
+                    // Re-read the OS state after a failure, but keep an
+                    // unreadable state distinct from "disabled": never
+                    // overwrite a known state with a default.
+                    const msix = isMsixInstall(installFormat);
+                    const info = msix ? await storeStartupTaskState() : null;
+                    const known = msix && !!info && isKnownStartupTaskState(info!.state);
+                    const actual = msix
+                        ? known ? startupTaskEnabled(info!.state) : null
+                        : await isAutostartEnabled().catch(() => null);
                     autostartAtOpen.current = actual;
-                    if (actual !== null && autostartEditRevision.current === revision) {
-                        setSettings((prev) => ({ ...prev, launchOnStartup: actual }));
+                    // A recovery re-read after a write error is authoritative too:
+                    // bump the OS write count so a stale import read cannot win.
+                    autostartOsWriteCount.current++;
+                    if (autostartEditRevision.current === revision) {
+                        if (msix) setAutostartHintKey(startupTaskHintKey(known ? info!.state : null));
+                        if (actual !== null) {
+                            setSettings((prev) => ({ ...prev, launchOnStartup: actual }));
+                        }
                     }
                 }
             }
             // Keep edits made while saving; only the captured draft has been persisted.
-            const stillEdited = JSON.stringify(settingsDraft.current) !== JSON.stringify(committed);
-            setHasChanges(stillEdited);
-            setSaveState('saved');
-            // Brief "saved" feedback then close
-            setTimeout(() => {
+            const editedSinceSave = () => JSON.stringify(settingsDraft.current) !== JSON.stringify(committed)
+                || (Object.keys(oauthEdits.current) as (keyof OAuthSettings)[]).some(p => oauthEdits.current[p] !== oauthEditsAtCapture[p]);
+            const stillEdited = editedSinceSave();
+            // A failed autostart write whose recovery re-read is inconclusive
+            // (unknown OS state) leaves the change unpersisted: keep the panel
+            // dirty so Save stays enabled and the user can retry.
+            setHasChanges(stillEdited || (autostartFailed && autostartAtOpen.current === null));
+            if (autostartFailed) {
+                // Same feedback path as a failed save, but the preferences
+                // already committed stay saved and the panel stays open.
+                window.dispatchEvent(new CustomEvent('aeroftp-toast', {
+                    detail: { type: 'error', title: t('toast.saveFailed'), message: autostartFailureMessage ?? '', important: true },
+                }));
                 setSaveState('idle');
-                if (!stillEdited) onClose();
-            }, 600);
+            } else {
+                setSaveState('saved');
+                // Brief "saved" feedback then close
+                setTimeout(() => {
+                    setSaveState('idle');
+                    if (openingAtCapture === panelOpening.current && !editedSinceSave()) onClose();
+                }, 600);
+            }
         } catch (e) {
             logger.warn('Settings save failed:', e);
             window.dispatchEvent(new CustomEvent('aeroftp-toast', {
                 detail: { type: 'error', title: t('toast.saveFailed'), message: String(e), important: true },
             }));
             setSaveState('idle');
+        } finally {
+            oauthWritten();
         }
     };
 
@@ -1016,6 +1158,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
     useEffect(() => {
         if (!isOpen) return;
         const handle = window.setTimeout(() => {
+            // A field that took the focus as it opened keeps it.
+            if (panelRef.current?.contains(document.activeElement)) return;
             const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.id === activeTab));
             sidebarButtonRefs.current[activeIndex]?.focus();
         }, 0);
@@ -1346,6 +1490,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                                                 <div>
                                                                     <p className="text-sm">{t('settings.launchOnStartup')}</p>
                                                                     <p className="text-xs text-gray-500">{t('settings.launchOnStartupDesc')}</p>
+                                                                    {isMsixInstall(installFormat) && (
+                                                                        <p className="text-xs text-gray-500">{t('settings.autostartStoreDesc')}</p>
+                                                                    )}
+                                                                    {autostartHintKey && (
+                                                                        <p className="text-xs text-amber-600 dark:text-amber-400">{t(autostartHintKey)}</p>
+                                                                    )}
                                                                 </div>
                                                             }
                                                         />
@@ -1781,254 +1931,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                         the documented escape from that cap. It reached only the CLI
                                         until now, so a GUI user could watch the cap drop their
                                         oldest resumable transfer with nothing to clear instead. */}
-                                    <CheckpointEndpoints />
+                                    {/* Not under the lock screen: it names the saved profiles of the account. */}
+                                    {!isAppLocked && <CheckpointEndpoints />}
                                 </div>
                             )}
 
-                            {activeTab === 'aerocloud' && <SettingsAeroCloudTab onClose={onClose} onOpenCloudPanel={onOpenCloudPanel} />}
+                            {activeTab === 'aerocloud' && <SettingsAeroCloudTab stopping={cloudStopping} storePackage={isMsixInstall(installFormat)} onClose={onClose} onOpenCloudPanel={onOpenCloudPanel} />}
 
-                            {activeTab === 'cloudproviders' && (
-                                <div className="space-y-6">
-                                    <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">{t('settings.cloudProviderSettings')}</h3>
-                                    <div className="flex items-center justify-between">
-                                        <p className="text-sm text-gray-500">{t('settings.cloudProviderDesc')}</p>
-                                        <button data-agent="deny" type="button" onClick={() => setShowOAuthSecrets(!showOAuthSecrets)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex-shrink-0">
-                                            {showOAuthSecrets ? <EyeOff size={14} /> : <Eye size={14} />}
-                                            {showOAuthSecrets ? t('settings.hideSecrets') : t('settings.showSecrets')}
-                                        </button>
-                                    </div>
-
-                                    {/* AeroCloud moved to its own tab: see SettingsAeroCloudTab */}
-
-                                    {/* Google API (Drive + Photos) */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.googledrive ? <PROVIDER_LOGOS.googledrive size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">Google API</h4>
-                                                    <p className="text-xs text-gray-500">Google Drive, Google Photos</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://console.cloud.google.com/apis/credentials')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientId')}</label>
-                                                <input type="text" value={oauthSettings.googledrive.clientId} onChange={(e) => updateOAuthSetting('googledrive', 'clientId', e.target.value)} placeholder={t('settings.googleClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.googledrive.clientSecret} onChange={(e) => updateOAuthSetting('googledrive', 'clientSecret', e.target.value)} placeholder={t('settings.googleClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Dropbox */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.dropbox ? <PROVIDER_LOGOS.dropbox size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">Dropbox</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.connectWithDropbox')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://www.dropbox.com/developers/apps')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.appKey')}</label>
-                                                <input type="text" value={oauthSettings.dropbox.clientId} onChange={(e) => updateOAuthSetting('dropbox', 'clientId', e.target.value)} placeholder={t('settings.dropboxClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.appSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.dropbox.clientSecret} onChange={(e) => updateOAuthSetting('dropbox', 'clientSecret', e.target.value)} placeholder={t('settings.dropboxClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* OneDrive */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.onedrive ? <PROVIDER_LOGOS.onedrive size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">OneDrive</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.connectWithMicrosoft')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.applicationId')}</label>
-                                                <input type="text" value={oauthSettings.onedrive.clientId} onChange={(e) => updateOAuthSetting('onedrive', 'clientId', e.target.value)} placeholder={t('settings.onedriveClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.onedrive.clientSecret} onChange={(e) => updateOAuthSetting('onedrive', 'clientSecret', e.target.value)} placeholder={t('settings.onedriveClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Box */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.box ? <PROVIDER_LOGOS.box size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">Box</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.connectWithBox')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://app.box.com/developers/console')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientId')}</label>
-                                                <input type="text" value={oauthSettings.box.clientId} onChange={(e) => updateOAuthSetting('box', 'clientId', e.target.value)} placeholder={t('settings.boxClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.box.clientSecret} onChange={(e) => updateOAuthSetting('box', 'clientSecret', e.target.value)} placeholder={t('settings.boxClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* pCloud */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.pcloud ? <PROVIDER_LOGOS.pcloud size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">pCloud Drive</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.connectWithPcloud')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://docs.pcloud.com/my_apps/')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.manageCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientId')}</label>
-                                                <input type="text" value={oauthSettings.pcloud.clientId} onChange={(e) => updateOAuthSetting('pcloud', 'clientId', e.target.value)} placeholder={t('settings.pcloudClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.pcloud.clientSecret} onChange={(e) => updateOAuthSetting('pcloud', 'clientSecret', e.target.value)} placeholder={t('settings.pcloudClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* 4shared (OAuth 1.0) */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.fourshared ? <PROVIDER_LOGOS.fourshared size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">4shared</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.foursharedDesc')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://www.4shared.com/developer/docs/app/')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.consumerKey')}</label>
-                                                <input type="text" value={oauthSettings.fourshared.clientId} onChange={(e) => updateOAuthSetting('fourshared', 'clientId', e.target.value)} placeholder={t('settings.foursharedClientIdPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.consumerSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.fourshared.clientSecret} onChange={(e) => updateOAuthSetting('fourshared', 'clientSecret', e.target.value)} placeholder={t('settings.foursharedClientSecretPlaceholder')} className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Zoho WorkDrive */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.zohoworkdrive ? <PROVIDER_LOGOS.zohoworkdrive size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">Zoho WorkDrive</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.zohoWorkDriveDesc')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://api-console.zoho.com/')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientId')}</label>
-                                                <input type="text" value={oauthSettings.zohoworkdrive.clientId} onChange={(e) => updateOAuthSetting('zohoworkdrive', 'clientId', e.target.value)} placeholder="1000.XXXXXXXXXXXXXXXXXXXX" className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.zohoworkdrive.clientSecret} onChange={(e) => updateOAuthSetting('zohoworkdrive', 'clientSecret', e.target.value)} placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Yandex Disk */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.yandexdisk ? <PROVIDER_LOGOS.yandexdisk size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">Yandex Disk</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.yandexDiskDesc')}</p>
-                                                </div>
-                                            </div>
-                                            <button onClick={() => openUrl('https://oauth.yandex.com/client/new')} className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1">
-                                                {t('settings.getCredentials')} <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientId')}</label>
-                                                <input type="text" value={oauthSettings.yandexdisk.clientId} onChange={(e) => updateOAuthSetting('yandexdisk', 'clientId', e.target.value)} placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-medium mb-1">{t('settings.clientSecret')}</label>
-                                                <input type={showOAuthSecrets ? 'text' : 'password'} value={oauthSettings.yandexdisk.clientSecret} onChange={(e) => updateOAuthSetting('yandexdisk', 'clientSecret', e.target.value)} placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600" />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* GitHub: Device Flow OAuth */}
-                                    <div className="p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg space-y-3">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <div className="w-8 h-8 bg-white dark:bg-gray-600 border border-gray-200 dark:border-gray-500 rounded-lg flex items-center justify-center">{PROVIDER_LOGOS.github ? <PROVIDER_LOGOS.github size={18} /> : <Cloud size={16} />}</div>
-                                                <div>
-                                                    <h4 className="font-medium">GitHub</h4>
-                                                    <p className="text-xs text-gray-500">{t('settings.githubOauthDesc') || 'Device Flow OAuth: no Client ID needed'}</p>
-                                                </div>
-                                            </div>
-                                            <span className="text-xs bg-green-100 dark:bg-green-800 text-green-700 dark:text-green-300 px-2 py-0.5 rounded-full">{t('settings.noApiKeysNeeded') || 'No API keys needed'}</span>
-                                        </div>
-                                        <p className="text-sm text-gray-600 dark:text-gray-400">{t('settings.githubOauthInfo') || 'GitHub uses Device Flow OAuth with the built-in AeroFTP App. No client credentials are required. You can also use a Personal Access Token or a GitHub App .pem key from the connection screen.'}</p>
-                                    </div>
-
-                                    <div className="p-3 bg-blue-50 dark:bg-blue-900/30 rounded-lg border border-blue-200 dark:border-blue-700 flex items-start gap-2">
-                                        <Shield size={16} className="mt-0.5 flex-shrink-0 text-blue-500 dark:text-blue-400" />
-                                        <p className="text-sm text-blue-700 dark:text-blue-300">{t('settings.oauthNote')}</p>
-                                    </div>
-                                </div>
-                            )}
+                            {/* Not under the lock screen: the keys leave the page while the vault is locked. */}
+                            {activeTab === 'cloudproviders' && !isAppLocked && <SettingsOAuthApps key={`${initialOAuthProvider}:${openRequest}`} openFor={initialOAuthProvider} usedProtocols={servers.map(server => server.protocol ?? '')} apps={oauthSettings} onChange={updateOAuthSetting} />}
 
                             {activeTab === 'ui' && (
                                 <div className="space-y-4">
@@ -3738,6 +3649,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                                                     }
                                                                     setKeystoreImporting(true);
                                                                     setKeystoreImportProgress(null);
+                                                                    const importedLoad = keystoreLoadRef.current;
 
                                                                     try {
                                                                         clearKeystoreImportProgressListener();
@@ -3782,6 +3694,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                                                             // #347: the import succeeded, the decisions did not.
                                                                             profileDecisionsError?: string;
                                                                             sqliteDbsFailed?: string[];
+                                                                            sqliteDbsNotKept?: { name: string; detail: string }[];
                                                                             // Restored profiles whose security-relaxing options were put back to safe.
                                                                             securityReset?: { name: string; keys: string[] }[];
                                                                             securityResetFailed?: number;
@@ -3827,11 +3740,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                                                                 if (portableMode === false) {
                                                                                     try {
                                                                                         const revision = autostartEditRevision.current;
-                                                                                        const enabled = await isAutostartEnabled();
-                                                                                        autostartAtOpen.current = enabled;
-                                                                                        if (autostartEditRevision.current === revision) {
-                                                                                            autostartEditRevision.current++;
-                                                                                            setSettings(prev => ({ ...prev, launchOnStartup: enabled }));
+                                                                                        const osWrites = autostartOsWriteCount.current;
+                                                                                        const msix = isMsixInstall(installFormat);
+                                                                                        const info = msix ? await storeStartupTaskState() : null;
+                                                                                        // A packaged build never falls back to the
+                                                                                        // autostart plugin when the StartupTask read
+                                                                                        // fails: the toggle keeps its current value
+                                                                                        // instead of showing a wrong one.
+                                                                                        const known = msix && !!info && isKnownStartupTaskState(info.state);
+                                                                                        const enabled = msix
+                                                                                            ? known ? startupTaskEnabled(info!.state) : null
+                                                                                            : await isAutostartEnabled().catch(() => null);
+                                                                                        // A completed OS write since this read started invalidates the whole
+                                                                                        // result: baseline, hint and checkbox stay at the saved values. The
+                                                                                        // rest of the import handler must still run (vault count, modal,
+                                                                                        // server list), so this is a plain conditional, never an early return.
+                                                                                        if (autostartOsWriteCount.current === osWrites && enabled !== null) {
+                                                                                            autostartAtOpen.current = enabled;
+                                                                                            // The hint and the checkbox follow the edit revision only: a checkbox
+                                                                                            // edit made during the read is newer.
+                                                                                            if (autostartEditRevision.current === revision) {
+                                                                                                autostartEditRevision.current++;
+                                                                                                if (msix && known) setAutostartHintKey(startupTaskHintKey(info!.state));
+                                                                                                setSettings(prev => ({ ...prev, launchOnStartup: enabled }));
+                                                                                            }
+                                                                                        } else if (autostartOsWriteCount.current === osWrites && enabled === null) {
+                                                                                            // The refresh read is unavailable and no newer OS write completed
+                                                                                            // during it: the baseline becomes unknown so a later save cannot
+                                                                                            // skip the OS command against a stale saved value. The checkbox
+                                                                                            // stays unchanged.
+                                                                                            autostartAtOpen.current = null;
                                                                                         }
                                                                                     } catch {
                                                                                         /* plugin unavailable: ignore */
@@ -3890,10 +3828,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, o
                                                                             return;
                                                                         }
 
-                                                                        // Reset import state
-                                                                        setKeystoreMetadata(null);
-                                                                        setKeystoreImportFilePath(null);
-                                                                        setKeystoreImportPassword('');
+                                                                        // Reset import state, unless another file was asked for meanwhile
+                                                                        if (importedLoad === keystoreLoadRef.current) {
+                                                                            setKeystoreMetadata(null);
+                                                                            setKeystoreImportFilePath(null);
+                                                                            setKeystoreImportPassword('');
+                                                                        }
                                                                     } catch (err) {
                                                                         const errStr = String(err);
                                                                         if (errStr.includes('Invalid password') || errStr.includes('decrypt')) {

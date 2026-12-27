@@ -14,14 +14,23 @@ use std::time::Duration;
 /// Both AI clients carry API keys in `x-api-key` and `x-goog-api-key`, which
 /// reqwest does not strip on a cross-origin redirect, so they only follow
 /// redirects that stay on the origin addressed (a custom base URL included).
-pub static AI_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub static AI_HTTP_CLIENT: LazyLock<reqwest::Client> =
+    LazyLock::new(|| ai_http_client(Duration::from_secs(120)));
+
+/// Shared HTTP client for a reply that arrives whole. The provider sends nothing
+/// until the last token is written, and a long reply takes more than the two
+/// minutes of [`AI_HTTP_CLIENT`]; the user can stop it before.
+pub static AI_REPLY_CLIENT: LazyLock<reqwest::Client> =
+    LazyLock::new(|| ai_http_client(Duration::from_secs(600)));
+
+fn ai_http_client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(120))
+        .timeout(timeout)
         .redirect(crate::providers::redirect_policy::same_origin_redirect_policy())
         .build()
         .expect("Failed to create AI HTTP client")
-});
+}
 
 /// Shared HTTP client for streaming (no read timeout, only connect timeout).
 /// Pool idle timeout prevents zombie connections from stalled providers.
@@ -57,6 +66,18 @@ pub(crate) fn truncate_safe(s: &str, max_bytes: usize) -> &str {
 /// password, so the scheme is not enough): see `authorization_redaction`.
 /// Those rules come first, so `Authorization: Bearer sk-...` is one marker.
 pub fn sanitize_error_message(msg: &str) -> String {
+    sanitize_around(msg, |_| Vec::new())
+}
+
+/// [`sanitize_error_message`] for a text that can hold secrets no pattern can
+/// find, whose places `known` gives. They have to go after this, because one can
+/// be part of a label (`api-key` in `x-api-key: ...`) and without the label the
+/// credential behind it would stay. What a rule takes out grows to the whole of
+/// each secret it touches, so none is left cut in half.
+pub(crate) fn sanitize_around(
+    msg: &str,
+    known: impl Fn(&str) -> Vec<std::ops::Range<usize>>,
+) -> String {
     static RULES: LazyLock<Vec<(regex::Regex, &'static str)>> = LazyLock::new(|| {
         [
             (
@@ -73,6 +94,11 @@ pub fn sanitize_error_message(msg: &str) -> String {
             (r"sk-[A-Za-z0-9_\-]{20,}", "[REDACTED]"),     // OpenAI API keys
             (r"nvapi-[A-Za-z0-9_\-]{20,}", "[REDACTED]"),  // NVIDIA API keys
             (r"xai-[A-Za-z0-9_\-]{20,}", "[REDACTED]"),    // xAI API keys
+            (r"nt_live_[A-Za-z0-9_\-]{20,}", "[REDACTED]"), // Neon AI Gateway tokens
+            (
+                r"\b(?:gh[oprsu]|github_pat)_[A-Za-z0-9._\-]{20,}",
+                "[REDACTED]",
+            ), // GitHub tokens
             (r"(?i)Bearer\s+[A-Za-z0-9._\-/+=]{20,}", "[REDACTED]"), // Bearer tokens in error bodies
             (r"(?i)x-api-key:\s*\S+", "[REDACTED]"),                 // x-api-key header reflections
         ]
@@ -88,9 +114,114 @@ pub fn sanitize_error_message(msg: &str) -> String {
 
     let mut result = msg.to_string();
     for (re, replacement) in RULES.iter() {
-        result = re.replace_all(&result, *replacement).into_owned();
+        // In order and apart, so that a match is compared only with those near it:
+        // a provider can repeat a key thousands of times.
+        let mut found = known(&result);
+        found.sort_unstable_by_key(|place| (place.start, place.end));
+        let mut places: Vec<std::ops::Range<usize>> = Vec::with_capacity(found.len());
+        for place in found {
+            match places.last_mut() {
+                Some(last) if place.start < last.end => last.end = last.end.max(place.end),
+                _ => places.push(place),
+            }
+        }
+        let mut near = 0;
+        let (mut clean, mut done) = (String::new(), 0);
+        for found in re.captures_iter(&result) {
+            let whole = found.get(0).expect("a match has a whole").range();
+            let mut taken = whole.clone();
+            while places
+                .get(near)
+                .is_some_and(|place| place.end <= whole.start)
+            {
+                near += 1;
+            }
+            for place in places[near..]
+                .iter()
+                .take_while(|place| place.start < whole.end)
+            {
+                taken = taken.start.min(place.start)..taken.end.max(place.end);
+            }
+            // In what the match before it took.
+            if taken.start >= done {
+                clean.push_str(&result[done..taken.start]);
+                found.expand(replacement, &mut clean);
+            }
+            done = done.max(taken.end);
+        }
+        clean.push_str(&result[done..]);
+        result = clean;
     }
     result
+}
+
+/// Shown in place of an error that has a short key in it.
+const SHORT_KEY_IN_ERROR: &str = "the error text is not shown because it may contain the API key. Only a key of 8 or more characters can be cut out of it.";
+
+/// The start of a provider's error text, without the key that was sent to it:
+/// some keys have no prefix a pattern could find, and a provider can repeat
+/// what it received. The scrub comes before the cut, because a key cut in half
+/// no longer looks like one, and before the key, which can be in a label it
+/// reads. The letters of a key of fewer than eight characters can be in
+/// ordinary words, and marking them would show it: the text that has them is
+/// left out, but for the HTTP status. `ollama` is no key: the app sends it
+/// where none is needed.
+pub(crate) fn provider_error_text(text: &str, key: Option<&str>, max_bytes: usize) -> String {
+    let mut text = text.to_string();
+    let key = key.map(str::trim);
+    if let Some(key) = key.filter(|key| !key.is_empty() && *key != "ollama") {
+        // As sent, also with any of its characters as a URL carries them, and as
+        // JSON may escape it.
+        let forms = [key.to_string(), key.replace('/', "\\/")];
+        if key.chars().count() >= 8 {
+            text = crate::providers::redact_secret_values(&text, &forms);
+        } else if crate::providers::contains_any_spelling(&text, &forms) {
+            text = match leading_http_status(&text) {
+                Some(status) => format!("HTTP {status}: {SHORT_KEY_IN_ERROR}"),
+                None => SHORT_KEY_IN_ERROR.to_string(),
+            };
+        }
+    }
+    truncate_safe(&sanitize_error_message(&text), max_bytes).to_string()
+}
+
+/// The status an error of this module starts with, as `HTTP 401 ...` or
+/// `[401 ...]`. Only the number is read: what follows can be the provider's.
+fn leading_http_status(error: &str) -> Option<reqwest::StatusCode> {
+    let error = error.strip_prefix("API error: ").unwrap_or(error);
+    let status = error
+        .strip_prefix("HTTP ")
+        .or_else(|| error.strip_prefix('['))?;
+    let status: u16 = status.get(..3)?.parse().ok()?;
+    (100..600)
+        .contains(&status)
+        .then(|| reqwest::StatusCode::from_u16(status).ok())?
+}
+
+/// Whether a server refused the sign-in. Its own words can then repeat the
+/// password (`530 Login incorrect: hunter2`), where no pattern can tell it from
+/// the rest. The app asks the same in `signInRefused`
+/// (`src/components/DevTools/aiChatToolOutcome.ts`): change both.
+pub(crate) fn sign_in_refused(reason: &str) -> bool {
+    static REFUSALS: LazyLock<regex::RegexSet> = LazyLock::new(|| {
+        regex::RegexSet::new([
+            r"(?i)(?:authentication|log-?in|sign-?in) (?:failed|incorrect|rejected|refused)|AuthenticationFailed",
+            // The codes of HTTP, FTP and SMTP for it, where a code stands: `a.ts:401:7` is a line.
+            r"\[(?:401|530|535)\]|(?:^|:\s+|\()(?:401|530|535)(?:$|[\s:)-])",
+            r"(?i)\b(?:status|code|error|https?(?:/[\d.]+)?)[\s:=]+(?:401|530|535)\b",
+        ])
+        .expect("the sign-in patterns compile")
+    });
+    REFUSALS.is_match(reason)
+}
+
+/// The error of a tool as a model may read it: without the credentials a pattern
+/// can find, and with none of the server's words when it refused the sign-in.
+pub fn safe_tool_error(reason: &str) -> String {
+    if sign_in_refused(reason) {
+        return "The server refused the sign-in. Check the user name and the password or key saved for it.".to_string();
+    }
+    sanitize_error_message(reason)
 }
 
 /// The `anthropic-version` header of every Anthropic API call. Anthropic
@@ -267,6 +398,7 @@ pub enum AIProviderType {
     Novita,
     Yi,
     Kilo,
+    Neon,
 }
 
 // Image attachment for vision models
@@ -346,7 +478,7 @@ pub struct AIRequest {
     pub base_url: String,
     pub messages: Vec<ChatMessage>,
     pub max_tokens: Option<u32>,
-    pub temperature: Option<f32>,
+    pub temperature: Option<f64>,
     /// Tool definitions for native function calling (optional)
     pub tools: Option<Vec<AIToolDefinition>>,
     /// Tool results for multi-turn conversations (optional)
@@ -356,7 +488,7 @@ pub struct AIRequest {
     pub thinking_budget: Option<u32>,
     /// Top-P (nucleus) sampling parameter
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f32>,
+    pub top_p: Option<f64>,
     /// Top-K sampling parameter
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
@@ -523,6 +655,18 @@ pub enum AIError {
     InvalidResponse(String),
 }
 
+impl AIError {
+    /// The same error with nothing of `key` in its words.
+    fn without_key(self, key: Option<&str>) -> Self {
+        let clean = |text: String| provider_error_text(&text, key, usize::MAX);
+        match self {
+            Self::Api(text) => Self::Api(clean(text)),
+            Self::InvalidResponse(text) => Self::InvalidResponse(clean(text)),
+            other => other,
+        }
+    }
+}
+
 impl Serialize for AIError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -538,7 +682,7 @@ mod gemini {
 
     #[derive(Serialize)]
     pub struct GeminiRequest {
-        pub contents: Vec<GeminiContent>,
+        pub contents: Vec<serde_json::Value>,
         #[serde(rename = "generationConfig", skip_serializing_if = "Option::is_none")]
         pub generation_config: Option<GeminiGenerationConfig>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -563,50 +707,13 @@ mod gemini {
     }
 
     #[derive(Serialize)]
-    pub struct GeminiContent {
-        pub role: String,
-        pub parts: Vec<GeminiPart>,
-    }
-
-    #[derive(Serialize)]
-    pub struct GeminiPart {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub text: Option<String>,
-        #[serde(rename = "inlineData", skip_serializing_if = "Option::is_none")]
-        pub inline_data: Option<GeminiInlineData>,
-        #[serde(rename = "functionCall", skip_serializing_if = "Option::is_none")]
-        pub function_call: Option<GeminiFunctionCallPart>,
-        #[serde(rename = "functionResponse", skip_serializing_if = "Option::is_none")]
-        pub function_response: Option<GeminiFunctionResponsePart>,
-    }
-
-    #[derive(Serialize)]
-    pub struct GeminiInlineData {
-        #[serde(rename = "mimeType")]
-        pub mime_type: String,
-        pub data: String,
-    }
-
-    #[derive(Serialize)]
-    pub struct GeminiFunctionCallPart {
-        pub name: String,
-        pub args: serde_json::Value,
-    }
-
-    #[derive(Serialize)]
-    pub struct GeminiFunctionResponsePart {
-        pub name: String,
-        pub response: serde_json::Value,
-    }
-
-    #[derive(Serialize)]
     pub struct GeminiGenerationConfig {
         #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
         pub max_output_tokens: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub temperature: Option<f32>,
+        pub temperature: Option<f64>,
         #[serde(rename = "topP", skip_serializing_if = "Option::is_none")]
-        pub top_p: Option<f32>,
+        pub top_p: Option<f64>,
         #[serde(rename = "topK", skip_serializing_if = "Option::is_none")]
         pub top_k: Option<u32>,
         #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
@@ -635,7 +742,6 @@ mod gemini {
     pub struct GeminiCandidate {
         pub content: GeminiContentResponse,
         #[serde(rename = "finishReason")]
-        #[allow(dead_code)]
         pub finish_reason: Option<String>,
     }
 
@@ -647,8 +753,6 @@ mod gemini {
     #[derive(Deserialize)]
     pub struct GeminiPartResponse {
         pub text: Option<String>,
-        #[serde(rename = "functionCall")]
-        pub function_call: Option<GeminiFunctionCallResponse>,
         #[serde(rename = "executableCode")]
         pub executable_code: Option<GeminiExecutableCode>,
         #[serde(rename = "codeExecutionResult")]
@@ -665,12 +769,6 @@ mod gemini {
     pub struct GeminiCodeExecutionResult {
         pub outcome: Option<String>,
         pub output: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    pub struct GeminiFunctionCallResponse {
-        pub name: String,
-        pub args: serde_json::Value,
     }
 
     #[derive(Deserialize)]
@@ -719,40 +817,7 @@ mod gemini {
         };
 
         let gemini_request = GeminiRequest {
-            contents: request
-                .messages
-                .iter()
-                .filter(|m| m.role != "system")
-                .map(|m| {
-                    let mut parts = vec![GeminiPart {
-                        text: Some(m.content.clone()),
-                        inline_data: None,
-                        function_call: None,
-                        function_response: None,
-                    }];
-                    if let Some(images) = &m.images {
-                        for img in images {
-                            parts.push(GeminiPart {
-                                text: None,
-                                inline_data: Some(GeminiInlineData {
-                                    mime_type: img.media_type.clone(),
-                                    data: img.data.clone(),
-                                }),
-                                function_call: None,
-                                function_response: None,
-                            });
-                        }
-                    }
-                    GeminiContent {
-                        role: if m.role == "user" {
-                            "user".to_string()
-                        } else {
-                            "model".to_string()
-                        },
-                        parts,
-                    }
-                })
-                .collect(),
+            contents: crate::ai_native::gemini_contents(request)?,
             generation_config: Some(GeminiGenerationConfig {
                 max_output_tokens: request.max_tokens,
                 temperature: request.temperature,
@@ -775,7 +840,9 @@ mod gemini {
             .send()
             .await?;
 
-        let gemini_response: GeminiResponse = response.json().await?;
+        let mut body: serde_json::Value = response.json().await?;
+        let gemini_response = GeminiResponse::deserialize(&body)
+            .map_err(|e| AIError::InvalidResponse(e.to_string()))?;
 
         if let Some(error) = gemini_response.error {
             return Err(AIError::Api(error.message));
@@ -812,25 +879,11 @@ mod gemini {
         }
         let content = content_parts.join("");
 
-        // Extract function call parts
-        let tool_calls: Option<Vec<AIToolCall>> = {
-            let calls: Vec<AIToolCall> = candidate
-                .content
-                .parts
-                .iter()
-                .filter_map(|p| p.function_call.as_ref())
-                .map(|fc| AIToolCall {
-                    id: format!("gemini_{}", fc.name),
-                    name: fc.name.clone(),
-                    arguments: fc.args.clone(),
-                })
-                .collect();
-            if calls.is_empty() {
-                None
-            } else {
-                Some(calls)
-            }
+        let parts = match body.pointer_mut("/candidates/0/content/parts") {
+            Some(serde_json::Value::Array(parts)) => std::mem::take(parts),
+            _ => Vec::new(),
         };
+        let (tool_calls, native_turn) = crate::ai_native::gemini_turn(request, parts);
 
         let (input_tokens, output_tokens, total_tokens) = match &gemini_response.usage_metadata {
             Some(u) => (
@@ -842,7 +895,7 @@ mod gemini {
         };
 
         Ok(AIResponse {
-            native_turn: None,
+            native_turn,
             content: if content.is_empty() {
                 String::new()
             } else {
@@ -852,7 +905,7 @@ mod gemini {
             tokens_used: total_tokens,
             input_tokens,
             output_tokens,
-            finish_reason: None,
+            finish_reason: candidate.finish_reason,
             tool_calls,
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
@@ -867,42 +920,15 @@ mod openai_compat {
     #[derive(Serialize)]
     pub struct OpenAIRequest {
         pub model: String,
-        pub messages: Vec<OpenAIMessage>,
+        pub messages: Vec<serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub max_tokens: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub temperature: Option<f32>,
+        pub temperature: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tools: Option<Vec<OpenAITool>>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub top_p: Option<f32>,
-    }
-
-    #[derive(Serialize)]
-    pub struct OpenAIMessage {
-        pub role: String,
-        /// String for text-only, Array for multimodal (vision)
-        pub content: serde_json::Value,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub tool_call_id: Option<String>,
-        /// Tool calls requested by the assistant (echo back for tool result pairing)
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub tool_calls: Option<Vec<OpenAIToolCallSer>>,
-    }
-
-    /// Serialization-only tool call for OpenAI assistant messages
-    #[derive(Serialize)]
-    pub struct OpenAIToolCallSer {
-        pub id: String,
-        #[serde(rename = "type")]
-        pub call_type: String,
-        pub function: OpenAIToolCallFnSer,
-    }
-
-    #[derive(Serialize)]
-    pub struct OpenAIToolCallFnSer {
-        pub name: String,
-        pub arguments: String,
+        pub top_p: Option<f64>,
     }
 
     #[derive(Serialize)]
@@ -942,6 +968,7 @@ mod openai_compat {
 
     #[derive(Deserialize)]
     pub struct OpenAIToolCallResponse {
+        #[serde(default)]
         pub id: String,
         pub function: OpenAIFunctionCallResponse,
     }
@@ -949,7 +976,8 @@ mod openai_compat {
     #[derive(Deserialize)]
     pub struct OpenAIFunctionCallResponse {
         pub name: String,
-        pub arguments: String,
+        #[serde(default)]
+        pub arguments: serde_json::Value,
     }
 
     #[derive(Deserialize)]
@@ -993,42 +1021,6 @@ mod openai_compat {
             );
         }
 
-        // Build messages with vision support
-        let mut messages: Vec<OpenAIMessage> = request
-            .messages
-            .iter()
-            .map(|m| OpenAIMessage {
-                role: m.role.clone(),
-                content: m.to_openai_content(),
-                tool_call_id: m.tool_call_id.clone(),
-                tool_calls: m.tool_calls_echo.as_ref().map(|echos| {
-                    echos
-                        .iter()
-                        .map(|tc| OpenAIToolCallSer {
-                            id: tc.id.clone(),
-                            call_type: "function".to_string(),
-                            function: OpenAIToolCallFnSer {
-                                name: tc.name.clone(),
-                                arguments: tc.arguments.clone(),
-                            },
-                        })
-                        .collect()
-                }),
-            })
-            .collect();
-
-        // Append tool results as "tool" role messages
-        if let Some(ref results) = request.tool_results {
-            for r in results {
-                messages.push(OpenAIMessage {
-                    role: "tool".to_string(),
-                    content: serde_json::Value::String(r.content.clone()),
-                    tool_call_id: Some(r.tool_call_id.clone()),
-                    tool_calls: None,
-                });
-            }
-        }
-
         // Convert tool definitions
         // For OpenAI, xAI, OpenRouter: enable structured outputs (strict: true + additionalProperties: false)
         let supports_strict = matches!(
@@ -1062,7 +1054,7 @@ mod openai_compat {
 
         let openai_request = OpenAIRequest {
             model: request.model.clone(),
-            messages,
+            messages: crate::ai_native::chat_messages(request)?,
             max_tokens: request.max_tokens,
             temperature: request.temperature,
             tools,
@@ -1159,15 +1151,10 @@ mod openai_compat {
             }
         }
 
-        let response = client
-            .post(&url)
-            .headers(headers)
-            .json(&body)
-            .send()
-            .await?;
-
-        let status = response.status();
-        let body = response.text().await?;
+        let (status, body) = match post_openai_chat(client, &url, headers, body).await? {
+            Ok(response) => (response.status(), response.text().await?),
+            Err(refusal) => refusal,
+        };
 
         if !status.is_success() {
             // Try to extract error message from JSON body
@@ -1179,17 +1166,24 @@ mod openai_compat {
             return Err(AIError::Api(format!(
                 "HTTP {}: {}",
                 status,
-                truncate_safe(&body, 500)
+                provider_error_text(&body, request.api_key.as_deref(), 500)
             )));
         }
 
-        let openai_response: OpenAIResponse = serde_json::from_str(&body).map_err(|e| {
+        let unreadable = |e: serde_json::Error| {
             AIError::InvalidResponse(format!(
                 "JSON parse error: {}: body: {}",
                 e,
-                truncate_safe(&body, 200)
+                provider_error_text(&body, request.api_key.as_deref(), 200)
             ))
-        })?;
+        };
+        let mut whole: serde_json::Value = serde_json::from_str(&body).map_err(unreadable)?;
+        // A call that says nothing lacks the fields the others must have.
+        let calls = whole.pointer_mut("/choices/0/message/tool_calls");
+        if let Some(calls) = calls.and_then(serde_json::Value::as_array_mut) {
+            calls.retain(|call| !crate::ai_native::empty_call(call));
+        }
+        let openai_response = OpenAIResponse::deserialize(&whole).map_err(unreadable)?;
 
         if let Some(error) = openai_response.error {
             return Err(AIError::Api(error.message));
@@ -1201,19 +1195,30 @@ mod openai_compat {
             .ok_or_else(|| AIError::InvalidResponse("No choices in response".to_string()))?;
 
         // Parse native tool calls if present
-        let tool_calls = choice.message.tool_calls.map(|tcs| {
-            tcs.into_iter()
-                .map(|tc| AIToolCall {
-                    id: tc.id,
-                    name: tc.function.name,
-                    arguments: serde_json::from_str(&tc.function.arguments)
-                        .unwrap_or(serde_json::json!({})),
-                })
-                .collect()
-        });
+        let mut tool_calls = choice
+            .message
+            .tool_calls
+            .map(|calls| {
+                calls
+                    .into_iter()
+                    .map(|call| {
+                        let (name, sent) = (call.function.name, call.function.arguments);
+                        let raw = crate::ai_native::arguments_text(&name, "", &sent)?;
+                        crate::ai_native::whole_arguments(&name, &raw).map(|arguments| AIToolCall {
+                            id: call.id,
+                            name,
+                            arguments,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+            .map_err(AIError::InvalidResponse)?;
+        let mut turn = crate::ai_native::ChatTurn::default();
+        turn.add_whole(&whole["choices"][0]["message"]);
 
         Ok(AIResponse {
-            native_turn: None,
+            native_turn: turn.finish(request, tool_calls.as_mut()),
             content: choice.message.content.unwrap_or_default(),
             model: request.model.clone(),
             tokens_used: openai_response.usage.as_ref().and_then(|u| u.total_tokens),
@@ -1237,19 +1242,12 @@ mod anthropic {
     #[derive(Serialize)]
     pub struct AnthropicRequest {
         pub model: String,
-        pub messages: Vec<AnthropicMessage>,
+        pub messages: Vec<serde_json::Value>,
         pub max_tokens: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub temperature: Option<f32>,
+        pub temperature: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tools: Option<Vec<AnthropicToolDef>>,
-    }
-
-    #[derive(Serialize)]
-    pub struct AnthropicMessage {
-        pub role: String,
-        /// String for text-only, Array for multimodal (vision)
-        pub content: serde_json::Value,
     }
 
     #[derive(Serialize)]
@@ -1315,39 +1313,9 @@ mod anthropic {
             .find(|m| m.role == "system")
             .map(|m| m.content.clone());
 
-        let mut anthropic_messages: Vec<AnthropicMessage> = request
-            .messages
-            .iter()
-            .filter(|m| m.role != "system")
-            .map(|m| AnthropicMessage {
-                role: m.role.clone(),
-                content: m.to_anthropic_content(),
-            })
-            .collect();
-
-        // Append tool results as a user message with tool_result content blocks (Anthropic API format)
-        if let Some(ref results) = request.tool_results {
-            if !results.is_empty() {
-                let content_blocks: Vec<serde_json::Value> = results
-                    .iter()
-                    .map(|r| {
-                        serde_json::json!({
-                            "type": "tool_result",
-                            "tool_use_id": r.tool_call_id,
-                            "content": r.content,
-                        })
-                    })
-                    .collect();
-                anthropic_messages.push(AnthropicMessage {
-                    role: "user".to_string(),
-                    content: serde_json::Value::Array(content_blocks),
-                });
-            }
-        }
-
         let anthropic_request = AnthropicRequest {
             model: request.model.clone(),
-            messages: anthropic_messages,
+            messages: crate::ai_native::anthropic_messages(request)?,
             max_tokens: request.max_tokens.unwrap_or(4096),
             temperature: request.temperature,
             tools,
@@ -1423,7 +1391,13 @@ mod anthropic {
             .send()
             .await?;
 
-        let anthropic_response: AnthropicResponse = response.json().await?;
+        let mut whole: serde_json::Value = response.json().await?;
+        let blocks = whole["content"].as_array_mut().into_iter().flatten();
+        for block in blocks.filter(|block| block["type"] == "tool_use") {
+            crate::ai_native::claude_input(block, "").map_err(AIError::InvalidResponse)?;
+        }
+        let anthropic_response = AnthropicResponse::deserialize(&whole)
+            .map_err(|e| AIError::InvalidResponse(format!("JSON parse error: {e}")))?;
 
         if let Some(error) = anthropic_response.error {
             return Err(AIError::Api(error.message));
@@ -1486,8 +1460,13 @@ mod anthropic {
             _ => None,
         };
 
+        let native_turn = match whole["content"].take() {
+            serde_json::Value::Array(blocks) => crate::ai_native::claude_turn(request, blocks),
+            _ => None,
+        };
+
         Ok(AIResponse {
-            native_turn: None,
+            native_turn,
             content,
             model: request.model.clone(),
             tokens_used: total,
@@ -1506,11 +1485,16 @@ pub(crate) fn validate_provider_endpoint(
     provider_type: &AIProviderType,
     base_url: &str,
 ) -> Result<(), AIError> {
-    if *provider_type != AIProviderType::Bedrock {
-        return Ok(());
-    }
-    let invalid =
-        || AIError::Api("Amazon Bedrock requires an HTTPS endpoint without URL credentials".into());
+    let message = match provider_type {
+        AIProviderType::Bedrock => {
+            "Amazon Bedrock requires an HTTPS endpoint without URL credentials"
+        }
+        AIProviderType::Neon => {
+            "Neon AI Gateway requires the HTTPS endpoint of your branch, without URL credentials: copy NEON_AI_GATEWAY_BASE_URL from the Neon Console"
+        }
+        _ => return Ok(()),
+    };
+    let invalid = || AIError::Api(message.into());
     let url = reqwest::Url::parse(base_url).map_err(|_| invalid())?;
     if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
         return Err(invalid());
@@ -1526,32 +1510,154 @@ pub(crate) fn validate_provider_endpoint(
     Err(invalid())
 }
 
+/// The base URL requests are built on. Neon shows the bare branch host, while
+/// its OpenAI-compatible API lives under `/v1`: a host pasted as shown works.
+pub(crate) fn provider_base_url(provider_type: &AIProviderType, base_url: &str) -> String {
+    if *provider_type != AIProviderType::Neon {
+        return base_url.to_string();
+    }
+    let base = base_url.trim().trim_end_matches('/');
+    match reqwest::Url::parse(base) {
+        Ok(url) if url.path() == "/" && url.query().is_none() => format!("{base}/v1"),
+        _ => base.to_string(),
+    }
+}
+
+/// An address as written in two places, made equal: the case of the host, a last
+/// slash, the names of this computer, the `/v1` of Neon, and nothing for the
+/// usual Ollama. Only to compare: a key goes to the address as it was saved.
+pub fn address_to_compare(provider_type: &AIProviderType, address: &str) -> String {
+    let address = match address.trim() {
+        "" if *provider_type == AIProviderType::Ollama => "http://localhost:11434",
+        address => address,
+    };
+    let Ok(mut url) = reqwest::Url::parse(&provider_base_url(provider_type, address)) else {
+        return address.trim_end_matches('/').to_string();
+    };
+    if matches!(url.host_str(), Some("localhost" | "[::1]")) {
+        let _ = url.set_host(Some("127.0.0.1"));
+    }
+    String::from(url).trim_end_matches('/').to_string()
+}
+
+/// What an error is about: the parameter it names, else the words of the
+/// provider behind a router, else its message. The rest of a JSON body can repeat
+/// the whole request. Text that is not JSON is read whole.
+fn refused_field(error: &str) -> String {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(error) else {
+        return error.to_string();
+    };
+    let body = body.get(0).unwrap_or(&body);
+    let detail = body.get("error").unwrap_or(body);
+    let said = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => {
+            Some(text.clone()).filter(|text| !text.trim().is_empty())
+        }
+        other => Some(other.to_string()),
+    };
+    said(&detail["param"])
+        // OpenRouter and Kilo: the message is only "Provider returned error".
+        .or_else(|| said(&detail["metadata"]["raw"]).map(|raw| refused_field(&raw)))
+        .or_else(|| said(&detail["message"]))
+        .or_else(|| said(&detail["detail"]))
+        .unwrap_or_else(|| detail.to_string())
+}
+
+/// Some models accept only their own sampling values and answer 400 to any
+/// other. Drops the sampling fields when that is what the provider refused, so
+/// the caller sends the request once more with the model's defaults.
+pub(crate) fn drop_refused_sampling(
+    status: reqwest::StatusCode,
+    error: &str,
+    body: &mut serde_json::Value,
+) -> bool {
+    if status != reqwest::StatusCode::BAD_REQUEST {
+        return false;
+    }
+    let refused = refused_field(error);
+    if !["temperature", "top_p"].iter().any(|f| refused.contains(f)) {
+        return false;
+    }
+    let Some(fields) = body.as_object_mut() else {
+        return false;
+    };
+    let temperature = fields.remove("temperature").is_some();
+    let top_p = fields.remove("top_p").is_some();
+    temperature || top_p
+}
+
+/// Posts a chat request. When the provider refuses the sampling fields it goes
+/// out once more without them, and never a third time: there is nothing left to
+/// drop. The inner `Err` is the final refusal, status and text.
+pub(crate) async fn post_openai_chat(
+    client: &reqwest::Client,
+    url: &str,
+    headers: reqwest::header::HeaderMap,
+    mut body: serde_json::Value,
+) -> Result<Result<reqwest::Response, (reqwest::StatusCode, String)>, reqwest::Error> {
+    loop {
+        let response = client
+            .post(url)
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Ok(response));
+        }
+        let error = response.text().await.unwrap_or_default();
+        if !drop_refused_sampling(status, &error, &mut body) {
+            return Ok(Err((status, error)));
+        }
+    }
+}
+
 // Main AI call function
-pub async fn call_ai(mut request: AIRequest) -> Result<AIResponse, AIError> {
+pub async fn call_ai(request: AIRequest) -> Result<AIResponse, AIError> {
+    let key = request.api_key.clone();
+    call_provider(request)
+        .await
+        .map_err(|error| error.without_key(key.as_deref()))
+}
+
+async fn call_provider(mut request: AIRequest) -> Result<AIResponse, AIError> {
+    let mut answer = call_adapter(&mut request).await?;
+    let cut = crate::ai_native::cut_short(answer.finish_reason.as_deref());
+    answer.tool_calls =
+        crate::ai_native::uncut_calls(cut, answer.tool_calls).map_err(AIError::InvalidResponse)?;
+    crate::ai_native::fits_history(
+        &request,
+        answer.native_turn.as_ref(),
+        answer.tool_calls.as_ref(),
+    )?;
+    Ok(answer)
+}
+
+async fn call_adapter(request: &mut AIRequest) -> Result<AIResponse, AIError> {
     // Clamp top_p to [0.0, 1.0], top_k to [1, 500], and thinking_budget to [0, 128000]
     request.top_p = request.top_p.map(|v| v.clamp(0.0, 1.0));
     request.top_k = request.top_k.map(|v| v.clamp(1, 500));
     request.thinking_budget = request.thinking_budget.map(|v| v.clamp(0, 128_000));
 
     validate_provider_endpoint(&request.provider_type, &request.base_url)?;
-    crate::ai_native::validate_history(&request)?;
-    let client = &*AI_HTTP_CLIENT;
-    if crate::ai_native::modern_anthropic(&request) || crate::ai_native::modern_chat(&request) {
-        return crate::ai_native::call(client, &request).await;
+    request.base_url = provider_base_url(&request.provider_type, &request.base_url);
+    crate::ai_native::validate_history(request)?;
+    let client = &*AI_REPLY_CLIENT;
+    if crate::ai_native::modern_anthropic(request) || crate::ai_native::modern_chat(request) {
+        return crate::ai_native::call(client, request).await;
     }
 
     match request.provider_type {
-        AIProviderType::Google => gemini::call(client, &request).await,
-        AIProviderType::Anthropic => anthropic::call(client, &request).await,
+        AIProviderType::Google => gemini::call(client, request).await,
+        AIProviderType::Anthropic => anthropic::call(client, request).await,
         AIProviderType::OpenAI if request.use_responses_api.unwrap_or(false) => {
-            crate::openai_responses::call(client, &request).await
+            crate::openai_responses::call(client, request).await
         }
-        // Ollama 0.5+ supports OpenAI-compat format at /v1/chat/completions
-        AIProviderType::Ollama => {
-            openai_compat::call(client, &request, "/v1/chat/completions").await
-        }
+        AIProviderType::Ollama => crate::ai_ollama::call(client, request).await,
         // OpenAI-compatible providers: OpenAI, xAI, OpenRouter, Kimi, Qwen, DeepSeek, Custom
-        _ => openai_compat::call(client, &request, "/chat/completions").await,
+        _ => openai_compat::call(client, request, "/chat/completions").await,
     }
 }
 
@@ -1563,6 +1669,7 @@ pub async fn test_provider(
     model: Option<String>,
 ) -> Result<bool, AIError> {
     validate_provider_endpoint(&provider_type, &base_url)?;
+    let base_url = provider_base_url(&provider_type, &base_url);
     let client = &*AI_HTTP_CLIENT;
     let api_key = clean_api_key(api_key);
 
@@ -1634,125 +1741,99 @@ pub async fn test_provider(
     }
 }
 
-/// List available models from a provider API
+/// Model ids a provider lists, without the ones that cannot run AeroAgent.
 pub async fn list_models(
     provider_type: AIProviderType,
     base_url: String,
     api_key: Option<String>,
 ) -> Result<Vec<String>, AIError> {
-    validate_provider_endpoint(&provider_type, &base_url)?;
+    let entries = list_model_entries(&provider_type, &base_url, api_key).await?;
+    let id = |entry: &serde_json::Value| entry["id"].as_str().map(str::to_string);
+    Ok(entries
+        .iter()
+        .filter(|entry| !crate::ai_model_catalog::unfit_for_agent(&provider_type, entry))
+        .filter_map(id)
+        .collect())
+}
+
+/// The provider's own list, one JSON entry per model with a plain `id`.
+pub(crate) async fn list_model_entries(
+    provider_type: &AIProviderType,
+    base_url: &str,
+    api_key: Option<String>,
+) -> Result<Vec<serde_json::Value>, AIError> {
+    validate_provider_endpoint(provider_type, base_url)?;
+    let base_url = provider_base_url(provider_type, base_url);
     let client = &*AI_HTTP_CLIENT;
     let api_key = clean_api_key(api_key);
+    let key = || api_key.clone().ok_or(AIError::MissingApiKey);
 
-    match provider_type {
-        AIProviderType::Bedrock if base_url.contains("bedrock-runtime.") => Err(AIError::Api(
-            "Amazon Bedrock Runtime does not provide GET /models; add a model ID manually".into(),
-        )),
-        AIProviderType::Ollama => {
-            let url = format!("{}/api/tags", base_url);
-            let response = client.get(&url).send().await?;
-            if !response.status().is_success() {
-                return Err(AIError::Api("Ollama not reachable".to_string()));
-            }
-            let body: serde_json::Value = response.json().await?;
-            let models = body["models"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(models)
+    let request = match provider_type {
+        AIProviderType::Bedrock if base_url.contains("bedrock-runtime.") => {
+            return Err(AIError::Api(
+                "Amazon Bedrock Runtime does not provide GET /models; add a model ID manually"
+                    .into(),
+            ))
         }
-        AIProviderType::Google => {
-            let api_key = api_key.ok_or(AIError::MissingApiKey)?;
-            let url = format!("{}/models", base_url);
-            let response = client
-                .get(&url)
-                .header("x-goog-api-key", api_key)
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                return Err(AIError::Api(format!(
-                    "HTTP {}: {}",
-                    status,
-                    truncate_safe(&body, 200)
-                )));
-            }
-            let body: serde_json::Value = response.json().await?;
-            let models = body["models"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| {
-                            m["name"]
-                                .as_str()
-                                .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(models)
-        }
+        AIProviderType::Ollama => client.get(format!("{base_url}/api/tags")),
+        AIProviderType::Google => client
+            .get(format!("{base_url}/models"))
+            .query(&[("pageSize", "1000")])
+            .header("x-goog-api-key", key()?),
         AIProviderType::Anthropic => {
-            let api_key = api_key.ok_or(AIError::MissingApiKey)?;
-            let response =
-                with_anthropic_auth(client.get(anthropic_models_url(&base_url)), &api_key)
-                    .send()
-                    .await?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                return Err(AIError::Api(format!(
-                    "HTTP {}: {}",
-                    status,
-                    truncate_safe(&body, 200)
-                )));
-            }
-            let body: serde_json::Value = response.json().await?;
-            let models = body["data"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(models)
+            with_anthropic_auth(client.get(anthropic_models_url(&base_url)), &key()?)
         }
-        _ => {
-            // OpenAI-compatible (OpenAI, xAI, OpenRouter, Custom)
-            let api_key = api_key.ok_or(AIError::MissingApiKey)?;
-            let url = format!("{}/models", base_url);
-            let response = client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", api_key))
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                return Err(AIError::Api(format!(
-                    "HTTP {}: {}",
-                    status,
-                    truncate_safe(&body, 200)
-                )));
+        _ => client
+            .get(format!("{base_url}/models"))
+            .header("Authorization", format!("Bearer {}", key()?)),
+    };
+    let response = request.send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        if *provider_type == AIProviderType::Ollama {
+            return Err(AIError::Api("Ollama not reachable".to_string()));
+        }
+        let body = response.text().await.unwrap_or_default();
+        return Err(AIError::Api(format!(
+            "HTTP {}: {}",
+            status,
+            provider_error_text(&body, api_key.as_deref(), 200)
+        )));
+    }
+    Ok(model_entries(provider_type, response.json().await?))
+}
+
+fn model_entries(
+    provider_type: &AIProviderType,
+    mut body: serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let named = matches!(
+        provider_type,
+        AIProviderType::Google | AIProviderType::Ollama
+    );
+    // Together answers with the bare array, everyone else wraps it.
+    let list = if body.is_array() {
+        body
+    } else {
+        // Not an index: indexing for writing panics on text, numbers and booleans.
+        body.get_mut(if named { "models" } else { "data" })
+            .map(serde_json::Value::take)
+            .unwrap_or_default()
+    };
+    let serde_json::Value::Array(mut entries) = list else {
+        return Vec::new();
+    };
+    if named {
+        for entry in &mut entries {
+            let id = entry["name"]
+                .as_str()
+                .map(|n| n.strip_prefix("models/").unwrap_or(n).to_string());
+            if let (Some(id), Some(fields)) = (id, entry.as_object_mut()) {
+                fields.insert("id".into(), id.into());
             }
-            let body: serde_json::Value = response.json().await?;
-            let models = body["data"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(models)
         }
     }
+    entries
 }
 
 /// Pull (download) an Ollama model with streaming progress events
@@ -1793,7 +1874,11 @@ pub async fn ollama_pull_model(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, truncate_safe(&body, 500)));
+        return Err(format!(
+            "HTTP {}: {}",
+            status,
+            provider_error_text(&body, None, 500)
+        ));
     }
 
     let mut stream = response.bytes_stream();
@@ -1864,17 +1949,9 @@ pub async fn ollama_pull_model(
     Ok(())
 }
 
-/// Gemini cached content info returned to frontend
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeminiCacheInfo {
-    pub name: String,
-    pub model: String,
-    pub expire_time: String,
-    pub token_count: u32,
-}
-
 /// Ollama running model info returned to frontend
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OllamaRunningModel {
     pub name: String,
     pub size: u64,
@@ -1897,7 +1974,11 @@ pub async fn ollama_list_running(base_url: String) -> Result<Vec<OllamaRunningMo
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, truncate_safe(&body, 500)));
+        return Err(format!(
+            "HTTP {}: {}",
+            status,
+            provider_error_text(&body, None, 500)
+        ));
     }
 
     let body: serde_json::Value = response
@@ -2005,17 +2086,56 @@ mod authorization_tests {
 mod api_key_tests {
     use super::*;
 
+    /// The cases of `aiChatToolOutcome.test.ts`: the password is in plain words,
+    /// as a server that echoes it sends it.
     #[test]
-    fn bare_nvidia_and_xai_keys_are_redacted_from_error_text() {
+    fn a_refused_sign_in_reaches_the_model_without_the_words_of_the_server() {
+        for reason in [
+            "530 Login incorrect: FIXTUREWORD",
+            "Authentication failed: no user with FIXTUREWORD",
+            "Failed to connect: Invalid response: [530] FIXTUREWORD is wrong",
+            "HTTP/1.1 401 FIXTUREWORD",
+            "upload failed (401): FIXTUREWORD",
+            "SMTP error: 535 5.7.8 FIXTUREWORD",
+            "HTTP 401, FIXTUREWORD",
+        ] {
+            let said = safe_tool_error(reason);
+            assert!(said.contains("refused the sign-in"), "{reason}: {said}");
+            assert!(!said.contains("FIXTUREWORD"), "{reason}: {said}");
+        }
+        for reason in [
+            "Permission denied on /a",
+            "550 /docs/401.txt: no such file",
+            "src/a.ts:401:7 unexpected token",
+            "a.ts(401,7): error TS1005",
+            "Invalid response: [553] name not allowed",
+            "copied 401 of 500 files, then the disk was full",
+        ] {
+            assert_eq!(safe_tool_error(reason), reason);
+        }
+        // Any other error still loses the keys in it.
+        let key = "sk-Ab3dEf6hIj9kLm2nOp5qRs8t";
+        assert_eq!(
+            safe_tool_error(&format!("bad key {key}")),
+            "bad key [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn bare_provider_keys_are_redacted_from_error_text() {
         for key in [
+            concat!("nt_live_", "Fake0fake_Fake1fake_Fake2fake_Fake3fake"),
             "nvapi-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_-Ab3dEf6hIj9kLm2nOp5",
             "xai-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z",
+            // The token of a GitHub App is made for the connection and kept nowhere.
+            concat!("ghs_", "Fake0fakeFake1fakeFake2fakeFake3fake"),
+            concat!("github_pat_", "Fake0fake_Fake1fake_Fake2fake"),
         ] {
             let message = sanitize_error_message(&format!("401: invalid key {key} for this model"));
             assert_eq!(message, "401: invalid key [REDACTED] for this model");
         }
         // Model names that merely start the same way are not keys.
-        let names = "model xai-grok-4.7 on nvapi-docs";
+        let names = "model xai-grok-4.7 on nvapi-docs, branch ghs_notes";
         assert_eq!(sanitize_error_message(names), names);
     }
 
@@ -2043,6 +2163,195 @@ mod api_key_tests {
         // reported success for a key the chat then saw rejected with 401.
         assert_eq!(provider_test_path(&AIProviderType::OpenRouter), "/key");
         assert_eq!(provider_test_path(&AIProviderType::OpenAI), "/models");
+    }
+
+    #[test]
+    fn a_neon_host_pasted_as_the_console_shows_it_gets_the_api_path() {
+        let host = "https://br-test-api.ai.c-1.eu-central-1.aws.neon.tech";
+        let api = format!("{host}/v1");
+        for pasted in [
+            host.to_string(),
+            format!(" {host}/ "),
+            api.clone(),
+            format!("{api}/"),
+        ] {
+            assert_eq!(provider_base_url(&AIProviderType::Neon, &pasted), api);
+        }
+        // Every other provider keeps the address the user wrote.
+        assert_eq!(
+            provider_base_url(&AIProviderType::Custom, "https://one.test"),
+            "https://one.test"
+        );
+        for refused in ["", "br-test.aws.neon.tech", "http://br-test.aws.neon.tech"] {
+            assert!(validate_provider_endpoint(&AIProviderType::Neon, refused).is_err());
+        }
+    }
+
+    /// `OllamaGpuMonitor.tsx` reads these names.
+    #[test]
+    fn a_running_ollama_model_reaches_the_monitor_under_its_field_names() {
+        let model = OllamaRunningModel {
+            name: "m".into(),
+            size: 2,
+            vram_size: 1,
+            expires_at: "t".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(model).unwrap(),
+            serde_json::json!({"name": "m", "size": 2, "vramSize": 1, "expiresAt": "t"})
+        );
+    }
+
+    #[test]
+    fn model_lists_are_read_in_every_shape_providers_use() {
+        let ids = |provider, body| -> Vec<String> {
+            model_entries(&provider, body)
+                .iter()
+                .filter_map(|m| m["id"].as_str().map(str::to_string))
+                .collect()
+        };
+        let wrapped = serde_json::json!({"object": "list", "data": [{"id": "a"}]});
+        assert_eq!(ids(AIProviderType::OpenAI, wrapped), ["a"]);
+        assert_eq!(
+            ids(AIProviderType::Together, serde_json::json!([{"id": "b"}])),
+            ["b"]
+        );
+        let google = serde_json::json!({"models": [{"name": "models/c"}]});
+        assert_eq!(ids(AIProviderType::Google, google), ["c"]);
+        let ollama = serde_json::json!({"models": [{"name": "d:7b"}]});
+        assert_eq!(ids(AIProviderType::Ollama, ollama), ["d:7b"]);
+        assert!(ids(AIProviderType::OpenAI, serde_json::json!({})).is_empty());
+        for odd in [
+            serde_json::json!("ok"),
+            serde_json::json!(1),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!({"data": "ok"}),
+        ] {
+            assert!(ids(AIProviderType::OpenAI, odd.clone()).is_empty(), "{odd}");
+            assert!(ids(AIProviderType::Google, odd.clone()).is_empty(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn sampling_is_dropped_only_when_the_provider_refused_it() {
+        let sent = serde_json::json!({"model": "m", "temperature": 0.3, "top_p": 0.9});
+        let bad = reqwest::StatusCode::BAD_REQUEST;
+        let refusal = "This model accepts 'temperature' only with the value 1.";
+        let mut body = sent.clone();
+        assert!(drop_refused_sampling(bad, refusal, &mut body));
+        assert_eq!(body, serde_json::json!({"model": "m"}));
+        // Nothing left to drop: the second refusal is the answer.
+        assert!(!drop_refused_sampling(bad, refusal, &mut body));
+        let mut body = sent.clone();
+        assert!(!drop_refused_sampling(bad, "unknown model", &mut body));
+        assert!(!drop_refused_sampling(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            refusal,
+            &mut body
+        ));
+        assert_eq!(body, sent);
+    }
+
+    /// Answers each request with the next status and text, and returns the
+    /// request bodies once `answers` is used up or the client stops asking.
+    async fn chat_bodies_sent(answers: &[(u16, &str)]) -> (bool, Vec<serde_json::Value>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/chat", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sent = serde_json::json!({"model": "m", "temperature": 0.3, "top_p": 0.9});
+        let call = post_openai_chat(&client, &url, Default::default(), sent);
+        tokio::pin!(call);
+        let mut bodies = Vec::new();
+        for (status, text) in answers {
+            let (socket, _) = tokio::select! {
+                done = &mut call => return (done.unwrap().is_ok(), bodies),
+                accepted = listener.accept() => accepted.unwrap(),
+            };
+            let serve = async {
+                let mut reader = BufReader::new(socket);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    let line = line.trim().to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                let answer = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                reader.get_mut().write_all(answer.as_bytes()).await.unwrap();
+                serde_json::from_slice(&body).unwrap()
+            };
+            tokio::pin!(serve);
+            tokio::select! {
+                body = &mut serve => bodies.push(body),
+                done = &mut call => {
+                    bodies.push(serve.await);
+                    return (done.unwrap().is_ok(), bodies);
+                }
+            }
+        }
+        (call.await.unwrap().is_ok(), bodies)
+    }
+
+    #[tokio::test]
+    async fn a_refused_temperature_is_sent_again_once_and_no_other_error_is() {
+        let refusal = "This model accepts 'temperature' only with the value 1.";
+        let full = serde_json::json!({"model": "m", "temperature": 0.3, "top_p": 0.9});
+        let bare = serde_json::json!({"model": "m"});
+
+        let (ok, bodies) = chat_bodies_sent(&[(400, refusal), (200, "{}")]).await;
+        assert!(ok);
+        assert_eq!(bodies, [full.clone(), bare.clone()]);
+
+        // Refused twice: the second refusal is the answer.
+        let (ok, bodies) = chat_bodies_sent(&[(400, refusal), (400, refusal), (200, "{}")]).await;
+        assert!(!ok);
+        assert_eq!(bodies, [full.clone(), bare]);
+
+        // The error names the field, in its own words or as the parameter.
+        for named in [
+            r#"{"error":{"message":"Unsupported value: 'temperature'","param":null}}"#,
+            r#"{"error":{"message":"Unsupported value","param":"temperature"}}"#,
+            r#"[{"error":{"message":"top_p is fixed for this model"}}]"#,
+            r#"{"detail":[{"loc":["body","top_p"],"msg":"not allowed"}]}"#,
+            r#"{"error":"temperature is not supported"}"#,
+            r#"{"error":{"message":"temperature is not supported","param":""}}"#,
+            // A router repeats the provider behind it, as text or as JSON in a string.
+            r#"{"error":{"message":"Provider returned error","metadata":{"raw":"temperature is fixed"}}}"#,
+            r#"{"error":{"message":"Provider returned error","metadata":{"raw":"{\"error\":{\"message\":\"bad\",\"param\":\"temperature\"}}"}}}"#,
+        ] {
+            let (ok, bodies) = chat_bodies_sent(&[(400, named), (200, "{}")]).await;
+            assert!(ok, "{named}");
+            assert_eq!(bodies.len(), 2, "{named}");
+        }
+
+        // Repeating the request, or naming another parameter, is not refusing it.
+        let repeated = r#"{"error":{"message":"unknown model"},"request":{"temperature":0.3}}"#;
+        let another = r#"{"error":{"message":"max_tokens is too high with this temperature","param":"max_tokens"}}"#;
+        let behind = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"{\"error\":{\"message\":\"too high with this temperature\",\"param\":\"max_tokens\"},\"request\":{\"temperature\":0.3}}"}}}"#;
+        for other in [
+            (400, "unknown model"),
+            (400, repeated),
+            (400, another),
+            (400, behind),
+            (429, refusal),
+            (500, refusal),
+        ] {
+            let (ok, bodies) = chat_bodies_sent(&[other, (200, "{}")]).await;
+            assert!(!ok);
+            assert_eq!(bodies, std::slice::from_ref(&full), "{other:?}");
+        }
     }
 
     #[test]

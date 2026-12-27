@@ -6,11 +6,10 @@ import * as React from 'react';
 import { useState, useRef, useCallback } from 'react';
 import { X, Plus, Loader2, Wifi, WifiOff, Cloud, CloudOff, Server, Lock, ShieldCheck, Folder, Flame } from 'lucide-react';
 import { Bucket } from './connectionMethodIcons';
-import { FtpSession, SessionStatus, ProviderType, isOAuthProvider, isFourSharedProvider } from '../types';
+import { FtpSession, SessionStatus, ProviderType } from '../types';
 import type { LocalTab } from '../types/aerofile';
 import { MegaLogo, BoxLogo, PCloudLogo, AzureLogo, FilenLogo, FourSharedLogo, ZohoWorkDriveLogo, InternxtLogo, KDriveLogo, JottacloudLogo, DrimeCloudLogo, FileLuLogo, KoofrLogo, OpenDriveLogo, YandexDiskLogo, GitHubLogo, GitLabLogo, ImmichLogo, TwakeLogo, PROVIDER_LOGOS } from './ProviderLogos';
 import { useTranslation } from '../i18n';
-import { getGitHubConnectionBadge, getMegaConnectionBadge } from '../utils/providerConnectionMeta';
 import { middleClickClose } from '../utils/middleClick';
 
 interface CloudTabState {
@@ -198,6 +197,7 @@ const getProviderColor = (protocol: ProviderType | undefined): string => {
         case 'gitlab': return 'text-orange-500';
         case 'immich': return 'text-indigo-500';
         case 'twake': return 'text-sky-500';
+        case 'dosya': return 'text-green-600';
         case 'backblaze': return 'text-red-600';
         case 'sftp':
         case 'scp': return 'text-emerald-500';   // SFTP/SCP - emerald (lock)
@@ -359,16 +359,8 @@ export const SessionTabs: React.FC<SessionTabsProps> = ({
                 const isActive = session.id === activeSessionId;
                 const protocol = session.connectionParams?.protocol;
                 const isProvider = isProviderProtocol(protocol);
-                const isOAuth = protocol && (isOAuthProvider(protocol) || isFourSharedProvider(protocol));
                 const isConnected = session.status === 'connected';
                 const status = statusConfig[session.status];
-                // Badge computation kept for future colored-dot indicator
-                const _gitHubBadge = protocol === 'github'
-                    ? getGitHubConnectionBadge(session.connectionParams?.options)
-                    : null;
-                const _megaBadge = protocol === 'mega'
-                    ? getMegaConnectionBadge(session.connectionParams?.options)
-                    : null;
                 const isDragTarget = overIdx === idx && dragIdx !== null && dragIdx !== idx;
                 const isLocked = transferLocked && !isActive;
 

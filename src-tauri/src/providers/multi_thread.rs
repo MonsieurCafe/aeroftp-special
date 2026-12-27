@@ -334,7 +334,7 @@ pub fn range_read_failed(what: &str, offset: u64, e: ProviderError) -> ProviderE
 /// One `read_range` of a file read in ranges, paid to the speed limiter
 /// before it is made: at most `remaining` bytes from `offset`, `uncapped` of
 /// them when no cap is set, about one second of the cap when one is
-/// ([`crate::transfer_dag::throttle::range_read_pacing`]). `read_range` leaves
+/// ([`crate::transfer_dag::throttle::range_read_pacing_with`]). `read_range` leaves
 /// the limiter to its caller, so the engines that copy a file in ranges read
 /// through here.
 pub async fn read_range_paced(
@@ -642,8 +642,10 @@ pub(crate) fn create_segmented_temp(
     let claim = crate::providers::atomic_write::temp_claim::create_fresh(&temp)?;
     #[cfg(unix)]
     let sized = claim.file().set_len(total_size);
-    // Windows locks are not advisory: the windows write through handles of
-    // their own, so the handle is closed at once, as before.
+    // Windows locks are not advisory and the windows write through handles of
+    // their own, so the name is reserved instead, before the file is emptied.
+    #[cfg(not(unix))]
+    let reserved = crate::providers::atomic_write::temp_claim::reserve(&temp)?;
     #[cfg(windows)]
     let sized = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -678,9 +680,13 @@ pub(crate) fn create_segmented_temp(
         .set_len(total_size);
     let made = SegmentedTemp {
         held: Some(ClaimedTemp {
+            #[cfg(not(unix))]
+            file: std::fs::File::open(&temp)?,
             path: temp,
             #[cfg(unix)]
-            _claim: claim,
+            claim,
+            #[cfg(not(unix))]
+            _reserved: reserved,
         }),
     };
     sized?;
@@ -717,8 +723,9 @@ impl SegmentedRun {
 /// then publish, holes included. Dropped without being published, the
 /// temporary is removed while still claimed.
 ///
-/// The claim is taken only where `atomic_write::temp_claim` uses locks (Linux,
-/// local filesystems); elsewhere the temporary is handled as before it.
+/// Where `atomic_write::temp_claim` uses no lock the claim is a reservation of
+/// the temporary's name, which another computer that shares the disk does not
+/// see: the temporary is looked at once more before it is published.
 #[must_use = "a completed segmented run is published or discarded"]
 #[derive(Debug)]
 pub struct SegmentedTemp {
@@ -733,13 +740,28 @@ pub struct SegmentedTemp {
 struct ClaimedTemp {
     path: PathBuf,
     #[cfg(unix)]
-    _claim: crate::providers::atomic_write::temp_claim::Claimed,
+    claim: crate::providers::atomic_write::temp_claim::Claimed,
+    /// The temporary, open for as long as it is ours.
+    #[cfg(not(unix))]
+    file: std::fs::File,
+    #[cfg(not(unix))]
+    _reserved: crate::providers::temp_reservation::Reservation,
 }
 
 impl ClaimedTemp {
-    /// Remove the temporary; the claim is released afterwards, with `self`.
+    fn file(&self) -> &std::fs::File {
+        #[cfg(unix)]
+        return self.claim.file();
+        #[cfg(not(unix))]
+        return &self.file;
+    }
+
+    /// Remove the temporary, unless its name is another download's by now;
+    /// the claim is released afterwards, with `self`.
     fn remove(self) {
-        let _ = std::fs::remove_file(&self.path);
+        if crate::providers::atomic_write::is_still_at(&self.path, self.file()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -758,10 +780,16 @@ impl SegmentedTemp {
                 "segmented temporary already handed over",
             ));
         };
-        let final_path = final_path.to_path_buf();
+        let publication = super::seen_local::Publication::of(final_path);
         tokio::task::spawn_blocking(move || {
-            let renamed = std::fs::rename(&held.path, &final_path);
-            if renamed.is_err() {
+            #[cfg(test)]
+            super::atomic_write::hold_in_tests(publication.path());
+            let path = held.path.clone();
+            let may = crate::providers::atomic_write::may_publish(&path, held.file());
+            let mut held = Some(held);
+            let renamed =
+                may.and_then(|()| publication.publish_and_close(&path, || drop(held.take())));
+            if let Some(held) = held {
                 held.remove();
             }
             renamed
@@ -817,6 +845,15 @@ pub async fn file_differs_from_md5(path: PathBuf, expected: &str) -> Option<Stri
         Ok(Err(e)) => Some(format!("the assembled content could not be hashed: {e}")),
         Err(e) => Some(format!("the assembled content could not be hashed: {e}")),
     }
+}
+
+/// A completed run that wrote `content` for `final_path`.
+#[cfg(test)]
+pub(super) fn temp_for_tests(final_path: &Path, content: &[u8]) -> SegmentedTemp {
+    let path = segmented_temp_path_for(final_path);
+    let made = create_segmented_temp(path.clone(), content.len() as u64).unwrap();
+    std::fs::write(&path, content).unwrap();
+    made
 }
 
 impl Drop for SegmentedTemp {
@@ -1608,7 +1645,7 @@ where
         let bytes = bytes.clone();
         let temp_path = temp_path.to_path_buf();
         let cancel = cancel.clone();
-        join_set.spawn(async move {
+        join_set.spawn(super::copy_stop::carried(async move {
             let _permit = semaphore
                 .acquire_owned()
                 .await
@@ -1619,7 +1656,7 @@ where
                 ));
             }
             write_range_resuming(&*write_one_range, start, end, &temp_path, bytes, &cancel).await
-        });
+        }));
     }
 
     while let Some(joined) = join_set.join_next().await {
@@ -1813,6 +1850,8 @@ where
     let r_ignored = server_ignored.clone();
     let r_first_error = first_error.clone();
     let r_report_progress = report_progress.clone();
+    // The graph runs each range on a task of its own.
+    let copy_stop = super::copy_stop::carrier();
 
     let runner: Arc<dyn DagNodeRunner> = Arc::new(move |node: TransferNode| -> NodeFuture {
         let ranges = r_ranges.clone();
@@ -1823,7 +1862,7 @@ where
         let server_ignored = r_ignored.clone();
         let first_error = r_first_error.clone();
         let report_progress = r_report_progress.clone();
-        Box::pin(async move {
+        Box::pin(copy_stop.carry(async move {
             let (start, end) = ranges[node.id];
             // Mirror the JoinSet path's pre-write cancel check.
             if cancel.is_cancelled() {
@@ -1874,7 +1913,7 @@ where
                     NodeOutcome::Failed(typed)
                 }
             }
-        })
+        }))
     });
 
     // Parent cancel token is the caller's; the executor creates a graph child
@@ -2008,7 +2047,7 @@ where
         let aggregate = aggregate.clone();
         let local_path = local_path.clone();
         let cancel = cancel.clone();
-        join_set.spawn(async move {
+        join_set.spawn(super::copy_stop::carried(async move {
             let _permit = semaphore
                 .acquire_owned()
                 .await
@@ -2031,7 +2070,7 @@ where
             };
             aggregate.fetch_add(len, Ordering::Relaxed);
             Ok((part_number, part_id))
-        });
+        }));
     }
 
     let mut completed: Vec<(u32, String)> = Vec::new();
@@ -2166,6 +2205,8 @@ where
 /// [`try_http_concurrent_range_download`].
 pub(crate) fn range_read_error(e: reqwest::Error) -> ProviderError {
     super::http_send_error(e, |e| {
+        // The URL can be a presigned one, which is a credential.
+        let e = e.without_url();
         if e.is_body() || e.is_request() || e.is_connect() {
             ProviderError::NetworkError(e.to_string())
         } else if connection_ended_under(&e) {
@@ -3282,6 +3323,80 @@ pub(crate) mod pin_server {
 mod tests {
     use super::*;
     use crate::providers::HttpResultExt;
+
+    /// CodeRabbit on #1752: so do the ranges a download graph runs (B2).
+    #[tokio::test]
+    async fn a_stop_is_seen_by_every_range_of_a_graph() {
+        use crate::providers::copy_stop::{fixture, stop_if_requested, stoppable};
+        let (_, seen) = fixture::serve(|_, _| fixture::reply(200, "")).await;
+        seen.press_stop();
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("temp");
+        std::fs::write(&temp, b"contents").unwrap();
+        let download = run_ranges_via_graph(
+            &[(0, 3), (4, 7)],
+            &temp,
+            8,
+            2,
+            crate::providers::ProviderType::Backblaze,
+            crate::transfer_dag::EndpointIdentity::new("b2", "h", ""),
+            Arc::new(|_, _, _, _, _, _| async {
+                stop_if_requested().map(|()| ConcurrentRangeOutcome::Completed)
+            }),
+            CancellationToken::new(),
+            None,
+        );
+        let outcome = stoppable(seen.as_ref(), download).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "ranges ran on"
+        );
+    }
+
+    /// Ranges and parts run on tasks of their own, which see the Stop of the
+    /// copy they are a piece of.
+    #[tokio::test]
+    async fn a_stop_is_seen_by_every_range_and_part() {
+        use crate::providers::copy_stop::{fixture, stop_if_requested, stoppable};
+        let (_, seen) = fixture::serve(|_, _| fixture::reply(200, "")).await;
+        seen.press_stop();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::write(&source, b"contents").unwrap();
+        let ranges = run_ranges_via_joinset(
+            &[(0, 7)],
+            &source,
+            8,
+            1,
+            Arc::new(|_, _, _, _, _, _| async {
+                stop_if_requested().map(|()| ConcurrentRangeOutcome::Completed)
+            }),
+            CancellationToken::new(),
+            None,
+        );
+        let outcome = stoppable(seen.as_ref(), ranges).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "ranges ran on"
+        );
+        let parts = run_concurrent_part_upload(
+            ConcurrentPartUploadConfig {
+                local_path: source.clone(),
+                total_size: 8,
+                part_size: 8,
+                max_parts: 1,
+                max_parallel: 1,
+            },
+            |_, _| async { stop_if_requested().map(|()| String::new()) },
+            CancellationToken::new(),
+            None,
+        );
+        let outcome = stoppable(seen.as_ref(), parts).await;
+        assert!(
+            matches!(outcome, Err(ProviderError::Cancelled)),
+            "{outcome:?}"
+        );
+    }
 
     /// Ctrl-C drops a segmented transfer while its temporary is being created
     /// in the blocking pool. The step finishes on its own; the guard it
@@ -5424,6 +5539,32 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
+    /// Where the temporary takes no lock: a second run of the same file is
+    /// refused, not given a temporary the first would then publish with holes;
+    /// and one another computer replaced is neither published nor removed.
+    #[tokio::test]
+    async fn a_segmented_temporary_without_locks_is_its_run_s_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let _no_locks = crate::providers::atomic_write::temp_claim::NoLocksUnder::new(dir.path());
+        let final_path = dir.path().join("f.bin");
+        let path = segmented_temp_path_for(&final_path);
+        std::fs::write(&path, b"left by a crash").unwrap();
+        let first = create_segmented_temp(path.clone(), 10).expect("refused over a leftover");
+        assert_eq!(std::fs::read(&path).unwrap(), [0; 10]);
+        std::fs::write(&path, b"0123456789").unwrap();
+        assert!(create_segmented_temp(path.clone(), 10).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
+        first.publish(&final_path).await.unwrap();
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"0123456789");
+
+        let second = create_segmented_temp(path.clone(), 10).expect("the first run ended");
+        std::fs::rename(&path, dir.path().join("gone")).unwrap();
+        std::fs::write(&path, b"another").unwrap();
+        assert!(second.publish(&final_path).await.is_err());
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"0123456789");
+        assert_eq!(std::fs::read(&path).unwrap(), b"another");
+    }
+
     /// A dup shares the same open-file description, as a descriptor inherited
     /// across fork does. Closing only our copy must not prolong the claim until
     /// a concurrent child execs or exits.
@@ -5436,7 +5577,7 @@ mod tests {
         let inherited = claim.file().try_clone().unwrap();
         let claim = ClaimedTemp {
             path: path.clone(),
-            _claim: claim,
+            claim,
         };
         let probe = std::fs::File::open(&path).unwrap();
         assert!(probe.try_lock().is_err(), "setup must hold the real lock");

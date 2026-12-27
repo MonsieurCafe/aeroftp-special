@@ -2,9 +2,11 @@
 // Copyright (c) 2024-2026 axpnet -- AI-assisted (see AI-TRANSPARENCY.md)
 
 import { createIntentFixture, wrapIntentInvoke } from './testFixtures/syncIntents';
+import { unlockCount, unlocksSettled } from './unlockCount';
 import { transformWithOxc } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
 import APP from '../App.tsx?raw';
+import { connectWaitOf, duringConnectWait } from './connectWait';
 import {
     readEmptyDirAnswer,
     runRemoteSync,
@@ -15,14 +17,21 @@ import {
     filesFromJournal,
     retryPolicyForSpeed,
     deltaGateDecision,
+    isStillAsSeen,
     runDeltaGate,
     type DeltaGateDeps,
     type SyncRunFile,
     type SyncRunDirs,
     type RemoteSyncConfig,
+    type SeenFile,
     type RemoteSyncDeps,
 } from './remoteSyncRunner';
+import { adaptFileComparisons } from './recursiveCompare';
+import { noteSavedAccountStamp } from './savedAccountStamps';
+import { derivePresetPlan } from './syncPresets';
+import { buildRemoteSyncInput } from './presetToSyncRun';
 import type {
+    FileComparison,
     RetryPolicy,
     SyncErrorInfo,
     SyncJournal,
@@ -547,6 +556,26 @@ describe('remoteSyncRunner: versioned backup', () => {
             noWaitDeps(invoke),
         );
         expect(calls.some((c) => c.cmd.startsWith('sync_backup_'))).toBe(false);
+    });
+
+    // CodeRabbit 5059796780 on #1795: `Foo.txt` is the file a download of `foo.txt` replaces on
+    // Windows and on a Mac, and it was replaced with no copy kept. The archive asks the disk.
+    it.each([
+        ['download', 'sync_backup_archive_local', 'the same place', '/kept/foo.txt'],
+        ['download', 'sync_backup_archive_local', 'another file', null],
+        ['upload', 'sync_backup_archive_remote', 'the same place', '/kept/foo.txt'],
+        ['upload', 'sync_backup_archive_remote', 'another file', null],
+    ] as const)('keeps the file a new %s would replace under another spelling (%s, %s)', async (action, archive, _case, moved) => {
+        const { invoke, calls } = stampedInvoke({ [archive]: (args) => args?.rel === 'foo.txt' ? moved : null });
+        const seenDestination = { size: 10, modifiedMs: 1000, foundAs: 'Foo.txt' };
+        const report = await runRemoteSync([file('foo.txt', action, { overwritesExisting: false, seenDestination })],
+            noDirs, baseConfig(backup), {}, noWaitDeps(invoke));
+        expect(report.errors).toEqual([]);
+        expect(report.uploaded + report.downloaded).toBe(1);
+        const asked = calls.filter((c) => c.cmd === archive && c.args?.rel === 'foo.txt');
+        expect(asked).toHaveLength(1);
+        if (action === 'download') expect(asked[0].args?.seenLocal).toEqual(seenDestination);
+        expect(idx(calls, archive)).toBeLessThan(idx(calls, `${action}_file`));
     });
 
     it('turns a file delete into the move, on either side, and leaves folders to the empty-folder removal', async () => {
@@ -1450,7 +1479,7 @@ describe('remoteSyncRunner — delta savings', () => {
         const { invoke } = makeInvoke();
         const deltaStats = new Map([
             ['a.txt', { bytes_sent: 20, total_size: 100, speedup: 5 }],
-            ['b.txt', { bytes_sent: 30, total_size: 300, speedup: 10 }],
+            ['b.txt', { bytes_sent: 2, bytes_received: 28, total_size: 300, speedup: 10 }],
         ]);
         const report = await runRemoteSync(
             [file('a.txt', 'upload', { size: 100 }), file('b.txt', 'upload', { size: 300 })],
@@ -1714,7 +1743,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
         const { invoke } = makeInvoke({
             get_file_properties: () => ({
                 size: 7,
-                modified: indexPhase ? '2026-09-26T11:00:00' : '2026-09-26T10:00:00',
+                modified: indexPhase ? '2026-09-26T11:00:00Z' : '2026-09-26T10:00:00Z',
             }),
             load_sync_index_cmd: () => {
                 indexPhase = true;
@@ -1743,7 +1772,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
     it('records the downloaded file time when the remote gives none', async () => {
         let savedIndex: Record<string, unknown> | undefined;
         const { invoke } = makeInvoke({
-            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00' }),
+            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00Z' }),
             save_sync_index_cmd: (args) => {
                 savedIndex = args?.index as Record<string, unknown>;
             },
@@ -1858,7 +1887,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
         ]);
         let saved: SyncIndex | undefined;
         const { invoke, calls } = makeInvoke({
-            get_file_properties: () => ({ size: 17, modified: edited.slice(0, -1) }),
+            get_file_properties: () => ({ size: 17, modified: edited }),
             provider_bulk_support: () => ({ upload: bulk, download: false }),
             provider_sync_transfer_bulk: args => (args!.items as unknown[]).map(() => ({ status: 'completed' })),
             load_sync_index_cmd: savedAt(old, {}), save_sync_index_cmd: args => { saved = structuredClone(args!.index as SyncIndex); },
@@ -1883,7 +1912,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
     it.each([true, false])('uses current resumed upload sizes for bulk budget admission (writeIndex=%s), allowing only the final file to cross the limit', async writeIndex => {
         const resume = resumeOf(['one', 'two'].map(relative_path => ({ relative_path, action: 'upload', status: 'pending',
             attempts: 0, last_error: null, verified: null, bytes_transferred: 0, source_size: 1, source_mtime: '2026-09-26T09:00:00Z' })));
-        const { invoke, calls } = makeInvoke({ get_file_properties: () => ({ size: 100, modified: '2026-09-26T10:00:00' }),
+        const { invoke, calls } = makeInvoke({ get_file_properties: () => ({ size: 100, modified: '2026-09-26T10:00:00Z' }),
             provider_bulk_support: () => ({ upload: true, download: false }) });
         const report = await runRemoteSync(filesFromJournal(resume), noDirs, baseConfig({ isProvider: true, transferBudget: 50 }), {},
             noWaitDeps(invoke, { resumeJournal: resume, writeIndex }));
@@ -1902,7 +1931,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
         const resume = resumeOf([{ relative_path: 'one', action: 'upload', status: 'pending', attempts: 0,
             last_error: null, verified: null, bytes_transferred: 0, source_size: 1, source_mtime: '2026-09-26T09:00:00Z' }]);
         const { invoke, calls } = makeInvoke({ get_file_properties: async () => {
-            await metadata; return { size: 100, modified: '2026-09-26T10:00:00' };
+            await metadata; return { size: 100, modified: '2026-09-26T10:00:00Z' };
         }});
         const pending = runRemoteSync(filesFromJournal(resume), noDirs,
             baseConfig({ isProvider: path === 'provider', isFtp: path === 'legacy', isLocalLocal: path === 'local' }),
@@ -2033,7 +2062,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
     it('records the time and size of the uploads of a resumed run', async () => {
         let savedIndex: Record<string, unknown> | undefined;
         const { invoke, calls } = makeInvoke({
-            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00' }),
+            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00Z' }),
             load_sync_index_cmd: savedAt('2026-09-26T09:05:00Z', {}),
             save_sync_index_cmd: (args) => {
                 savedIndex = args?.index as Record<string, unknown>;
@@ -2096,7 +2125,7 @@ describe('remoteSyncRunner — GAP-6 sync index', () => {
     it('records in the journal what the index records for a transfer', async () => {
         const journals: SyncJournal[] = [];
         const { invoke } = makeInvoke({
-            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00' }),
+            get_file_properties: () => ({ size: 7, modified: '2026-09-26T10:00:00Z' }),
             save_sync_journal_cmd: (args) => {
                 journals.push(JSON.parse(JSON.stringify(args?.journal)) as SyncJournal);
             },
@@ -2959,6 +2988,7 @@ describe('the sync actions read the generation at the action (E1)', () => {
         let approve: (() => void) | undefined;
         const plan = <T>(value: T) => { order.push('plan'); return value; };
         const ctx: Record<string, unknown> = {
+            unlockCount, unlocksSettled,
             useLatestCallback: <F>(fn: F) => fn,
             useCallback: <F>(fn: F) => fn,
             activeUnifiedRemoteProfile: profile,
@@ -3002,10 +3032,12 @@ describe('the sync actions read the generation at the action (E1)', () => {
             setDeltaEligibilityPrompt: vi.fn(),
             aeroSync: { context: { pairKind: 'local-remote', activeProfileId: 'p1' }, connection: null as unknown },
             setAeroSync: vi.fn(),
-            buildMirrorSyncInput: () => plan({ files: [FILE], dirs: { remote: [], local: [] } }),
+            buildMirrorSyncInput: vi.fn(() => plan({ files: [FILE], dirs: { remote: [], local: [] } })),
             buildRemoteSyncInput: () => plan({ files: [FILE], dirs: { remote: [], local: [] } }),
             filesFromJournal: () => plan([FILE]),
             runLocalLocalSync: vi.fn(),
+            comparedLocalRoots: () => ({ source: '/local', destination: '/other' }),
+            currentLocalPath2: '/other', loadLocalFiles2: vi.fn(async () => undefined),
             SPEED_PRESETS: { normal: { deltaSyncEnabled: false } },
             canaryRunningRef: { current: false },
             setCanaryResult: (shown: { onApprove: () => void } | null) => { approve = shown?.onApprove; },
@@ -3021,7 +3053,7 @@ describe('the sync actions read the generation at the action (E1)', () => {
             runTrackedSync: async (_ref: unknown, run: () => Promise<unknown>) => run(),
             syncRefreshAbortRef: { current: null }, normalizedSyncRoot: (root: string) => root,
         };
-        const state = ctx.aeroSync as { connection: unknown };
+        const state = ctx.aeroSync as { context: { pairKind: string }; connection: unknown };
         const actions = new Function(...Object.keys(ctx), `${await compile()}; return { ${ACTIONS.join(', ')}, connectionAtAction };`)(
             ...Object.values(ctx),
         ) as Record<Action, (...args: unknown[]) => void> & { connectionAtAction: () => unknown };
@@ -3050,6 +3082,40 @@ describe('the sync actions read the generation at the action (E1)', () => {
         canary: canary ? { percent: 10, selection: 'random' } : undefined,
     });
     const preset = { preset: 'mirror', direction: 'left-to-right' };
+
+    // A resumed run has no comparison: its journal says what was left out.
+    it.each(['local-remote', 'local-local'])('names in the result of a resumed run what the comparison left out (%s)', async (pairKind) => {
+        const s = await station();
+        const ctx = s.ctx as Record<string, unknown> & typeof s.ctx;
+        s.state.context.pairKind = pairKind;
+        const launcher = (await transformWithOxc(
+            block('  const runLocalLocalSync = useLatestCallback((', '  const handleCompareMirrorLeftToRight ='), 'local-launcher.ts',
+        )).code;
+        const names = Object.keys(ctx).filter((name) => name !== 'runLocalLocalSync');
+        const launch = new Function(...names, `${launcher}; return runLocalLocalSync;`)(...names.map((name) => ctx[name]));
+        vi.mocked(ctx.runLocalLocalSync as () => void).mockImplementation(launch);
+        s.actions.handleResumeJournal({ ...JOURNAL, left_out: ['album/link'] });
+        await vi.waitFor(() => expect(ctx.setRemoteSyncResult).toHaveBeenCalledWith(
+            expect.objectContaining({ localLocal: pairKind === 'local-local', leftOut: ['album/link'] })));
+        expect(ctx.runRemoteSync.mock.calls[0][2]).toMatchObject({ leftOut: ['album/link'] });
+    });
+
+    // The file at the destination of a copied row can be another row (`Foo.txt`
+    // for `foo.txt`), which Mirror is not handed.
+    it.each(['local-local', 'local-remote', 'remote-local'])('gives Mirror every row of the comparison (%s)', async (pairKind) => {
+        const s = await station();
+        const context = s.state.context as { pairKind: string; compareResult?: unknown };
+        const row = { relativePath: 'foo.txt' };
+        const entries = [row, { relativePath: 'Foo.txt' }];
+        context.pairKind = pairKind;
+        context.compareResult = { entries };
+        s.actions.handleCompareMirrorLeftToRight([row]);
+        s.actions.handleCompareMirrorRightToLeft([row]);
+        const build = (s.ctx as unknown as { buildMirrorSyncInput: ReturnType<typeof vi.fn> }).buildMirrorSyncInput;
+        const leftIsLocal = pairKind !== 'remote-local';
+        expect(build.mock.calls).toEqual([[[row], 'left', leftIsLocal, entries], [[row], 'right', leftIsLocal, entries]]);
+        await tick();
+    });
 
     it('launches nothing when the connection switches while the canary approval waits', async () => {
         const s = await station();
@@ -3251,15 +3317,17 @@ describe('a connect shows what its provider reported', () => {
     const LEGACY = 'GitHub: a working branch named aeroftp/alice-smith/main, as earlier AeroFTP versions named it, has commits the protected branch does not.';
     const station = async (answers: unknown[]) => {
         const a = APP.indexOf('  // What a provider reported while it connected');
-        const b = APP.indexOf('  // Esc aborts an in-progress connection.', a);
+        const b = APP.indexOf('  // Esc aborts an in-progress connection (see useEscapeCancelsConnect).', a);
         if (a < 0 || b < 0) throw new Error('Missing block: runConnect');
         const { code } = await transformWithOxc(APP.slice(a, b), 'run-connect.ts');
         const queue = [...answers];
         const ctx = {
             useCallback: <F>(fn: F) => fn,
+            connectWaitOf, duringConnectWait,
             cancellableConnect: (run: (token: string) => Promise<unknown>) => run('token-1'),
             wentOnOverScpRef: { current: false },
             invoke: vi.fn(async () => queue.shift()),
+            noteSavedAccountStamp,
             notify: { warning: vi.fn() },
             humanLog: { log: vi.fn() },
             t: (key: string) => key,
@@ -3305,5 +3373,521 @@ describe('a connect shows what its provider reported', () => {
         const s = await station([{ warnings: [LEGACY] }]);
         await s.runConnect('connect_ftp', {});
         expect(s.ctx.notify.warning).not.toHaveBeenCalled();
+    });
+});
+
+describe('7AaEWq exact Unicode intent spelling', () => {
+    it('passes the exact NFD baseline_key/relative_path spelling to sync_intent_begin_cmd without NFC collapsing', async () => {
+        const nfd = 'cafe\u0301.txt';
+        const nfc = 'caf\u00e9.txt';
+        expect(nfd).not.toBe(nfc);
+        const beginPaths: string[][] = [];
+        const { invoke } = makeInvoke({
+            upload_file: () => {
+                throw new Error('interrupted upload');
+            },
+            classify_transfer_error: (args) => ({
+                kind: 'unknown',
+                message: String(args?.rawError),
+                retryable: false,
+                file_path: nfd,
+            }),
+        });
+        const deps = noWaitDeps(invoke, { writeIndex: true });
+        const backend = deps.invoke;
+        deps.invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === 'sync_intent_begin_cmd') {
+                beginPaths.push(args?.paths as string[]);
+            }
+            return backend<T>(cmd, args);
+        };
+        await runRemoteSync(
+            [file(nfd, 'upload', { baselineKey: nfd })],
+            noDirs,
+            baseConfig({ retryPolicy: { ...RETRY, max_retries: 0 } }),
+            {},
+            deps,
+        );
+        expect(beginPaths).toEqual([[nfd]]);
+        expect(beginPaths[0][0]).not.toBe(nfc);
+    });
+
+    it('7Aa1RE/7Abf1j/7Abf1h: adaptFileComparisons -> derivePresetPlan -> buildRemoteSyncInput -> runRemoteSync forwards recoveryFenceTokens on upload, skips independent twin, and never retires on delete', async () => {
+        const nfc = 'caf\u00e9.txt';
+        const nfd = 'cafe\u0301.txt';
+        const savedCalls: Array<Record<string, unknown> | undefined> = [];
+        const { invoke } = makeInvoke({
+            save_sync_index_cmd: (args) => {
+                savedCalls.push(args);
+            },
+        });
+        const deps = noWaitDeps(invoke, { writeIndex: true });
+        const backend = deps.invoke;
+        deps.invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === 'sync_intent_snapshot_cmd') {
+                return { [nfd]: 'tok-nfd-alias' } as T;
+            }
+            return backend<T>(cmd, args);
+        };
+
+        const makeComparison = (over: Partial<FileComparison>): FileComparison => ({
+            relative_path: nfc,
+            baseline_key: nfc,
+            local_info: {
+                name: nfc,
+                path: `/home/u/work/${nfc}`,
+                size: 12,
+                modified: '2026-05-22T10:00:00Z',
+                is_dir: false,
+                checksum: null,
+            },
+            remote_info: null,
+            status: 'local_only',
+            is_dir: false,
+            sync_reason: '',
+            ...over,
+        });
+
+        // Case 1: Real handoff for a matched alias upload carries `recoveryFenceTokens`
+        // all the way from FileComparison -> CompareResult -> PresetPlan -> SyncRunFile
+        // -> save_sync_index_cmd.retireFenceTokens.
+        const cmpMatched = adaptFileComparisons(
+            [makeComparison({ recovery_fence_tokens: ['tok-nfd-alias'] })],
+            true,
+        );
+        const planMatched = derivePresetPlan(cmpMatched, { preset: 'mirror', direction: 'left-to-right' });
+        const inputMatched = buildRemoteSyncInput(planMatched, true);
+        expect(inputMatched.files).toHaveLength(1);
+        expect(inputMatched.files[0].recoveryFenceTokens).toEqual(['tok-nfd-alias']);
+
+        const report = await runRemoteSync(inputMatched.files, inputMatched.dirs, baseConfig(), {}, deps);
+        expect(report.uploaded).toBe(1);
+        expect(savedCalls).toHaveLength(1);
+        expect(savedCalls[0]?.retireFenceTokens).toEqual(['tok-nfd-alias']);
+
+        // Case 2: Independent NFD file also exists (classifier omitted
+        // recovery_fence_tokens on the NFC row) -> NFC recovery must NOT retire
+        // the independent NFD token.
+        const cmpIndependent = adaptFileComparisons([makeComparison({})], true);
+        const planIndependent = derivePresetPlan(cmpIndependent, { preset: 'mirror', direction: 'left-to-right' });
+        const inputIndependent = buildRemoteSyncInput(planIndependent, true);
+        expect(inputIndependent.files[0].recoveryFenceTokens).toBeUndefined();
+
+        const reportIndependent = await runRemoteSync(inputIndependent.files, inputIndependent.dirs, baseConfig(), {}, deps);
+        expect(reportIndependent.uploaded).toBe(1);
+        expect(savedCalls).toHaveLength(2);
+        expect(savedCalls[1]?.retireFenceTokens).toBeUndefined();
+
+        // Case 3 (7Abf1h): Mirror delete of a remote-only NFC row carrying an
+        // alias recovery token must NOT attach recoveryFenceTokens to the delete
+        // step or pass it in save_sync_index_cmd.retireFenceTokens.
+        const cmpDelete = adaptFileComparisons(
+            [
+                makeComparison({
+                    local_info: null,
+                    remote_info: {
+                        name: nfc,
+                        path: `/srv/data/${nfc}`,
+                        size: 12,
+                        modified: '2026-05-22T10:00:00Z',
+                        is_dir: false,
+                        checksum: null,
+                    },
+                    status: 'remote_only',
+                    recovery_fence_tokens: ['tok-nfd-alias'],
+                }),
+            ],
+            true,
+        );
+        const planDelete = derivePresetPlan(cmpDelete, { preset: 'mirror', direction: 'left-to-right' });
+        const inputDelete = buildRemoteSyncInput(planDelete, true);
+        expect(inputDelete.files).toHaveLength(1);
+        expect(inputDelete.files[0].action).toBe('delete-remote');
+        expect(inputDelete.files[0].recoveryFenceTokens).toBeUndefined();
+
+        // Defense-in-depth in runRemoteSync even if a caller injects recoveryFenceTokens on a delete.
+        const deleteReport = await runRemoteSync(
+            [{ ...inputDelete.files[0], recoveryFenceTokens: ['tok-nfd-alias'] }],
+            inputDelete.dirs,
+            baseConfig(),
+            {},
+            deps,
+        );
+        expect(deleteReport.deleted).toBe(1);
+        expect(savedCalls).toHaveLength(3);
+        expect(savedCalls[2]?.retireFenceTokens).toBeUndefined();
+    });
+
+    it('7Abf1l: Object.prototype filenames (constructor, toString) do not inherit prototype methods as intent tokens', async () => {
+        const beginCalls: Array<Record<string, unknown> | undefined> = [];
+        const savedCalls: Array<Record<string, unknown> | undefined> = [];
+        const { invoke } = makeInvoke({
+            save_sync_index_cmd: (args) => {
+                savedCalls.push(args);
+            },
+        });
+        const deps = noWaitDeps(invoke, { writeIndex: true });
+        const backend = deps.invoke;
+        deps.invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === 'sync_intent_snapshot_cmd') {
+                return { 'notes.txt': 'tok-notes' } as T;
+            }
+            if (cmd === 'sync_intent_begin_cmd') {
+                beginCalls.push(args);
+            }
+            return backend<T>(cmd, args);
+        };
+
+        const report = await runRemoteSync(
+            [
+                file('constructor', 'upload', { baselineKey: 'constructor' }),
+                file('toString', 'upload', { baselineKey: 'toString' }),
+                file('notes.txt', 'upload', { baselineKey: 'notes.txt' }),
+            ],
+            noDirs,
+            baseConfig(),
+            {},
+            deps,
+        );
+
+        expect(report.uploaded).toBe(3);
+        expect(beginCalls).toHaveLength(3);
+        expect(beginCalls.flatMap((call) => (call?.paths as string[]) ?? [])).toEqual([
+            'constructor',
+            'toString',
+            'notes.txt',
+        ]);
+
+        expect(savedCalls).toHaveLength(1);
+        const intentTokens = savedCalls[0]?.intentTokens as unknown[] | undefined;
+        expect(intentTokens).toHaveLength(3);
+        expect(intentTokens?.every((token) => typeof token === 'string' && token.length > 0)).toBe(true);
+        // Only notes.txt had a real own-property observed intent token;
+        // constructor and toString must NOT inherit Object.prototype functions.
+        const retireTokens = savedCalls[0]?.retireFenceTokens as unknown[] | undefined;
+        expect(retireTokens).toEqual(['tok-notes']);
+    });
+
+    it('7Aa1Qx: resumed exact NFD retry carries its matched legacy NFC token into retireFenceTokens without touching an independent NFC intent', async () => {
+        const nfd = 'cafe\u0301.txt';
+        const nfc = 'caf\u00e9.txt';
+        const savedCalls: Array<Record<string, unknown> | undefined> = [];
+        const { invoke } = makeInvoke({
+            save_sync_index_cmd: (args) => {
+                savedCalls.push(args);
+            },
+        });
+        const deps = noWaitDeps(invoke, { writeIndex: true });
+        const backend = deps.invoke;
+        const observed: Record<string, string> = { [nfc]: 'legacy-nfc-tok' };
+        deps.invoke = async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+            if (cmd === 'sync_intent_snapshot_cmd') {
+                return { ...observed } as T;
+            }
+            return backend<T>(cmd, args);
+        };
+
+        const legacyJournal: SyncJournal = {
+            id: 'j-legacy-nfd',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            local_path: '/home/u/work',
+            remote_path: '/srv/data',
+            profile_id: 'A',
+            resume_safe: true,
+            intent_protocol: 1,
+            owner_binding: deps.remoteTarget!.ownerBinding,
+            backup_dir: null,
+            backup_stamp: null,
+            ec_enabled: false,
+            ec_pct: null,
+            ec_max_file_size: null,
+            remote_dirs: [],
+            local_dirs: [],
+            direction: 'local_to_remote',
+            retry_policy: RETRY,
+            verify_policy: 'none',
+            entries: [
+                {
+                    relative_path: nfd,
+                    baseline_key: nfd,
+                    intent_token: 'legacy-nfc-tok',
+                    overwrites_existing: true,
+                    source_size: 4,
+                    source_mtime: null,
+                    source_sha256: null,
+                    source_path: null,
+                    action: 'upload',
+                    status: 'pending',
+                    attempts: 0,
+                    last_error: null,
+                    verified: null,
+                    bytes_transferred: 0,
+                    ec_status: null,
+                },
+            ],
+            completed: false,
+        };
+
+        const report = await runRemoteSync(
+            [file(nfd, 'upload', { baselineKey: nfd })],
+            noDirs,
+            baseConfig(),
+            {},
+            { ...deps, resumeJournal: legacyJournal },
+        );
+        expect(report.uploaded).toBe(1);
+        expect(savedCalls).toHaveLength(1);
+        expect(savedCalls[0]?.retireFenceTokens).toEqual(['legacy-nfc-tok']);
+
+        // Control: fresh NFD upload when an independent exact NFC intent exists
+        // must NOT adopt or retire the independent NFC intent token.
+        observed[nfc] = 'independent-exact-nfc-tok';
+        const freshReport = await runRemoteSync(
+            [file(nfd, 'upload', { baselineKey: nfd })],
+            noDirs,
+            baseConfig(),
+            {},
+            deps,
+        );
+        expect(freshReport.uploaded).toBe(1);
+        expect(savedCalls).toHaveLength(2);
+        expect(savedCalls[1]?.retireFenceTokens).toBeUndefined();
+    });
+});
+
+describe('remoteSyncRunner: a local file saved after the compare', () => {
+    const seen = { size: 3, modifiedMs: Date.parse('2026-05-22T10:00:00Z') };
+    const refusal = 'LOCAL_CHANGED: the local file was kept: it is not the one the comparison saw, or the server copy is only its beginning [sync-error:unknown:false]';
+
+    it('sends what the compare saw with every download, and with a copy to either side of a local pair', async () => {
+        const run = async (over: Partial<RemoteSyncConfig>, action: SyncRunFile['action']) => {
+            const { invoke, calls } = makeInvoke();
+            await runRemoteSync([file('a.txt', action, { seenDestination: seen })], noDirs, baseConfig(over), {}, noWaitDeps(invoke));
+            return calls;
+        };
+        const args = (calls: Call[], cmd: string) => calls.find((c) => c.cmd === cmd)?.args;
+        expect(args(await run({}, 'download'), 'download_file')?.params).toMatchObject({ seen_local: seen });
+        expect(args(await run({ isProvider: true }, 'download'), 'provider_download_file')).toMatchObject({ seenLocal: seen });
+        for (const action of ['upload', 'download'] as const) {
+            expect(args(await run({ isLocalLocal: true }, action), 'copy_local_file')).toMatchObject({ seenLocal: seen });
+        }
+    });
+
+    it('sends that the server only won as the newer copy, and keeps it for a resumed run', async () => {
+        const newer: SeenFile = { ...seen, serverNewer: true };
+        const { invoke, calls } = makeInvoke();
+        await runRemoteSync([file('a.txt', 'download', { seenDestination: newer })], noDirs, baseConfig(), {}, noWaitDeps(invoke));
+        expect(calls.find((c) => c.cmd === 'download_file')?.args?.params).toMatchObject({ seen_local: newer });
+        const journal = lastSavedJournal(calls)!;
+        expect(journal.entries[0].seen_destination).toEqual(newer);
+        journal.entries[0].status = 'pending';
+        expect(filesFromJournal(journal)[0].seenDestination).toEqual(newer);
+    });
+
+    it('reports a file the native side kept, once, and goes on with the others', async () => {
+        const { invoke, calls } = makeInvoke({
+            download_file: (args) => {
+                if (String((args?.params as { local_path: string }).local_path).endsWith('kept.txt')) throw new Error(refusal);
+                return undefined;
+            },
+        });
+        const report = await runRemoteSync(
+            [file('kept.txt', 'download', { seenDestination: seen }), file('b.txt', 'download')],
+            noDirs, baseConfig(), {}, noWaitDeps(invoke),
+        );
+        expect(calls.filter((c) => c.cmd === 'download_file')).toHaveLength(2);
+        expect(calls.some((c) => c.cmd === 'classify_transfer_error')).toBe(false);
+        expect(report.downloaded).toBe(1);
+        expect(report.errors).toHaveLength(1);
+        expect(report.errors[0]).toMatchObject({ file_path: 'kept.txt', retryable: false });
+        expect(report.errors[0].message).toMatch(/was kept: it was saved after the comparison, or the server copy is only its beginning/);
+    });
+
+    it.each([
+        ['another size', { size: 9, modified: '2026-05-22T10:00:00Z' }, 0],
+        ['another time', { size: 3, modified: '2026-05-22T10:05:00Z' }, 0],
+        ['as it was seen', { size: 3, modified: '2026-05-22T10:00:00Z' }, 1],
+    ])('moves the local file to the backup folder only as the compare saw it: %s', async (_name, now, archived) => {
+        const { invoke, calls } = makeInvoke({
+            sync_backup_run_stamp: () => '20260925T070000Z',
+            sync_backup_archive_local: () => '/home/u/work/.aeroftp-versions/a.txt',
+            get_file_properties: () => now,
+        });
+        const report = await runRemoteSync(
+            [file('a.txt', 'download', { overwritesExisting: true, seenDestination: seen })],
+            noDirs, baseConfig({ versionedBackup: { dir: '.aeroftp-versions' } }), {}, noWaitDeps(invoke),
+        );
+        expect(calls.filter((c) => c.cmd === 'sync_backup_archive_local')).toHaveLength(archived);
+        expect(calls.filter((c) => c.cmd === 'download_file')).toHaveLength(archived);
+        expect(report.errors).toHaveLength(1 - archived);
+    });
+
+    it('sends what the compare saw with every delete on this computer, and with no other', async () => {
+        const run = async (over: Partial<RemoteSyncConfig>, item: SyncRunFile) => {
+            const { invoke, calls } = makeInvoke({
+                sync_backup_run_stamp: () => '20260925T070000Z',
+                sync_backup_archive_local: () => '/kept/a.txt',
+                sync_backup_archive_remote: () => '/kept/a.txt',
+            });
+            const report = await runRemoteSync([item], noDirs, baseConfig(over), {}, noWaitDeps(invoke));
+            expect(report.deleted).toBe(1);
+            return calls;
+        };
+        const item = (action: SyncRunFile['action']) => file('a.txt', action, { seenDestination: seen });
+        const versionedBackup = { dir: '.aeroftp-versions' };
+        const sent = (calls: Call[], cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args?.seenLocal);
+
+        expect(sent(await run({}, item('delete-local')), 'delete_local_file')).toEqual([seen]);
+        // The second one is the parity sidecar, which no compare lists.
+        expect(sent(await run({ isLocalLocal: true }, item('delete-remote')), 'delete_local_file')).toEqual([seen, undefined]);
+        expect(sent(await run({}, item('delete-remote')), 'delete_remote_file')).toEqual([undefined, undefined]);
+        expect(sent(await run({ versionedBackup }, item('delete-local')), 'sync_backup_archive_local')).toEqual([seen]);
+        expect(sent(await run({ versionedBackup }, item('delete-remote')), 'sync_backup_archive_remote')).toEqual([undefined, undefined]);
+    });
+
+    it.each([
+        ['deleted', null, 'delete_local_file'],
+        ['moved to the backup folder', { dir: '.aeroftp-versions' }, 'sync_backup_archive_local'],
+    ])('keeps a file saved since the compare that was to be %s', async (_name, versionedBackup, cmd) => {
+        const { invoke, calls } = makeInvoke({
+            sync_backup_run_stamp: () => '20260925T070000Z',
+            [cmd]: (args) => {
+                if (String(args?.path ?? args?.rel).endsWith('kept.txt')) throw new Error(refusal);
+                return '/kept/gone.txt';
+            },
+        });
+        const report = await runRemoteSync(
+            [file('kept.txt', 'delete-local', { seenDestination: seen }), file('gone.txt', 'delete-local', { seenDestination: seen })],
+            noDirs, baseConfig({ versionedBackup }), {}, noWaitDeps(invoke),
+        );
+        expect(report.deleted).toBe(1);
+        expect(report.errors).toHaveLength(1);
+        expect(report.errors[0]).toMatchObject({ file_path: 'kept.txt', retryable: false });
+        expect(report.errors[0].message).toMatch(/was kept: it was saved after the comparison/);
+        // Refused before the move: a run resumed later finds no half-made backup.
+        const [kept] = lastSavedJournal(calls)!.entries;
+        expect(kept.status).toBe('failed');
+        expect(kept.archive_state ?? null).toBeNull();
+    });
+
+    it('keeps a file saved between the check of the page and the move to the backup folder', async () => {
+        const { invoke, calls } = makeInvoke({
+            sync_backup_run_stamp: () => '20260925T070000Z',
+            get_file_properties: () => ({ size: 3, modified: '2026-05-22T10:00:00Z' }),
+            sync_backup_archive_local: () => { throw new Error(refusal); },
+        });
+        const report = await runRemoteSync(
+            [file('a.txt', 'download', { overwritesExisting: true, seenDestination: seen })],
+            noDirs, baseConfig({ versionedBackup: { dir: '.aeroftp-versions' } }), {}, noWaitDeps(invoke),
+        );
+        expect(calls.some((c) => c.cmd === 'download_file')).toBe(false);
+        expect(report.errors.map((e) => e.message)).toEqual([expect.stringMatching(/was kept: it was saved after the comparison/)]);
+        expect(lastSavedJournal(calls)!.entries[0].archive_state ?? null).toBeNull();
+    });
+
+    /** A disk whose downloads refuse, as the native side does, a file that is not the one stated. */
+    const disk = (files: Record<string, { size: number; modified: string }>, more: Parameters<typeof makeInvoke>[0] = {}) => {
+        const replaced: string[] = [];
+        const { invoke, calls } = makeInvoke({
+            get_file_properties: (args) => files[String(args!.path).split('/').pop()!],
+            download_file: (args) => {
+                const params = args!.params as { local_path: string; seen_local?: SeenFile };
+                const name = params.local_path.split('/').pop()!;
+                const now = files[name];
+                if (params.seen_local && !isStillAsSeen(params.seen_local, {
+                    size: now?.size ?? null, modifiedMs: now ? Date.parse(now.modified) : null,
+                })) throw new Error(refusal);
+                replaced.push(name);
+                return undefined;
+            },
+            ...more,
+        });
+        return { invoke, calls, replaced };
+    };
+    /** A run stopped after its first file, and its journal as the native side gives it back. */
+    const stopped = async (config: RemoteSyncConfig = baseConfig()): Promise<SyncJournal> => {
+        const { invoke, calls } = makeInvoke({ get_file_properties: () => undefined });
+        await runRemoteSync(
+            [file('first.txt', 'download'), file('saved.txt', 'download', { overwritesExisting: true, seenDestination: seen }),
+                file('same.txt', 'download', { overwritesExisting: true, seenDestination: seen }),
+                file('new.txt', 'download', { seenDestination: { size: null, modifiedMs: null } })],
+            noDirs, config, { isCancelled: () => calls.some((c) => c.cmd === 'download_file') }, noWaitDeps(invoke),
+        );
+        const journal = JSON.parse(JSON.stringify(lastSavedJournal(calls))) as SyncJournal;
+        expect(journal.entries.map((e) => e.status), 'setup: only the first file was done').toEqual(['completed', 'pending', 'pending', 'pending']);
+        return journal;
+    };
+    const untouched = { size: 3, modified: '2026-05-22T10:00:00Z' };
+    const savedLater = { size: 5, modified: '2026-05-22T11:00:00Z' };
+
+    it.each([
+        ['', null],
+        [' and does not move it to the backup folder', { dir: '.aeroftp-versions' }],
+    ])('keeps on Resume a file saved after the stop%s, and replaces one nobody touched', async (_name, versionedBackup) => {
+        const config = baseConfig({ versionedBackup });
+        const journal = await stopped(config);
+        expect(journal.entries.map((e) => e.seen_destination)).toEqual([undefined, seen, seen, { size: null, modifiedMs: null }]);
+        const { invoke, calls, replaced } = disk(
+            { 'saved.txt': savedLater, 'same.txt': untouched, 'new.txt': savedLater },
+            {
+                sync_backup_run_stamp: () => '20260925T070000Z',
+                sync_backup_archive_local: () => '/home/u/work/.aeroftp-versions/same.txt',
+            },
+        );
+        const report = await runRemoteSync(filesFromJournal(journal), noDirs, config, {}, noWaitDeps(invoke, { resumeJournal: journal }));
+        expect(replaced).toEqual(['same.txt']);
+        expect(report.errors.map((e) => e.file_path)).toEqual(['saved.txt', 'new.txt']);
+        for (const error of report.errors) expect(error.message).toMatch(/was kept: it was saved after the comparison, or the server copy is only its beginning/);
+        expect(calls.filter((c) => c.cmd === 'sync_backup_archive_local')).toHaveLength(versionedBackup ? 1 : 0);
+    });
+
+    it('resumes a journal written before it kept what the compare saw, as before', async () => {
+        const journal = await stopped();
+        for (const entry of journal.entries) delete entry.seen_destination;
+        const files = { 'saved.txt': savedLater, 'same.txt': untouched };
+        const { invoke, replaced } = disk(files);
+        const report = await runRemoteSync(filesFromJournal(journal), noDirs, baseConfig(), {}, noWaitDeps(invoke, { resumeJournal: journal }));
+        expect(replaced).toEqual(['saved.txt', 'same.txt', 'new.txt']);
+        expect(report.errors).toEqual([]);
+        // What this run found is what a run resumed after it goes by.
+        expect(journal.entries[1].seen_destination).toEqual({ size: 5, modifiedMs: Date.parse(savedLater.modified) });
+    });
+
+    it('keeps in the journal what the comparison left out, also when the resumed run is stopped again', async () => {
+        const leftOut = ['album/link', 'photos'];
+        const journal = await stopped(baseConfig({ leftOut }));
+        expect(journal.left_out).toEqual(leftOut);
+        const { invoke, calls } = makeInvoke({ get_file_properties: () => undefined });
+        // As `handleResumeJournal` launches it, up to its first file.
+        await runRemoteSync(filesFromJournal(journal), noDirs, baseConfig({ leftOut: journal.left_out }),
+            { isCancelled: () => calls.some((c) => c.cmd === 'download_file') }, noWaitDeps(invoke, { resumeJournal: journal }));
+        const again = lastSavedJournal(calls)!;
+        expect(again.completed, 'setup: stopped again').toBe(false);
+        expect(again.left_out).toEqual(leftOut);
+        // Nothing left out: the journal is as it always was.
+        expect(await stopped(baseConfig({ leftOut: [] }))).not.toHaveProperty('left_out');
+    });
+
+    it('writes in the journal only what was seen on this computer', async () => {
+        const seenOf = async (over: Partial<RemoteSyncConfig>, asSeen: SeenFile = seen) => {
+            const { invoke, calls } = makeInvoke();
+            await runRemoteSync([file('a.txt', 'upload', { seenDestination: asSeen })], noDirs, baseConfig(over), {}, noWaitDeps(invoke));
+            return lastSavedJournal(calls)!.entries[0].seen_destination;
+        };
+        expect(await seenOf({})).toBeUndefined();
+        expect(await seenOf({ isLocalLocal: true })).toEqual(seen);
+        // Under which name it was found, for a resumed run to ask the disk too.
+        const respelled = { ...seen, foundAs: 'A.txt' };
+        expect(await seenOf({ isLocalLocal: true }, respelled)).toEqual(respelled);
+    });
+
+    it('compares as the native side does', () => {
+        expect(isStillAsSeen(seen, { size: 3, modifiedMs: seen.modifiedMs + 999 })).toBe(true);
+        expect(isStillAsSeen(seen, { size: 3, modifiedMs: seen.modifiedMs + 1000 })).toBe(false);
+        expect(isStillAsSeen(seen, { size: 4, modifiedMs: seen.modifiedMs })).toBe(false);
+        expect(isStillAsSeen({ size: 3, modifiedMs: null }, seen)).toBe(true);
+        expect(isStillAsSeen({ size: null, modifiedMs: null }, seen)).toBe(false);
+        expect(isStillAsSeen(seen, { size: null, modifiedMs: null })).toBe(true);
     });
 });

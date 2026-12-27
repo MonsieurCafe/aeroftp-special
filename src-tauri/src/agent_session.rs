@@ -23,15 +23,19 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Minimal profile metadata exposed to agents: all fields safe to log
-/// (no secrets). Everything else stays in the vault.
+/// The metadata of a saved profile a connect needs. What an agent is shown is
+/// [`profile_block`]; everything else stays in the vault.
 #[derive(Debug, Clone)]
 pub struct ProfileSummary {
     pub id: String,
     pub name: String,
     pub protocol: String,
     pub host: String,
+    /// The saved login, what the connection signs in with. It can be the API
+    /// key of a Telnyx profile: show `shown_username`, never this.
     pub username: String,
+    /// The name to show ([`crate::bridge_shared::shown_profile_username`]).
+    pub shown_username: String,
     pub port: Option<u16>,
     pub initial_path: String,
     /// True when the saved S3 profile recorded a vaulted AWS STS session token
@@ -153,15 +157,16 @@ fn profile_summary_from(matched: &Value) -> ProfileSummary {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        shown_username: crate::bridge_shared::shown_profile_username(matched),
         port: matched
             .get("port")
             .and_then(|v| v.as_u64())
             .map(|p| p as u16),
-        initial_path: matched
-            .get("initialPath")
-            .and_then(|v| v.as_str())
-            .unwrap_or("/")
-            .to_string(),
+        // The folder the connection opens, read by the rule the CLI, the MCP
+        // pool and the GUI share (`profile_loader::profile_start_folder`):
+        // a hosted Nextcloud root saved by an older preset, or an old-preset
+        // Jianguoyun `/dav`, is the root, `{username}` is filled.
+        initial_path: crate::profile_loader::profile_start_folder(matched),
         has_stored_session_token: matched
             .get("hasStoredSessionToken")
             .and_then(|v| v.as_bool())
@@ -391,6 +396,14 @@ pub fn capabilities_for_protocol(protocol: &str) -> Vec<&'static str> {
         "swift" => vec!["server_copy", "checksum"],
         "immich" => vec!["thumbnails"],
         "twake" => vec!["server_copy", "checksum"],
+        "dosya" => vec![
+            "resume",
+            "server_copy",
+            "checksum",
+            "find",
+            "share_links",
+            "versions",
+        ],
         "github" | "gitlab" => vec!["share_links", "versions"],
         _ => vec![],
     }
@@ -434,6 +447,7 @@ pub fn provider_type_for_transfer_capabilities(protocol: &str) -> Option<Provide
         "uploadcare" | "upload_care" => Some(ProviderType::Uploadcare),
         "backblaze" | "b2" | "backblazeb2" | "backblaze_b2" => Some(ProviderType::Backblaze),
         "cloudinary" => Some(ProviderType::Cloudinary),
+        "dosya" => Some(ProviderType::Dosya),
         "local" => Some(ProviderType::Local),
         _ => None,
     }
@@ -640,16 +654,26 @@ pub fn default_transfer_optimization_hints_for_provider(
             supports_range_download: true,
             ..Default::default()
         },
+        ProviderType::KDrive => crate::providers::kdrive::kdrive_transfer_hints(),
         ProviderType::ImageKit => TransferOptimizationHints {
             supports_resume_download: true,
             supports_range_download: true,
+            ..Default::default()
+        },
+        // Dosya splits an upload into the parts its server chooses, inside
+        // the provider: the engine sees one whole-file upload. The digest is
+        // the SHA-256 of a file sent in one request (none for parts).
+        ProviderType::Dosya => TransferOptimizationHints {
+            supports_resume_download: true,
+            supports_range_download: true,
+            supports_server_checksum: true,
+            preferred_checksum_algo: Some("sha256".to_string()),
             ..Default::default()
         },
         ProviderType::GooglePhotos
         | ProviderType::FileLu
         | ProviderType::FourShared
         | ProviderType::Internxt
-        | ProviderType::KDrive
         | ProviderType::Jottacloud
         | ProviderType::ZohoWorkdrive => TransferOptimizationHints {
             supports_resume_download: true,
@@ -697,6 +721,7 @@ fn provider_supports_server_side_copy_baseline(provider_type: ProviderType) -> b
             | ProviderType::OpenDrive
             | ProviderType::ImageKit
             | ProviderType::Twake
+            | ProviderType::Dosya
     )
 }
 
@@ -716,6 +741,8 @@ fn static_http_clone_pool_slots(provider_type: ProviderType) -> Option<(u16, u16
         ProviderType::DrimeCloud | ProviderType::Uploadcare => Some((4, 1)),
         // Twake: clone workers share the client and the access token.
         ProviderType::Twake => Some((4, 1)),
+        // Dosya: clone workers share the client and the path cache snapshot.
+        ProviderType::Dosya => Some((4, 1)),
         // DAG-P1-05B: Dropbox + Box multipart part workers, ceiling 4;
         // list remains locked-single.
         ProviderType::Dropbox | ProviderType::Box => Some((4, 1)),
@@ -844,8 +871,8 @@ pub fn profile_block(profile: &ProfileSummary) -> Value {
     if !profile.host.is_empty() {
         obj["host"] = json!(profile.host);
     }
-    if !profile.username.is_empty() {
-        obj["username"] = json!(profile.username);
+    if !profile.shown_username.is_empty() {
+        obj["username"] = json!(profile.shown_username);
     }
     if let Some(p) = profile.port {
         obj["port"] = json!(p);
@@ -881,10 +908,20 @@ pub fn capabilities_block(protocol: &str) -> Value {
 /// branch on misleading zeros: discovered via the 4-Sonnet
 /// agent-friendliness audit (2026-04-26, Battery B).
 pub fn quota_block_ok(used: u64, total: u64, available: u64) -> Value {
-    if total == 0 {
+    if total == 0 && used == 0 {
         return json!({
             "status": "unsupported",
             "reason": "server_returned_zero_total",
+        });
+    }
+    if total == 0 {
+        // Used space without a limit (Swift, B2): the shape of
+        // `aeroftp_storage_quota`.
+        return json!({
+            "status": "ok",
+            "used_bytes": used,
+            "total_bytes": null,
+            "free_bytes": null,
         });
     }
     json!({
@@ -902,10 +939,11 @@ pub fn quota_block_unsupported(protocol: &str) -> Value {
     })
 }
 
+/// `reason` can hold the words of the server, and a model reads them.
 pub fn quota_block_unavailable(reason: &str) -> Value {
     json!({
         "status": "unavailable",
-        "reason": reason,
+        "reason": crate::ai::safe_tool_error(reason),
     })
 }
 
@@ -917,10 +955,11 @@ pub fn connect_block_ok(session_token: &str, elapsed_ms: u128) -> Value {
     })
 }
 
+/// `message` can hold the words of the server, and a model reads them.
 pub fn connect_block_error(message: &str) -> Value {
     json!({
         "status": "error",
-        "message": message,
+        "message": crate::ai::safe_tool_error(message),
     })
 }
 
@@ -1094,7 +1133,11 @@ async fn connect_provider(
         Err(e) => return ConnectOutcome::Err(format!("Failed to create provider: {e}")),
     };
     if let Err(e) = provider.connect().await {
-        return ConnectOutcome::Err(format!("Connection failed: {e}"));
+        let clean = crate::providers::redact_secret_values(
+            &e.to_string(),
+            &crate::providers::config_secret_values(&config),
+        );
+        return ConnectOutcome::Err(format!("Connection failed: {clean}"));
     }
     ConnectOutcome::Connected(provider)
 }
@@ -1103,11 +1146,7 @@ async fn connect_provider(
 /// vault, locates the profile, attempts to connect, then collects
 /// per-block status. Always returns a payload: failures surface as
 /// `status: error` / `unavailable` on the offending block.
-pub async fn build_agent_connect_payload(query: &str) -> Value {
-    build_agent_connect_payload_with(query, false).await
-}
-
-/// [`build_agent_connect_payload`], with the CLI's `--no-scp-fallback`.
+/// `no_scp_fallback` carries the CLI's `--no-scp-fallback`.
 pub async fn build_agent_connect_payload_with(query: &str, no_scp_fallback: bool) -> Value {
     let store = match CredentialStore::from_cache() {
         Some(s) => s,
@@ -1144,11 +1183,7 @@ pub async fn build_agent_connect_payload_with(query: &str, no_scp_fallback: bool
             let quota = match provider.storage_info().await {
                 Ok(info) => quota_block_ok(info.used, info.total, info.free),
                 Err(ProviderError::NotSupported(_)) => quota_block_unsupported(&profile.protocol),
-                // MCP-02: scrub token-bearing provider error strings before they
-                // reach the model context, matching the MCP/AI-stream surface.
-                Err(e) => {
-                    quota_block_unavailable(&crate::ai::sanitize_error_message(&e.to_string()))
-                }
+                Err(e) => quota_block_unavailable(&e.to_string()),
             };
             (connect, quota)
         }
@@ -1573,6 +1608,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_sign_in_leaves_the_words_of_the_server_out_of_the_blocks() {
+        let refused = "Connection failed: 530 Login incorrect: FIXTUREWORD";
+        for block in [
+            connect_block_error(refused),
+            quota_block_unavailable(refused),
+        ] {
+            let said = block.to_string();
+            assert!(said.contains("refused the sign-in"), "{said}");
+            assert!(!said.contains("FIXTUREWORD"), "{said}");
+        }
+        let other = "Connection failed: no route to host";
+        assert_eq!(connect_block_error(other)["message"], other);
+        assert_eq!(quota_block_unavailable(other)["reason"], other);
+    }
+
+    #[test]
     fn quota_block_ok_zero_total_downgrades_to_unsupported() {
         // Some WebDAV servers (Koofr, InfiniCloud variants) return 0/0
         // when their backend has no quota: surface as `unsupported`
@@ -1585,6 +1636,14 @@ mod tests {
             v.get("used_bytes").is_none(),
             "should NOT carry zero counters"
         );
+    }
+
+    #[test]
+    fn quota_block_ok_keeps_the_used_space_of_an_account_without_a_limit() {
+        let v = quota_block_ok(10, 0, 0);
+        assert_eq!(v["status"], "ok");
+        assert_eq!(v["used_bytes"], 10);
+        assert!(v["total_bytes"].is_null() && v["free_bytes"].is_null());
     }
 
     #[test]
@@ -1746,6 +1805,41 @@ mod tests {
         assert!(!m.contains_key("ignored_null"));
     }
 
+    /// The agent opens the folder the CLI, the MCP pool and the GUI open: a
+    /// hosted Nextcloud root saved by an older preset and an old-preset
+    /// Jianguoyun `/dav` are the root, a bound Jianguoyun profile keeps its
+    /// folder, `{username}` is filled, and no start folder is the root.
+    #[test]
+    fn an_agent_profile_opens_the_start_folder_the_cli_opens() {
+        let start = |profile: serde_json::Value| profile_summary_from(&profile).initial_path;
+        let jianguoyun = serde_json::json!({
+            "id": "j", "name": "j", "protocol": "webdav", "providerId": "jianguoyun",
+            "host": "https://dav.jianguoyun.com/dav", "initialPath": "/dav/"
+        });
+        assert_eq!(start(jianguoyun.clone()), "/");
+        let mut bound = jianguoyun;
+        bound["aeroCryptOverlay"] = serde_json::json!({ "enabled": true });
+        assert_eq!(start(bound), "/dav/");
+        assert_eq!(
+            start(serde_json::json!({
+                "id": "m", "name": "m", "protocol": "webdav", "providerId": "murena",
+                "username": "alice", "initialPath": "/remote.php/dav/files/{username}/"
+            })),
+            "/"
+        );
+        assert_eq!(
+            start(serde_json::json!({
+                "id": "s", "name": "s", "protocol": "sftp", "username": "alice",
+                "initialPath": "/home/{username}/docs"
+            })),
+            "/home/alice/docs"
+        );
+        assert_eq!(
+            start(serde_json::json!({ "id": "n", "name": "n", "protocol": "sftp" })),
+            "/"
+        );
+    }
+
     /// The agent path gives a saved FTP profile with no TLS mode the GUI's
     /// default too (#1506 Requested 198), and FTPS keeps its implicit one.
     #[test]
@@ -1792,6 +1886,26 @@ mod tests {
         assert_eq!(m.get("bucket"), Some(&"ok".to_string()));
     }
 
+    /// The connect answer names the profile to a model or an MCP client: a
+    /// Telnyx key saved as the user name, the address only in the endpoint
+    /// option, is shown as its label, while the connection keeps the key.
+    #[test]
+    fn the_connect_answer_never_shows_a_telnyx_key() {
+        let saved = [serde_json::json!({
+            "id": "t", "name": "telnyx", "protocol": "s3", "host": "",
+            "providerId": "custom-s3", "username": "KEY123",
+            "options": {"endpoint": "https://us-central-1.telnyxcloudstorage.com"}
+        })];
+        let profile = lookup_profile_in(&saved, "telnyx").unwrap();
+        assert_eq!(profile.username, "KEY123", "what the connection signs with");
+        let shown = profile_block(&profile);
+        assert_eq!(
+            shown["username"],
+            serde_json::json!(crate::bridge_shared::telnyx_profile_label("KEY123"))
+        );
+        assert!(!shown.to_string().contains("KEY123"), "{shown}");
+    }
+
     #[test]
     fn extras_for_connect_overwrites_options_borne_profile_id() {
         let profile = ProfileSummary {
@@ -1800,6 +1914,7 @@ mod tests {
             protocol: "jottacloud".to_string(),
             host: String::new(),
             username: String::new(),
+            shown_username: String::new(),
             port: None,
             initial_path: "/".to_string(),
             has_stored_session_token: false,
@@ -1820,6 +1935,7 @@ mod tests {
             protocol: "sftp".to_string(),
             host: "192.0.2.1".to_string(),
             username: "root".to_string(),
+            shown_username: "root".to_string(),
             port: None,
             initial_path: "/".to_string(),
             has_stored_session_token: false,
@@ -2115,6 +2231,95 @@ mod tests {
             "",
             "a secondary account must not receive the legacy owner's password"
         );
+
+        CredentialStore::clear_cache();
+    }
+
+    /// A server can write a password in its refusal. The two connections to a
+    /// saved server of the agents, each on its own path, must not repeat it.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_server_that_repeats_the_password_does_not_make_the_agent_repeat_it() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        if !crate::provider_commands::isolated_account_fixture::in_isolated_child(
+            "agent_session::tests::a_server_that_repeats_the_password_does_not_make_the_agent_repeat_it",
+        ) {
+            return;
+        }
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let xdg = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", xdg.path());
+        std::env::set_var("AEROFTP_MASTER_PASSWORD", "synthetic test master");
+        std::env::remove_var("AEROFTP_USER_PASSPHRASE");
+
+        // S3 reports the message of a refusal, and takes out of it only the
+        // secrets it sends: the secret key is not one of them.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let body = "<Error><Code>AccessDenied</Code>\
+                        <Message>no entry with FIXTURE-PW-9911</Message></Error>";
+            let reply = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/xml\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let (read, mut write) = socket.into_split();
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.is_empty() {
+                        let _ = write.write_all(reply.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        CredentialStore::clear_cache();
+        CredentialStore::bootstrap_master_password("synthetic test master").unwrap();
+        CredentialStore::unlock_with_master("synthetic test master", None).unwrap();
+        let store = CredentialStore::from_cache().unwrap();
+        crate::user_partitions::init_or_migrate_cli(&store).unwrap();
+        let mut conn = crate::user_partitions::open_or_init_cli().unwrap();
+        let user = crate::user_partitions::get_active_user(&conn)
+            .unwrap()
+            .expect("first account")
+            .id;
+        let root_key = store.derive_user_partition_wrapping_key();
+        crate::user_partitions::replace_server_profiles_for(
+            &mut conn,
+            &root_key,
+            user,
+            &[json!({"id": "srv-echo", "name": "lab", "protocol": "s3",
+                "host": "127.0.0.1", "port": port, "username": "u",
+                "options": {"bucket": "b", "endpoint": format!("http://127.0.0.1:{port}")}})],
+        )
+        .unwrap();
+        drop(conn);
+        store.store("server_srv-echo", "FIXTURE-PW-9911").unwrap();
+
+        let profile = lookup_profile_for_user(&store, Some(user), "lab").unwrap();
+        let connected = connect_provider(&profile, Some(user), true).await;
+        let ConnectOutcome::Err(of_session) = connected else {
+            panic!("the fake server refuses the sign-in");
+        };
+        let saved: crate::ai_tools::SavedServerInfo = serde_json::from_value(json!({
+            "id": "srv-echo", "name": "lab", "host": "127.0.0.1", "port": port,
+            "username": "u", "protocol": "s3"
+        }))
+        .unwrap();
+        let of_tool = crate::ai_tools::create_temp_provider_expecting(&saved, None)
+            .await
+            .err()
+            .expect("the fake server refuses the sign-in");
+        server.abort();
+        for error in [of_session, of_tool] {
+            assert!(error.contains("no entry with [REDACTED]"), "{error}");
+            assert!(!error.contains("FIXTURE-PW-9911"), "{error}");
+        }
 
         CredentialStore::clear_cache();
     }

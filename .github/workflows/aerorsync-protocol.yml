@@ -37,6 +37,12 @@ on:
       - '.github/workflows/aerorsync-protocol.yml'
       - '.github/actions/apt-install/**'
       - '.github/actions/add-swap/**'
+      - '.github/scripts/with-memory-cap.sh'
+      # The test steps run through these: a change to one alone must run
+      # them.
+      - 'scripts/before-job-deadline.sh'
+      - 'scripts/before-job-deadline.test.sh'
+      - 'scripts/assert-tests-ran.sh'
   pull_request:
     branches:
       - main
@@ -49,6 +55,12 @@ on:
       - '.github/workflows/aerorsync-protocol.yml'
       - '.github/actions/apt-install/**'
       - '.github/actions/add-swap/**'
+      - '.github/scripts/with-memory-cap.sh'
+      # The test steps run through these: a change to one alone must run
+      # them.
+      - 'scripts/before-job-deadline.sh'
+      - 'scripts/before-job-deadline.test.sh'
+      - 'scripts/assert-tests-ran.sh'
 
 # line-tables-only debug info for the dev and test profiles keeps the
 # whole-lib link inside the runner's memory, together with the add-swap
@@ -59,6 +71,13 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+
+# Without this block the job token gets the repository's default
+# permissions, and the token `actions/checkout` persists in the local git
+# config is readable by every later step, including the code under test.
+# Read access to the contents is all any step here needs.
+permissions:
+  contents: read
 
 jobs:
   # ------------------------------------------------------------------
@@ -74,15 +93,32 @@ jobs:
     # 30 was already the runtime: 24-27 minutes on 2026-10-21/22 with apt at
     # about one of them, so a slow mirror could only end as a job cancelled
     # without naming a step. The apt step now owns up to 13 minutes of its
-    # own: 27 + 12 = 39, and 45 keeps the job cap a backstop behind it.
-    timeout-minutes: 45
+    # own: 27 + 12 = 39. A cold cache, after a Cargo.lock update, took the
+    # whole 45 minutes it had, with every test passed (#1806, 2026-12-27). On
+    # main that also loses the cache this job saves, so the next is cold too.
+    timeout-minutes: 60
     steps:
+      # Read by scripts/before-job-deadline.sh: the test steps stop 3
+      # minutes before this job's cap (60), so a hang fails its step with
+      # the log kept instead of the whole job being cancelled without one.
+      # First, before the checkout: the deadline counts from the job's start.
+      - name: Record the job deadline
+        run: echo "AERORSYNC_JOB_DEADLINE=$(( $(date +%s) + 60 * 60 - 180 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      # The helper every test step of this workflow runs through: its
+      # deadline, its margin, the exit status it passes on, a command that
+      # ignores SIGTERM, and a failure through the `| tee` pipeline.
+      - name: Deadline helper tests
+        run: scripts/before-job-deadline.test.sh
       # Extra swap for the whole-lib build: see the action for the measurements.
+      # 12G and not the default 8G, as coverage: the build below is capped, and
+      # what does not fit under the cap goes to swap.
       - name: Add swap
         uses: ./.github/actions/add-swap
+        with:
+          size: 12G
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -123,31 +159,49 @@ jobs:
       # on the version that had its defect (proxy deadlock in both directions,
       # queued bytes dropped at server exit, the proxy killed by SIGPIPE when
       # the client left, a truncated capture or one cut at a frame boundary
-      # decoded as rc 0). 11 is a floor, like the suite count below.
+      # decoded as rc 0), and the stats total that left symlinks out. 13 is a
+      # floor, like the suite count below.
       - name: Capture instruments self-test (proxy and decoder)
         run: |
           set -o pipefail
           python3 src-tauri/src/aerorsync/capture/test_capture_tools.py -v 2>&1 | tee /tmp/capture-tools.log
           ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} in .*/\1/p' /tmp/capture-tools.log)
-          [ "${ran:-0}" -ge 11 ] || { echo "capture self-test ran ${ran:-0} tests, expected at least 11"; exit 1; }
+          [ "${ran:-0}" -ge 13 ] || { echo "capture self-test ran ${ran:-0} tests, expected at least 13"; exit 1; }
       - name: cargo check --features aerorsync --lib
         working-directory: src-tauri
         run: cargo check --features aerorsync --lib
+      # Under the cap and the deadline too: clippy checks the lib and the lib
+      # test together, which peaked at 16.69 GiB (see proton-native.yml), and
+      # two of these jobs went silent in this step (2026-12-21 and 22).
       - name: cargo clippy (strict, -D warnings)
         working-directory: src-tauri
-        run: cargo clippy --lib --features aerorsync --all-targets -- -D warnings
+        run: ../scripts/before-job-deadline.sh ../.github/scripts/with-memory-cap.sh cargo clippy --lib --features aerorsync --all-targets -- -D warnings
+      # The whole lib in test profile needs more than the runner's 16 GB, also
+      # at one job at a time (linux-validate, 2026-12-26: 12 GB of cap plus 5.7
+      # to 8.3 GB of swap). From 2026-12-19 to 26, 13 of these jobs went silent
+      # in the test step, which did this build, and were cancelled 10 minutes
+      # past their cap with no log: memory is the likely cause, not a proven
+      # one. Under the cap only the build swaps, and one that outgrows cap and
+      # swap fails here with its cause.
+      - name: Compile the test suite
+        working-directory: src-tauri
+        run: ../scripts/before-job-deadline.sh ../.github/scripts/with-memory-cap.sh cargo test --features aerorsync --lib --no-run
       # `aerorsync` is a substring filter over the whole lib, which is the shape
       # that prints "test result: ok" and exits 0 when it matches nothing: rename
       # the module and this step passes having compiled the crate and run no
-      # test. 677 is what it executes today (692 selected, 15 of them ignored,
-      # measured on run 33436715702 and reproduced locally); a floor, because the
-      # module is meant to grow.
+      # test. 985 is what it executes today (1001 selected, 16 of them ignored,
+      # measured locally with this exact command on the B3a tree download); a
+      # floor, because the module is meant to grow.
       - name: Mock + unit test suite
+        # Stopped before the job's cap (see "Record the job deadline"): a job
+        # cancelled at its own timeout loses the log, twice on #1648
+        # (2026-12-19), and a step timeout counts from the step's start,
+        # which a late start pushes past the cap.
         working-directory: src-tauri
         run: |
           set -o pipefail
-          cargo test --features aerorsync --lib aerorsync | tee /tmp/aerorsync-unit.log
-          ../scripts/assert-tests-ran.sh /tmp/aerorsync-unit.log 677 \
+          ../scripts/before-job-deadline.sh cargo test --features aerorsync --lib aerorsync | tee /tmp/aerorsync-unit.log
+          ../scripts/assert-tests-ran.sh /tmp/aerorsync-unit.log 985 \
             "aerorsync mock + unit suite"
       - name: Default build regression (feature off)
         working-directory: src-tauri
@@ -169,12 +223,20 @@ jobs:
     timeout-minutes: 45
     needs: [check]
     steps:
+      # Read by scripts/before-job-deadline.sh, as in `check`: first, before the
+      # checkout, because the deadline counts from the job's start.
+      - name: Record the job deadline
+        run: echo "AERORSYNC_JOB_DEADLINE=$(( $(date +%s) + 45 * 60 - 180 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
       # Extra swap for the whole-lib build: see the action for the measurements.
+      # 12G and not the default 8G, as coverage: the build below is capped, and
+      # what does not fit under the cap goes to swap.
       - name: Add swap
         uses: ./.github/actions/add-swap
+        with:
+          size: 12G
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -225,12 +287,21 @@ jobs:
             fi
             sleep $((attempt * 15))
           done
+      # One build for the two steps below, under the memory cap and the deadline,
+      # as in `check`. The capture script did it, uncapped: on 2026-12-26 one of
+      # these jobs (run 51885560201) went silent in that step and was cancelled 10
+      # minutes past its cap with no log, memory being the likely cause and not a
+      # proven one. Both steps must keep the features of this one, or cargo
+      # builds again, uncapped.
+      - name: Compile the oracle and the live tests
+        working-directory: src-tauri
+        run: ../scripts/before-job-deadline.sh ../.github/scripts/with-memory-cap.sh cargo test --features aerorsync --lib --no-run
       - name: Capture and verify rsync 3.1.3 zlibx tokens
         working-directory: src-tauri/src/aerorsync/capture
         # Keep the 3.1.3 server up for the native step below.
         env:
           KEEP_STACK: "1"
-        run: ./run_deflate_rsync_capture.sh
+        run: ../../../../scripts/before-job-deadline.sh ./run_deflate_rsync_capture.sh
       # The native client against a server that negotiates nothing: rsync
       # 3.1.3 answers compat flags without CF_VARINT_FLIST_FLAGS, sends no
       # algorithm lists and reads -z as legacy zlib. Until 2026-09-24 the
@@ -276,7 +347,7 @@ jobs:
             for t in live_real_rsync_native_delta_download_verifies_whole_file \
                      live_real_rsync_native_upload_verifies_whole_file; do
               cp "$WS/local_dl.basis" "$WS/local_dl.bin"
-              cargo test --features aerorsync --lib "aerorsync::live_tests::$t" \
+              ../scripts/before-job-deadline.sh cargo test --features aerorsync --lib "aerorsync::live_tests::$t" \
                 -- --ignored --exact --nocapture --test-threads=1 | tee "/tmp/legacy-$leg-$t.log"
               ../scripts/assert-tests-ran.sh "/tmp/legacy-$leg-$t.log" =1 \
                 "native vs rsync 3.1.3 over $leg: $t"
@@ -302,21 +373,30 @@ jobs:
     timeout-minutes: 45
     needs: [check]
     steps:
+      # Read by scripts/before-job-deadline.sh: the test steps stop 3
+      # minutes before this job's cap (45), so a hang fails its step with
+      # the log kept instead of the whole job being cancelled without one.
+      # First, before the checkout: the deadline counts from the job's start.
+      - name: Record the job deadline
+        run: echo "AERORSYNC_JOB_DEADLINE=$(( $(date +%s) + 45 * 60 - 180 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
       # Extra swap for the whole-lib build: see the action for the measurements.
+      # 12G and not the default 8G, as coverage: the build below is capped, and
+      # what does not fit under the cap goes to swap.
       - name: Add swap
         uses: ./.github/actions/add-swap
+        with:
+          size: 12G
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: 1.97.1
       # Restore-only member of `linux-dev` (see delta-sync-integration.yml):
-      # it costs no quota. The first test step builds with RUSTFLAGS='--cfg
-      # ci_lane3' and recompiles everything whatever is restored; the
-      # real-rsync step builds without it, with `check`'s features, and is the
-      # one the restored dependencies serve.
+      # it costs no quota. The one build of this job sets RUSTFLAGS='--cfg
+      # ci_lane3', which recompiles every dependency whatever is restored: the
+      # cache only saves the downloads.
       - name: Rust cache
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         # Blank only for rust-cache: RUST_BACKTRACE changes no artefact but would
@@ -423,15 +503,31 @@ jobs:
           done
           echo "::error::real-rsync harness failed to open port 2224"
           exit 1
-      - name: Run lane 3 live tests (bulk + streaming)
+      # One build for the two test steps below, under the memory cap and the
+      # deadline, as in `check` (from 2026-12-19 to 23 ten of these jobs went
+      # silent in a test step too). The steps used to build the lib twice, with
+      # the flag and without: 8 to 13 minutes for a flag that changes test code
+      # only. Both must keep the RUSTFLAGS of this step, or cargo builds again,
+      # uncapped.
+      - name: Compile the live tests
         working-directory: src-tauri
         env:
           RUSTFLAGS: '--cfg ci_lane3'
+        run: ../scripts/before-job-deadline.sh ../.github/scripts/with-memory-cap.sh cargo test --features aerorsync --lib --no-run
+      - name: Run lane 3 live tests (bulk + streaming)
+        # Stopped before the job's cap, as the mock suite in the check job.
+        working-directory: src-tauri
+        env:
+          RUSTFLAGS: '--cfg ci_lane3'
+          # A lane-3 test that cannot reach the harness or find the capture
+          # key returns early and libtest reports it as passed; this makes
+          # that early return a panic, so the step fails instead.
+          AERORSYNC_LANE3_REQUIRED: '1'
         # All filters go after `--`: cargo itself takes a single
         # positional TESTNAME, libtest ORs multiple filters.
         run: |
           set -o pipefail
-          cargo test --features aerorsync --lib -- \
+          ../scripts/before-job-deadline.sh cargo test --features aerorsync --lib -- \
             aerorsync::native_driver::tests::driver_upload_live_lane_3_real_rsync_byte_identical \
             aerorsync::native_driver::tests::driver_upload_streaming_live_lane_3_real_rsync_byte_identical \
             aerorsync::delta_transport_impl::tests::delta_upload_symlink_live_lane_3_readlink_identical \
@@ -443,12 +539,16 @@ jobs:
             aerorsync::delta_transport_impl::tests::delta_upload_xattr_binary_nul_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_upload_xattr_none_with_x_flag_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_download_xattr_live_lane_3 \
+            aerorsync::delta_transport_impl::tests::delta_download_xattr_oob_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_upload_xattr_batch_two_files_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_upload_symlink_xattr_not_inherited_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_upload_acl_named_user_live_lane_3 \
             aerorsync::delta_transport_impl::tests::delta_download_acl_named_user_live_lane_3 \
+            aerorsync::tree_driver::tests::tree_download_live_lane_3_real_rsync_redoes_a_changed_basis \
+            aerorsync::delta_transport_impl::tests::fallback_bind_drops_a_revoked_acl_live_lane_3 \
+            aerorsync::delta_transport_impl::tests::fallback_bind_takes_same_size_bytes_with_the_same_mtime_live_lane_3 \
             --nocapture | tee /tmp/aerorsync-lane3.log
-          ../scripts/assert-tests-ran.sh /tmp/aerorsync-lane3.log 15 \
+          ../scripts/assert-tests-ran.sh /tmp/aerorsync-lane3.log 19 \
             "lane 3 live tests"
       # The RSNP_TEST_REAL lane: eight #[ignore] tests that drive the
       # production AerorsyncDeltaTransport upload and download paths against
@@ -485,8 +585,10 @@ jobs:
               open(f'/tmp/aerorsync-lane/local{suffix}.bin', 'wb').write(bytes(basis))
           PY
       - name: Run the real-rsync lane (checksum matrix, upload + download)
+        # Stopped before the job's cap, as the mock suite in the check job.
         working-directory: src-tauri
         env:
+          RUSTFLAGS: '--cfg ci_lane3'
           RSNP_TEST_REAL_REQUIRED: '1'
           RSNP_TEST_REAL_SSH_KEY: ${{ github.workspace }}/src-tauri/src/aerorsync/capture/keys/id_ed25519
           RSNP_TEST_REAL_HOST: 127.0.0.1
@@ -514,7 +616,7 @@ jobs:
         # once per lane.
         run: |
           set -o pipefail
-          cargo test --features aerorsync --lib aerorsync::live_tests -- \
+          ../scripts/before-job-deadline.sh cargo test --features aerorsync --lib aerorsync::live_tests -- \
             --ignored --nocapture --test-threads=1 | tee /tmp/aerorsync-live.log
           ../scripts/assert-tests-ran.sh /tmp/aerorsync-live.log 8 \
             "aerorsync live checksum-matrix tests"

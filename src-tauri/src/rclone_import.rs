@@ -209,6 +209,9 @@ pub const RCLONE_SESSION_SHARED: &str = "rclone's saved session was imported and
 /// [`RCLONE_SESSION_SHARED`] for a configuration template.
 pub const TEMPLATE_SESSION_SHARED: &str = "the saved session in the template was imported and is now shared with the external configuration: the first of the two to refresh it keeps it, the other signs in again";
 
+/// What an rclone import says of a Dosya WebDAV remote that names no workspace.
+const DOSYA_WORKSPACE_MISSING: &str = "Dosya needs your workspace in the address: edit the imported profile to https://api.dosya.dev/webdav/<workspace id or name>/All/";
+
 /// Appends the notes about credentials left out to the warning the profile
 /// already carries.
 fn with_credential_notes(mut mapped: MappedProfile, notes: Vec<String>) -> MappedProfile {
@@ -821,9 +824,11 @@ pub(crate) const RCLONE_BRIDGE_BACKENDS: &[RcloneBridgeBackend] = &[
     backend("b2", "Backblaze B2"),
     backend("opendrive", "OpenDrive"),
     backend("drime", "Drime"),
+    backend("kdrive", "kDrive"),
     backend("cloudinary", "Cloudinary"),
     backend("imagekit", "ImageKit"),
     backend("protondrive", "Proton Drive"),
+    backend("dosya", "Dosya"),
     RcloneBridgeBackend {
         rclone_type: "gphotos",
         label: None,
@@ -1040,12 +1045,14 @@ const RCLONE_CONSUMED_KEYS: &[(&str, &[&str])] = &[
     ("b2", &["account", "bucket", "key"]),
     ("opendrive", &["password", "username"]),
     ("drime", &["access_token", "root_folder_id", "workspace_id"]),
+    ("kdrive", &["drive_id", "root_folder_id", "token"]),
     (
         "cloudinary",
         &["api_key", "api_secret", "cloud_name", "upload_prefix"],
     ),
     ("imagekit", &["endpoint", "private_key", "public_key"]),
     ("protondrive", &["username"]),
+    ("dosya", &["api_key", "api_url", "workspace_id"]),
     ("filelu", &["port"]),
     ("alias", &["remote"]),
     (
@@ -1093,6 +1100,190 @@ fn failed_consumed_fields<'a>(
         .collect();
     fields.sort_unstable();
     fields
+}
+
+/// Infomaniak kDrive's API host and the `root_folder_id` of the whole user
+/// root; rclone defaults a missing or empty one to the Private folder.
+const KDRIVE_API_HOST: &str = "api.infomaniak.com";
+const KDRIVE_ROOT_FOLDER_ID: &str = "1";
+
+/// The one refusal for a kDrive `token` blob that is not the static Bearer
+/// token AeroFTP stores: fixed text, so it never quotes the token.
+const KDRIVE_TOKEN_INVALID: &str =
+    "kdrive remote token must be a static Bearer token without a refresh_token \
+     or a real expiry; use an API token from Infomaniak Manager \
+     (Developer > API Tokens)";
+
+/// A kDrive drive ID as written: nonempty ASCII decimal digits.
+fn kdrive_is_ascii_decimal(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A static Bearer token as AeroFTP holds and writes it: nonempty ASCII
+/// graphic bytes only, so it survives an rclone config line unchanged.
+fn kdrive_is_static_bearer_token(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// The fields rclone's kdrive backend decodes from its `token` JSON.
+/// Serde refuses extra fields and duplicate JSON keys, which Go would
+/// otherwise accept.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KdriveTokenBlob {
+    access_token: String,
+    token_type: Option<String>,
+    expiry: Option<String>,
+}
+
+/// The access token of an rclone kDrive `token` blob: `token_type` absent,
+/// null, empty (Go's oauth2 reads an empty type as Bearer) or Bearer in any
+/// case, and `expiry` absent, null or Go's zero time. Anything else is
+/// refused with [`KDRIVE_TOKEN_INVALID`].
+fn kdrive_static_token_from_rclone(blob: &str) -> Result<String, String> {
+    let token: KdriveTokenBlob =
+        serde_json::from_str(blob).map_err(|_| KDRIVE_TOKEN_INVALID.to_string())?;
+    let bearer = token
+        .token_type
+        .as_deref()
+        .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("bearer"));
+    let no_expiry = token
+        .expiry
+        .as_deref()
+        .is_none_or(|e| matches!(e, "0001-01-01T00:00:00Z" | "0001-01-01T00:00:00.000Z"));
+    if bearer && no_expiry && kdrive_is_static_bearer_token(&token.access_token) {
+        Ok(token.access_token)
+    } else {
+        Err(KDRIVE_TOKEN_INVALID.to_string())
+    }
+}
+
+/// Whether rclone's kdrive backend, with its default encoding (`Display`,
+/// `LeftSpace`, `RightSpace`, `InvalidUtf8`), names every folder of `path`
+/// as kDrive does. A name with a space at one end, `.` or `..`, a control
+/// character, or one of the characters rclone encodes those with is written
+/// another way on the wire, so the same path would open another folder in
+/// rclone than in AeroFTP, which looks names up as they are. So does a name
+/// not in Unicode NFC (rclone normalizes it first, kdrive.go:277 and :403),
+/// and one holding a backslash, a separator to AeroFTP's provider only.
+fn kdrive_names_survive_rclone_encoding(path: &str) -> bool {
+    path.split('/').filter(|name| !name.is_empty()).all(|name| {
+        name != "."
+            && name != ".."
+            && !name.starts_with(' ')
+            && !name.ends_with(' ')
+            // rclone normalizes every name to NFC before it asks kDrive for
+            // it; AeroFTP compares names as they are.
+            && unicode_normalization::is_nfc(name)
+            // AeroFTP's kDrive provider reads `\` as a separator, rclone's
+            // as part of the name.
+            && !name.contains('\\')
+            && !name.chars().any(|c| {
+                c.is_control()
+                    || ('\u{2400}'..='\u{2421}').contains(&c)
+                    || matches!(c, '\u{FF0E}' | '\u{FF0F}' | '\u{201B}' | '\u{FFFD}')
+            })
+    })
+}
+
+/// Refuse a kDrive folder path (a start folder, a crypt's folder) that the
+/// rclone remote `base` would name differently from AeroFTP: one with a name
+/// the default encoding rewrites, or any path under a remote that sets its
+/// own `encoding`, whose rules AeroFTP does not apply.
+fn kdrive_folder_rclone_names_alike(base: Option<&RcloneRemote>, path: &str) -> Result<(), String> {
+    rclone_folder_names_alike(
+        base,
+        path,
+        kdrive_names_survive_rclone_encoding,
+        "kdrive remote sets its own encoding, so AeroFTP cannot tell which kDrive folder the path names",
+        "kdrive folder has a name rclone's encoding writes another way (a space at one end, '.', '..', a backslash, a name not in Unicode NFC, or a control or encoding character), so AeroFTP cannot tell which kDrive folder it names",
+    )
+}
+
+/// Shared folder-path check for rclone remotes whose names AeroFTP compares
+/// literally: the workspace/drive root carries nothing, a remote's own
+/// `encoding` override is refused, and otherwise `names_ok` decides whether
+/// every folder name survives the default encoding.
+fn rclone_folder_names_alike(
+    base: Option<&RcloneRemote>,
+    path: &str,
+    names_ok: fn(&str) -> bool,
+    custom_encoding_reason: &str,
+    renamed_folder_reason: &str,
+) -> Result<(), String> {
+    if path.trim_matches('/').is_empty() {
+        return Ok(());
+    }
+    if base
+        .and_then(|remote| remote.get("encoding"))
+        .is_some_and(|encoding| !encoding.trim().is_empty())
+    {
+        return Err(custom_encoding_reason.to_string());
+    }
+    if !names_ok(path) {
+        return Err(renamed_folder_reason.to_string());
+    }
+    Ok(())
+}
+
+/// Whether rclone's dosya backend, with its default encoding (`Display`
+/// (which is `Standard`: NUL, Slash, Ctl, Del, Dot), `BackSlash`,
+/// `SingleQuote`, `DoubleQuote`, `LtGt`, `Ctl`, `LeftSpace`, `RightSpace`,
+/// `InvalidUtf8`), names every folder of `path` as Dosya does. A space at
+/// either end, `.`, `..`, a backslash, a quote, `<` or `>` is written with
+/// another character on the wire, and control pictures, `QuoteRune` and the
+/// fullwidth counterparts get quoted or decoded. Dosya's backend does not
+/// normalize NFC, so non-NFC names that hold none of these pass.
+fn dosya_names_survive_rclone_encoding(path: &str) -> bool {
+    path.split('/').filter(|name| !name.is_empty()).all(|name| {
+        name != "."
+            && name != ".."
+            && !name.starts_with(' ')
+            && !name.ends_with(' ')
+            && !name.chars().any(|c| {
+                c.is_control()
+                    || ('\u{2400}'..='\u{2421}').contains(&c)
+                    || matches!(
+                        c,
+                        '\u{201B}'
+                            | '\u{FF02}'
+                            | '\u{FF07}'
+                            | '\u{FF0E}'
+                            | '\u{FF0F}'
+                            | '\u{FF1C}'
+                            | '\u{FF1E}'
+                            | '\u{FF3C}'
+                            | '\u{FFFD}'
+                            | '\\'
+                            | '\''
+                            | '"'
+                            | '<'
+                            | '>'
+                    )
+            })
+    })
+}
+
+fn dosya_folder_rclone_names_alike(base: Option<&RcloneRemote>, path: &str) -> Result<(), String> {
+    rclone_folder_names_alike(
+        base,
+        path,
+        dosya_names_survive_rclone_encoding,
+        "dosya remote sets its own encoding, so AeroFTP cannot tell which Dosya folder the path names",
+        "dosya folder has a name rclone's encoding writes another way (a space at one end, '.', '..', a backslash, or a quote, angle bracket, control or encoding character), so AeroFTP cannot tell which Dosya folder it names",
+    )
+}
+
+/// Whether an rclone kDrive `endpoint` is the default
+/// `https://api.infomaniak.com` (absent, empty or one trailing slash).
+fn kdrive_endpoint_is_default(value: Option<&str>) -> bool {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => true,
+        Some(endpoint) => endpoint
+            .strip_suffix('/')
+            .unwrap_or(endpoint)
+            .eq_ignore_ascii_case("https://api.infomaniak.com"),
+    }
 }
 
 /// Convert a single rclone or template section to an AeroFTP profile.
@@ -1333,17 +1524,29 @@ fn map_remote(
             } else {
                 provider_id
             };
-            // A remote with no region is `us-east-1` everywhere but on Tigris,
-            // whose own default (and the preset's) is `auto`, and on Fastly,
-            // where the region is the label of the endpoint host (the signing
-            // region must equal it) and the preset's default is `eu-central-1`.
-            // Coritan has no rclone token, so its remote is `Other` with the
-            // endpoint: the region is the endpoint's label, else the preset's,
-            // never an `us-east-1` its region list does not hold.
+            // A remote with no region is `us-east-1` everywhere but on the
+            // presets whose own default it is not: Tigris (`auto`), Fastly
+            // (the endpoint label, Frankfurt by default), and the presets
+            // that arrive as `Other` with only an endpoint (Coritan, Dosya,
+            // STRG, Telnyx, Edge Storage, Altare U3) or under their own
+            // token (Scaleway). For those the region is the endpoint's label
+            // when the preset's template names one, else the preset's
+            // default, never a blind `us-east-1` their region list does not
+            // hold.
             let region = match get_str("region") {
                 Some(region)
-                    if !matches!(provider_id, "tigris" | "fastly" | "coritan")
-                        || !region.trim().is_empty() =>
+                    if !matches!(
+                        provider_id,
+                        "tigris"
+                            | "fastly"
+                            | "coritan"
+                            | "dosya-s3"
+                            | "strg"
+                            | "telnyx"
+                            | "edge-storage"
+                            | "altare-u3"
+                            | "scaleway"
+                    ) || !region.trim().is_empty() =>
                 {
                     region.to_string()
                 }
@@ -1352,11 +1555,21 @@ fn map_remote(
                     crate::profile_loader::s3_region_from_endpoint("fastly", &endpoint)
                         .unwrap_or_else(|| "eu-central-1".to_string())
                 }
-                _ if provider_id == "coritan" => {
+                _ if matches!(
+                    provider_id,
+                    "coritan"
+                        | "dosya-s3"
+                        | "strg"
+                        | "telnyx"
+                        | "edge-storage"
+                        | "altare-u3"
+                        | "scaleway"
+                ) =>
+                {
                     let mut preset = HashMap::new();
                     crate::profile_loader::apply_s3_profile_defaults(
                         &mut preset,
-                        Some("coritan"),
+                        Some(provider_id),
                         &endpoint,
                     );
                     preset
@@ -1436,11 +1649,31 @@ fn map_remote(
             if url.is_empty() {
                 return Err("webdav remote has no url".to_string());
             }
+            // rclone refuses such a URL, and the split below would read the
+            // server after the backslash instead of the one before it.
+            if crate::bridge_shared::authority_has_backslash(url.trim()) {
+                return Err("webdav remote url has a backslash in its host".to_string());
+            }
             let vendor = get_str("vendor").unwrap_or("other");
             let provider_id = crate::bridge_shared::map_webdav_vendor(vendor);
 
             // Parse URL to extract host and base path
             let (host, base_path, port) = parse_webdav_url(&url);
+            // A hosted Nextcloud preset exports as `vendor = nextcloud`: its
+            // host names the preset back.
+            let provider_id = match provider_id {
+                "nextcloud" => {
+                    crate::bridge_shared::nextcloud_preset_for_host(&host).unwrap_or(provider_id)
+                }
+                // `vendor = other` (or none) names no preset; a plain WebDAV
+                // preset exports exactly so, and its url names the preset
+                // back (a mailru-cloud profile came back as custom-webdav
+                // before this).
+                _ if vendor.trim().eq_ignore_ascii_case("other") => {
+                    crate::bridge_shared::map_webdav_provider_from_url(&url).unwrap_or(provider_id)
+                }
+                other => other,
+            };
 
             let mut options = serde_json::Map::new();
             if !base_path.is_empty() {
@@ -1708,7 +1941,10 @@ fn map_remote(
                 password: None,
                 options: Some(serde_json::Value::Object(options)),
                 initial_path: None,
-                oauth_token: get_str("token").and_then(rclone_token_to_aeroftp),
+                // The connection takes the region from the token.
+                oauth_token: get_str("token")
+                    .and_then(rclone_token_to_aeroftp)
+                    .map(|token| crate::providers::oauth2::token_json_with_region(&token, region)),
                 jotta_refresh: None,
                 proton_session: None,
                 credential_warning: None,
@@ -1999,6 +2235,55 @@ fn map_remote(
             })
         }
 
+        // ---- kDrive ----
+        // `token` holds only a static API token (a Bearer access_token with
+        // no refresh_token and no real expiry). AeroFTP opens root ID 1.
+        // rclone defaults to Private with the ID omitted.
+        "kdrive" => {
+            let drive_id = get_str("drive_id")
+                .map(str::trim)
+                .filter(|v| kdrive_is_ascii_decimal(v))
+                .ok_or_else(|| {
+                    "kdrive remote has no valid drive_id: a numeric Infomaniak drive ID is required"
+                        .to_string()
+                })?;
+            if !kdrive_endpoint_is_default(get_str("endpoint")) {
+                return Err(
+                    "kdrive remote sets a non-default endpoint; AeroFTP calls api.infomaniak.com only"
+                        .to_string(),
+                );
+            }
+            if get_str("root_folder_id").map(str::trim).unwrap_or("") != KDRIVE_ROOT_FOLDER_ID {
+                return Err(
+                    "kdrive remote is not rooted at root_folder_id = 1: without it rclone opens \
+                     the Private folder, while AeroFTP opens the whole drive root, so the \
+                     profile would open different content than the remote names"
+                        .to_string(),
+                );
+            }
+            let token = kdrive_static_token_from_rclone(get_str("token").unwrap_or(""))?;
+            Ok(MappedProfile {
+                protocol: "kdrive".to_string(),
+                provider_id: Some("kdrive".to_string()),
+                host: KDRIVE_API_HOST.to_string(),
+                port: 443,
+                username: "api-token".to_string(),
+                password: Some(token),
+                // `bucket` repeats `drive_id`: the GUI's connect path reads
+                // the bucket field as the drive ID while the CLI, MCP and
+                // agent paths read `drive_id`.
+                options: Some(serde_json::json!({
+                    "drive_id": drive_id,
+                    "bucket": drive_id,
+                })),
+                initial_path: None,
+                oauth_token: None,
+                jotta_refresh: None,
+                proton_session: None,
+                credential_warning: None,
+            })
+        }
+
         // ---- Cloudinary ----
         // `cloud_name` lands where the app's form keeps it, `options.bucket`.
         // AeroFTP calls api.cloudinary.com only, so a remote pointed at another
@@ -2033,6 +2318,46 @@ fn map_remote(
                 username: api_key.to_string(),
                 password: api_secret,
                 options: Some(serde_json::json!({ "bucket": cloud_name })),
+                initial_path: None,
+                oauth_token: None,
+                jotta_refresh: None,
+                proton_session: None,
+                credential_warning: None,
+            })
+        }
+
+        // ---- Dosya ----
+        // `api_key` is the dos_ key AeroFTP sends as a Bearer token: rclone
+        // marks it Sensitive, not IsPassword, so it is read as written. The
+        // workspace goes where the connection form keeps it (`bucket`); an
+        // empty one means "the only workspace the key reaches" on both sides.
+        "dosya" => {
+            let api_key = get_plain_secret("api_key")
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "dosya remote has no api_key".to_string())?;
+            if get_str("api_url")
+                .map(|u| u.trim().trim_end_matches('/'))
+                .is_some_and(|u| !u.is_empty() && u != "https://api.dosya.dev")
+            {
+                return Err(
+                    "dosya remote sets a custom api_url; AeroFTP calls api.dosya.dev only"
+                        .to_string(),
+                );
+            }
+            let workspace = get_str("workspace_id")
+                .map(str::trim)
+                .filter(|w| !w.is_empty());
+            Ok(MappedProfile {
+                protocol: "dosya".to_string(),
+                provider_id: Some("dosya".to_string()),
+                host: crate::providers::dosya::DOSYA_API_HOST.to_string(),
+                port: 443,
+                // The key is the password; the GUI asks every profile for a
+                // user, so the API profiles carry a fixed placeholder.
+                username: "api-key".to_string(),
+                password: Some(api_key),
+                options: workspace.map(|w| serde_json::json!({ "bucket": w })),
                 initial_path: None,
                 oauth_token: None,
                 jotta_refresh: None,
@@ -2388,7 +2713,7 @@ fn map_alias_remote(
              (root_folder_id), which AeroFTP cannot address by path"
         ));
     }
-    apply_rclone_start_folder(&mut mapped, path);
+    apply_rclone_start_folder(&mut mapped, path, Some(base_remote))?;
     Ok((mapped, base.to_string()))
 }
 
@@ -2413,7 +2738,11 @@ fn sftp_start_folder(path: &str) -> Option<String> {
 /// path under it for S3, the absolute folder for SFTP (`nas:/abs`), and a
 /// path under the URL's collection for WebDAV, whose start folder is a path
 /// on the server. Elsewhere the alias path is under the account root.
-fn apply_rclone_start_folder(mapped: &mut MappedProfile, path: &str) {
+fn apply_rclone_start_folder(
+    mapped: &mut MappedProfile,
+    path: &str,
+    base: Option<&RcloneRemote>,
+) -> Result<(), String> {
     // rclone's sftp reads `nas:docs` from the login folder and `nas:/docs`
     // from the root. AeroFTP opens a start folder without a leading `/` from
     // the root too, so a folder under the login one is written `~/docs`, the
@@ -2426,11 +2755,16 @@ fn apply_rclone_start_folder(mapped: &mut MappedProfile, path: &str) {
         if let Some(start) = sftp_start_folder(path) {
             mapped.initial_path = Some(start);
         }
-        return;
+        return Ok(());
     }
     let rel = path.trim_end().trim_matches('/');
     if rel.is_empty() {
-        return;
+        return Ok(());
+    }
+    if mapped.protocol == "kdrive" {
+        kdrive_folder_rclone_names_alike(base, rel)?;
+    } else if mapped.protocol == "dosya" {
+        dosya_folder_rclone_names_alike(base, rel)?;
     }
     let options = mapped
         .options
@@ -2458,6 +2792,7 @@ fn apply_rclone_start_folder(mapped: &mut MappedProfile, path: &str) {
     if !start.is_empty() {
         mapped.initial_path = Some(format!("/{start}"));
     }
+    Ok(())
 }
 
 fn map_crypt_remote(
@@ -2608,7 +2943,7 @@ fn map_crypt_remote(
     // encrypted with the right key and rclone never looked.
     if mapped.protocol == "sftp" {
         let raw = remote_target.split_once(':').map_or("", |(_, path)| path);
-        apply_rclone_start_folder(&mut mapped, raw);
+        apply_rclone_start_folder(&mut mapped, raw, None)?;
         // `nas:` names the login folder too. No start folder opens it, but the
         // scope falls back to the start folder, and an empty scope is the
         // whole remote from the root, where rclone wrote nothing.
@@ -2616,6 +2951,13 @@ fn map_crypt_remote(
             mapped.initial_path = Some("~".to_string());
         }
     } else if crypt_subpath.is_some() {
+        let folder = crypt_subpath.as_deref().unwrap_or("");
+        match mapped.protocol.as_str() {
+            "kdrive" => kdrive_folder_rclone_names_alike(Some(base_remote), folder),
+            "dosya" => dosya_folder_rclone_names_alike(Some(base_remote), folder),
+            _ => Ok(()),
+        }
+        .map_err(|e| format!("crypt remote wraps '{base_remote_name}': {e}"))?;
         mapped.initial_path = crypt_subpath;
     }
 
@@ -3054,6 +3396,57 @@ fn check_rclone_expansion(
     Ok(())
 }
 
+/// The endpoint an rclone export writes for an S3 profile, in precedence order:
+///   1. explicit `options.endpoint`
+///   2. the profile host field (Storj S3 gateway, Cloudflare R2 via the legacy
+///      URL field, generic S3 remotes embed the endpoint URL directly in the
+///      host)
+///   3. the provider-registry preset (Google Cloud Storage, FileLu S5, ...).
+///      Without this last fallback, registry-default presets exported with no
+///      endpoint at all and rclone silently fell back to the AWS auto-region
+///      host `<bucket>.s3.auto.amazonaws.com`, which is unreachable (observed
+///      on Google S3-interop: `dial 127.0.0.1:443`). Mirrors the connect
+///      path's `apply_s3_profile_defaults`.
+///
+/// The Telnyx export gate (`bridge_shared::telnyx_export_credentials`) reads
+/// it too, so the address it clears is the one written next to the key.
+pub(crate) fn s3_export_endpoint(
+    provider_id: &str,
+    host: &str,
+    options: Option<&serde_json::Value>,
+) -> Option<String> {
+    let explicit = options
+        .and_then(|opts| opts.get("endpoint"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(endpoint) = explicit {
+        return Some(endpoint.to_string());
+    }
+    let host = host.trim();
+    // Amazon's host on a service preset is no endpoint, as the connection
+    // reads it.
+    if !host.is_empty()
+        && !(host == "s3.amazonaws.com"
+            && crate::connection_manifest::s3_preset_needs_endpoint(provider_id))
+    {
+        return Some(host.to_string());
+    }
+    let mut probe: HashMap<String, String> = HashMap::new();
+    if let Some(opts) = options.and_then(|v| v.as_object()) {
+        for (k, v) in opts {
+            // A blank region is no region: it must not reach the preset
+            // template, which would build an endpoint with an empty label.
+            if k == "region" && v.as_str().is_some_and(|r| r.trim().is_empty()) {
+                continue;
+            }
+            crate::profile_loader::insert_profile_option(&mut probe, k, v);
+        }
+    }
+    // Host already tried above: resolve the preset only.
+    crate::profile_loader::apply_s3_profile_defaults(&mut probe, Some(provider_id), "")
+}
+
 /// Import all supported remotes from an rclone.conf file.
 /// Whether `name` is one the export generates for an alias of `base` opening
 /// `path`: `<base>-path` for a start folder, `<base>-<bucket>` for a pinned
@@ -3159,6 +3552,19 @@ pub struct TemplateEngineOutput {
     pub total_blocks: usize,
     pub source_label: String,
     pub capped: bool,
+}
+
+/// The workspace a native Dosya profile names, under any key a surface saves
+/// it with (`bucket` from the form and the rclone import, `workspace_id` or
+/// `workspace` from the CLI options and launch URLs).
+fn dosya_workspace_option(options: Option<&serde_json::Value>) -> Option<String> {
+    let options = options?.as_object()?;
+    ["workspace_id", "workspace", "bucket"]
+        .iter()
+        .filter_map(|key| options.get(*key)?.as_str())
+        .map(str::trim)
+        .find(|w| !w.is_empty())
+        .map(str::to_string)
 }
 
 /// Secret keys read through obscured password decoding for each backend type.
@@ -3629,11 +4035,11 @@ fn import_parsed_sections(
                 },
             )
         } else {
-            map_remote(name, remote, aeroftp_export, source).map(|mut mapped| {
+            map_remote(name, remote, aeroftp_export, source).and_then(|mut mapped| {
                 if let Some(path) = start_of.get(name.as_str()) {
-                    apply_rclone_start_folder(&mut mapped, path);
+                    apply_rclone_start_folder(&mut mapped, path, Some(remote))?;
                 }
-                (mapped, name.clone())
+                Ok((mapped, name.clone()))
             })
         };
 
@@ -3749,6 +4155,21 @@ fn import_parsed_sections(
                         });
                     }
                 }
+                // Read here and not in `map_remote`: an alias or a crypt can name
+                // the workspace in its folder, which is the start folder by now.
+                let url = app_section.get("url").map(|url| url.trim());
+                let no_workspace = mapped.provider_id.as_deref() == Some("dosya-webdav")
+                    && url.is_some_and(|url| {
+                        crate::providers::webdav::names_no_dosya_workspace(
+                            url,
+                            mapped.initial_path.as_deref(),
+                        )
+                    });
+                let mapped = if no_workspace {
+                    with_credential_notes(mapped, vec![DOSYA_WORKSPACE_MISSING.to_string()])
+                } else {
+                    mapped
+                };
                 if let Some(reason) = &mapped.credential_warning {
                     let clean_reason = reason.clone();
                     let safe_log_name =
@@ -4673,6 +5094,69 @@ fn crypt_export_remote_target(
     }
 }
 
+/// The drive ID and static API token an exported kDrive remote is written
+/// from, validated before the profile's section name is claimed.
+struct KdriveExportCredentials<'a> {
+    drive_id: String,
+    token: &'a str,
+}
+
+/// Validate a kDrive profile for export from the profile as stored, before
+/// [`sanitize_export_server`] strips anything from it. The drive ID is read
+/// through `apply_profile_options`, the normalization the connect paths
+/// run: the GUI form writes it as `bucket` and newer profiles as
+/// `drive_id`; a numeric `bucket` counts only when `drive_id` is absent,
+/// and two spellings that disagree are refused rather than picking the
+/// drive a GUI or a CLI profile would reach. The token must already be the
+/// static Bearer token AeroFTP sends; it is never cleaned into another.
+fn kdrive_export_credentials<'a>(
+    server: &RcloneExportServer,
+    password: Option<&'a str>,
+) -> Result<KdriveExportCredentials<'a>, String> {
+    let profile = serde_json::json!({
+        "protocol": server.protocol,
+        "providerId": server.provider_id,
+        "options": server.options,
+    });
+    let mut extra: HashMap<String, String> = HashMap::new();
+    crate::profile_loader::apply_profile_options(&mut extra, &profile);
+    let field = |key: &str| {
+        extra
+            .get(key)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let (drive_id, bucket) = (field("drive_id"), field("bucket"));
+    if let (Some(drive), Some(bucket)) = (drive_id, bucket) {
+        if drive != bucket {
+            return Err(
+                "kdrive profile's drive_id and bucket name different drives; align them before \
+                 export"
+                    .to_string(),
+            );
+        }
+    }
+    let drive_id = drive_id
+        .or(bucket)
+        .filter(|drive_id| kdrive_is_ascii_decimal(drive_id))
+        .ok_or_else(|| {
+            "kdrive profile has no numeric drive_id in its options, which rclone's kdrive \
+             backend needs as `drive_id`"
+                .to_string()
+        })?;
+    let token = password
+        .filter(|token| kdrive_is_static_bearer_token(token))
+        .ok_or_else(|| {
+            "kdrive profile has no usable static API token: use an API token from Infomaniak \
+             Manager (Developer > API Tokens)"
+                .to_string()
+        })?;
+    Ok(KdriveExportCredentials {
+        drive_id: drive_id.to_string(),
+        token,
+    })
+}
+
 /// Cloudinary's account name. The app's form keeps it in `options.bucket`;
 /// a profile keyed by hand may carry it as the host instead, which is how
 /// the provider reads it too (`provider_commands.rs` and the CLI's profile
@@ -5179,11 +5663,21 @@ pub struct RcloneExportOutcome {
     /// remotes (its own, an alias, a crypt overlay).
     pub profiles: usize,
     pub skipped: Vec<RcloneExportSkip>,
+    /// Profiles exported without part of what they hold, such as a start
+    /// folder rclone cannot address: the remote works, from its root.
+    pub warnings: Vec<RcloneExportSkip>,
 }
 
 impl RcloneExportOutcome {
     fn skip(&mut self, name: &str, reason: &str) {
         self.skipped.push(RcloneExportSkip {
+            name: crate::bridge_shared::sanitize_warning_name(name, "rclone remote"),
+            reason: reason.to_string(),
+        });
+    }
+
+    fn warn(&mut self, name: &str, reason: &str) {
+        self.warnings.push(RcloneExportSkip {
             name: crate::bridge_shared::sanitize_warning_name(name, "rclone remote"),
             reason: reason.to_string(),
         });
@@ -5283,6 +5777,7 @@ const CLEAR_SECRET_BACKENDS: &[&str] = &[
     "imagekit",
     "cloudinary",
     "drime",
+    "dosya",
 ];
 
 /// The backends whose section carries the profile's user name (`user`,
@@ -5628,6 +6123,44 @@ pub fn export_rclone(
     let mut names = RcloneNamespace::new(servers);
 
     for server in servers {
+        // A kDrive profile is validated as stored, before the sanitizer
+        // below strips CR/LF: a drive ID or token carrying a line break is
+        // refused, not cleaned, before this profile claims a section name.
+        let kdrive_credentials = (server.protocol.as_deref() == Some("kdrive")).then(|| {
+            kdrive_export_credentials(
+                server,
+                crate::bridge_shared::export_secret(passwords, &server.id),
+            )
+        });
+        // A line break is part of a folder name to the server, and rclone's
+        // config cannot hold one; the sanitizer below drops it, which would
+        // name another folder, so the paths are read here, as stored: a
+        // start folder or crypt folder with one is not written.
+        let path_breaks = |key: &str| {
+            server
+                .options
+                .as_ref()
+                .and_then(|o| o.get(key))
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| p.contains(['\r', '\n']))
+        };
+        let start_broken = path_breaks("initial_path");
+        // The crypt target follows `crypt_export_remote_target`'s precedence:
+        // an imported `rcloneCryptRemote` names it, and the overlay scope is
+        // then unused, so a line break in that scope refuses nothing.
+        let imported_crypt_remote = server
+            .options
+            .as_ref()
+            .and_then(|o| o.get("rcloneCryptRemote"))
+            .and_then(|v| v.as_str())
+            // Trimmed only to tell an empty target, as the selector does; the
+            // line break is looked for in the value as saved, edges included.
+            .filter(|s| !s.trim().is_empty());
+        let crypt_broken = start_broken
+            || match imported_crypt_remote {
+                Some(remote) => remote.contains(['\r', '\n']),
+                None => path_breaks("rcloneCryptOverlayScope"),
+            };
         // INI value safety: clean every free-text field before it is written so
         // a crafted host/username/option can never forge a new [section].
         let server = sanitize_export_server(server);
@@ -5646,6 +6179,15 @@ pub fn export_rclone(
                 &server.name,
                 "profile name has no characters rclone accepts in a remote name",
             );
+            continue;
+        }
+
+        if let Some(Err(reason)) = &kdrive_credentials {
+            output.push_str(&format!(
+                "# skipped profile '{}': {}\n\n",
+                sanitized, reason
+            ));
+            outcome.skip(&server.name, reason);
             continue;
         }
 
@@ -5851,6 +6393,27 @@ pub fn export_rclone(
                 let provider_id = crate::connection_manifest::canonical_preset_id(
                     server.provider_id.as_deref().unwrap_or("custom-s3"),
                 );
+                // A Custom S3 profile on the host of one of these vendors needs
+                // what their preset writes: rclone cannot sign for them without.
+                let provider_id = match provider_id {
+                    "custom-s3" => s3_export_endpoint(provider_id, &server.host, options)
+                        .map(|endpoint| {
+                            crate::bridge_shared::map_s3_provider_from_endpoint(&endpoint)
+                        })
+                        .filter(|preset| {
+                            matches!(
+                                *preset,
+                                "dosya-s3"
+                                    | "strg"
+                                    | "telnyx"
+                                    | "edge-storage"
+                                    | "altare-u3"
+                                    | "scaleway"
+                            )
+                        })
+                        .unwrap_or(provider_id),
+                    preset => preset,
+                };
                 // rclone S3 backend providers: see `rclone help backend s3`.
                 // Names are case-sensitive; "Other" forces the generic
                 // signature path which works for unknown S3-compatible
@@ -5901,16 +6464,25 @@ pub fn export_rclone(
                     body.push_str(&format!("secret_access_key = {}\n", ini_value(pw)));
                 }
                 let mut pinned_bucket: Option<String> = None;
-                let mut endpoint_from_opts: Option<String> = None;
                 let mut verify_cert_off = false;
                 let mut region_written = false;
                 let mut path_style_option: Option<bool> = None;
                 if let Some(opts) = options {
                     if let Some(region) = opts.get("region").and_then(|v| v.as_str()) {
-                        // A blank region on a Tigris or Fastly profile is no
-                        // region: it gets the preset's value written below.
-                        if provider_id != "fastly"
-                            && !(provider_id == "tigris" && region.trim().is_empty())
+                        // A blank region on a preset whose default it is not
+                        // is no region: it gets the preset's value written
+                        // below. Fastly and the bundle presets choose their
+                        // region below, where the endpoint's label wins.
+                        if !matches!(
+                            provider_id,
+                            "fastly"
+                                | "dosya-s3"
+                                | "strg"
+                                | "telnyx"
+                                | "edge-storage"
+                                | "altare-u3"
+                                | "scaleway"
+                        ) && !(provider_id == "tigris" && region.trim().is_empty())
                         {
                             body.push_str(&format!("region = {}\n", region));
                             region_written = true;
@@ -5930,62 +6502,30 @@ pub fn export_rclone(
                                 }
                             })
                         });
-                    if let Some(endpoint) = opts
-                        .get("endpoint")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        endpoint_from_opts = Some(endpoint.to_string());
-                    }
                     if let Some(b) = s3_pinned_bucket(options) {
                         pinned_bucket = Some(b.to_string());
                     }
                     verify_cert_off = profile_verify_cert_off(Some(opts));
                 }
 
-                // Resolve the effective endpoint in precedence order:
-                //   1. explicit `options.endpoint`
-                //   2. the profile host field (Storj S3 gateway, Cloudflare R2
-                //      via the legacy URL field, generic S3 remotes embed the
-                //      endpoint URL directly in the host)
-                //   3. the provider-registry preset (Google Cloud Storage,
-                //      FileLu S5, ...). Without this last fallback, registry-
-                //      default presets exported with no endpoint at all and
-                //      rclone silently fell back to the AWS auto-region host
-                //      `<bucket>.s3.auto.amazonaws.com`, which is unreachable
-                //      (observed on Google S3-interop: `dial 127.0.0.1:443`).
-                //      Mirrors the connect path's apply_s3_profile_defaults.
-                let resolved_endpoint = endpoint_from_opts
-                    .or_else(|| {
-                        let h = server.host.trim();
-                        if h.is_empty() {
-                            None
-                        } else {
-                            Some(h.to_string())
-                        }
-                    })
-                    .or_else(|| {
-                        let mut probe: HashMap<String, String> = HashMap::new();
-                        if let Some(opts) = options.and_then(|v| v.as_object()) {
-                            for (k, v) in opts {
-                                // A blank region is no region: it must not
-                                // reach the preset template, which would build
-                                // an endpoint with an empty label.
-                                if k == "region" && v.as_str().is_some_and(|r| r.trim().is_empty())
-                                {
-                                    continue;
-                                }
-                                crate::profile_loader::insert_profile_option(&mut probe, k, v);
-                            }
-                        }
-                        // Host already tried above: resolve the preset only.
-                        crate::profile_loader::apply_s3_profile_defaults(
-                            &mut probe,
-                            Some(provider_id),
-                            "",
-                        )
-                    });
+                let resolved_endpoint = s3_export_endpoint(provider_id, &server.host, options);
+
+                // A service preset with no endpoint anywhere: rclone would
+                // send this service's key to Amazon. The connection refuses
+                // the profile, so the export skips it with the same reason.
+                if resolved_endpoint.is_none() {
+                    if let Some(reason) =
+                        crate::providers::types::s3_preset_without_endpoint_reason(provider_id)
+                    {
+                        output.push_str(&format!(
+                            "# skipped profile '{}': {}\n\n",
+                            sanitized, reason
+                        ));
+                        outcome.skip(&server.name, &reason);
+                        names.release(&remote_name);
+                        continue;
+                    }
+                }
 
                 // Fastly signs with the host label as the region. A parsable
                 // endpoint wins over a mismatched stored value; otherwise the
@@ -6004,6 +6544,42 @@ pub fn export_rclone(
                         .unwrap_or_else(|| "eu-central-1".to_string())
                 });
 
+                // The region the bundle's path-style presets sign with, in
+                // the order the connect path applies (`apply_s3_profile_defaults`):
+                // the endpoint's label when the preset's template names one,
+                // which wins over a mismatched stored value, then the stored
+                // region, then the preset's manifest default, read through the
+                // same resolver so the manifest stays the only owner.
+                let bundle_region = matches!(
+                    provider_id,
+                    "dosya-s3" | "strg" | "telnyx" | "edge-storage" | "altare-u3" | "scaleway"
+                )
+                .then(|| {
+                    resolved_endpoint
+                        .as_deref()
+                        .and_then(|e| {
+                            crate::profile_loader::s3_region_from_endpoint(provider_id, e)
+                        })
+                        .or_else(|| {
+                            options
+                                .and_then(|opts| opts.get("region"))
+                                .and_then(|v| v.as_str())
+                                .filter(|region| !region.trim().is_empty())
+                                .map(str::to_string)
+                        })
+                        .or_else(|| {
+                            let mut probe: HashMap<String, String> = HashMap::new();
+                            crate::profile_loader::apply_s3_profile_defaults(
+                                &mut probe,
+                                Some(provider_id),
+                                "",
+                            );
+                            probe.get("region").cloned()
+                        })
+                })
+                .flatten();
+
+                let exported_endpoint = resolved_endpoint.clone();
                 if let Some(endpoint) = resolved_endpoint {
                     let endpoint = with_http_scheme(endpoint.trim_end_matches('/'));
                     body.push_str(&format!("endpoint = {}\n", endpoint));
@@ -6051,6 +6627,62 @@ pub fn export_rclone(
                     ));
                 }
 
+                // Dosya, STRG, Telnyx, Edge Storage, Altare U3 and Scaleway
+                // are path-style presets whose region rclone would otherwise
+                // default to `us-east-1`, which none of them signs with. Say
+                // the region and the addressing out loud, as for Tigris and
+                // Fastly; a stored choice wins, and a stored `false` is
+                // written by the general rule below.
+                if matches!(
+                    provider_id,
+                    "dosya-s3" | "strg" | "telnyx" | "edge-storage" | "altare-u3" | "scaleway"
+                ) {
+                    if !region_written {
+                        if let Some(region) = &bundle_region {
+                            body.push_str(&format!("region = {region}\n"));
+                        }
+                    }
+                    if path_style_option != Some(false) {
+                        body.push_str(&format!(
+                            "force_path_style = {}\n",
+                            path_style_option.unwrap_or(true)
+                        ));
+                    }
+                    // Keys that cannot create buckets, or vendors that ask
+                    // for the flag: rclone would otherwise probe the bucket
+                    // with a HeadBucket the account may not run.
+                    if matches!(provider_id, "dosya-s3" | "altare-u3" | "strg") {
+                        body.push_str("no_check_bucket = true\n");
+                    }
+                    // Dosya's gateway rewrites Accept-Encoding, which breaks
+                    // the signature rclone computes over the request; the
+                    // vendor's rclone page documents the flag.
+                    if provider_id == "dosya-s3" {
+                        body.push_str("sign_accept_encoding = false\n");
+                    }
+                }
+
+                // How the vendor behind the endpoint takes an upload, from the
+                // table the app sizes its own with: rclone's 200 MiB cutoff
+                // sends Dosya one body its gateway refuses, and Telnyx
+                // eu-central-1 a multipart upload it does not have.
+                let limits = crate::providers::s3_vendor_limits::S3VendorLimits::for_endpoint(
+                    exported_endpoint.as_deref(),
+                );
+                if !limits.multipart {
+                    // 5 GiB is the highest cutoff rclone takes; the switch also
+                    // covers a larger file and the multi-thread copy (rclone 1.76.1).
+                    body.push_str("upload_cutoff = 5Gi\nuse_multipart_uploads = false\n");
+                } else {
+                    let mib = |bytes: usize| bytes / (1024 * 1024);
+                    if let Some(cutoff) = limits.multipart_threshold {
+                        body.push_str(&format!("upload_cutoff = {}Mi\n", mib(cutoff)));
+                    }
+                    if let Some(part) = limits.part_size {
+                        body.push_str(&format!("chunk_size = {}Mi\n", mib(part)));
+                    }
+                }
+
                 // rclone defaults `force_path_style` to true, so a profile of
                 // any other provider (Coritan, generic S3) that stored
                 // virtual-host addressing says so, or the round trip turns
@@ -6092,8 +6724,24 @@ pub fn export_rclone(
             }
             "webdav" => {
                 body.push_str("type = webdav\n");
-                // Nextcloud-derived presets (TAB.DIGITAL, FeliCloud, generic
-                // Nextcloud) speak the same WebDAV dialect as upstream
+                // The connect guard refuses a Puter profile holding an email
+                // in the username field; the export must skip it with the
+                // same reason (one guard in providers::types), never write a
+                // `url = https://dav.puter.com/<email>` rclone cannot dial.
+                if let Err(reason) = crate::providers::types::puter_export_username_guard(
+                    server.provider_id.as_deref(),
+                    &server.username,
+                ) {
+                    output.push_str(&format!(
+                        "# skipped profile '{}': {}\n\n",
+                        sanitized, reason
+                    ));
+                    outcome.skip(&server.name, &reason);
+                    names.release(&remote_name);
+                    continue;
+                }
+                // Nextcloud-derived presets (TAB.DIGITAL, FeliCloud, Murena,
+                // generic Nextcloud) speak the same WebDAV dialect as upstream
                 // Nextcloud. Mapping them to vendor=nextcloud lets rclone
                 // use the correct chunked-upload + checksum behaviour.
                 let vendor = match server.provider_id.as_deref() {
@@ -6102,7 +6750,8 @@ pub fn export_rclone(
                     | Some("tabdigital")
                     | Some("tabdigital-webdav")
                     | Some("felicloud")
-                    | Some("felicloud-webdav") => "nextcloud",
+                    | Some("felicloud-webdav")
+                    | Some("murena") => "nextcloud",
                     Some("owncloud") | Some("owncloud-webdav") => "owncloud",
                     _ => "other",
                 };
@@ -6168,6 +6817,7 @@ pub fn export_rclone(
                             sanitized, reason
                         ));
                         outcome.skip(&server.name, &reason);
+                        names.release(&remote_name);
                         continue;
                     }
                 };
@@ -6194,7 +6844,14 @@ pub fn export_rclone(
                 };
                 body.push_str(&format!("url = {}\n", url));
                 body.push_str(&format!("vendor = {}\n", vendor));
-                body.push_str(&format!("user = {}\n", server.username));
+                // Puter signs in with an API token only: the account is in
+                // the URL above, and the wire user is the literal `-token`.
+                // Writing the account here made rclone answer 401.
+                let wire_user = crate::providers::types::puter_export_wire_user(
+                    server.provider_id.as_deref(),
+                    &server.username,
+                );
+                body.push_str(&format!("user = {}\n", wire_user));
                 if let Some(pw) = password {
                     body.push_str(&format!(
                         "pass = {}\n",
@@ -6701,6 +7358,28 @@ pub fn export_rclone(
                     body.push_str(&format!("access_token = {}\n", ini_value(pw)));
                 }
             }
+            "kdrive" => {
+                // The static API token preflighted above, written as
+                // rclone's `token` blob with no expiry: valid without a
+                // refresh (Go's zero time), so nothing is fabricated. The
+                // remote stays rooted at the drive root; a start folder
+                // travels as its own alias below.
+                let credentials = kdrive_credentials
+                    .as_ref()
+                    .and_then(|credentials| credentials.as_ref().ok())
+                    .expect("kdrive credentials validated");
+                body.push_str("type = kdrive\n");
+                body.push_str(&format!(
+                    "drive_id = {}\n",
+                    ini_value(&credentials.drive_id)
+                ));
+                body.push_str(&format!("root_folder_id = {}\n", KDRIVE_ROOT_FOLDER_ID));
+                let token = serde_json::json!({
+                    "access_token": credentials.token,
+                    "token_type": "Bearer",
+                });
+                body.push_str(&format!("token = {}\n", ini_value(&token.to_string())));
+            }
             "cloudinary" => {
                 body.push_str("type = cloudinary\n");
                 if let Some(cloud_name) = cloudinary_cloud_name(server) {
@@ -6709,6 +7388,19 @@ pub fn export_rclone(
                 body.push_str(&format!("api_key = {}\n", server.username.trim()));
                 if let Some(pw) = password.filter(|p| !p.is_empty()) {
                     body.push_str(&format!("api_secret = {}\n", ini_value(pw)));
+                }
+            }
+            "dosya" => {
+                // The dos_ key in clear (rclone reads `api_key` as written),
+                // and the workspace when the profile names one; without it
+                // rclone adopts the only workspace the key reaches, as
+                // AeroFTP does.
+                body.push_str("type = dosya\n");
+                if let Some(pw) = password.filter(|p| !p.is_empty()) {
+                    body.push_str(&format!("api_key = {}\n", ini_value(pw)));
+                }
+                if let Some(workspace) = dosya_workspace_option(options) {
+                    body.push_str(&format!("workspace_id = {}\n", ini_value(&workspace)));
                 }
             }
             "imagekit" => {
@@ -6737,11 +7429,16 @@ pub fn export_rclone(
             }
         }
 
-        // A path-rooted profile (sftp/ftp/webdav) that starts in a sub-folder:
-        // rclone has no "start here" key for these backends, so the folder is
-        // carried as an `alias` remote, exactly like a pinned S3 bucket. The
-        // alias name is generated, so it yields to every real profile name.
-        if matches!(proto, "sftp" | "ftp" | "ftps" | "webdav") {
+        // A path-rooted profile (sftp/ftp/webdav/kdrive/dosya) that starts in a
+        // sub-folder: rclone has no "start here" key for these backends, so
+        // the folder is carried as an `alias` remote, exactly like a pinned
+        // S3 bucket. The alias name is generated, so it yields to every real
+        // profile name; for kDrive and Dosya it opens under the drive or
+        // workspace root.
+        if matches!(
+            proto,
+            "sftp" | "ftp" | "ftps" | "webdav" | "kdrive" | "dosya"
+        ) {
             // `/` is the root only for sftp, whose remote opens the login
             // folder; ftp and webdav remotes already open at `/`.
             if let Some(path) = options
@@ -6771,7 +7468,17 @@ pub fn export_rclone(
                 // would open `/data`: a folder whose name ends in a space
                 // cannot be written there, and the alias is left out. An empty
                 // alias path is the collection the WebDAV URL already opens.
-                if alias_path.is_empty() {
+                if start_broken {
+                    notes.push_str(&format!(
+                        "# start-folder alias for '{}' omitted: its folder holds a line break, which rclone's config cannot hold\n",
+                        server.name.replace(['\n', '\r'], " "),
+                    ));
+                    outcome.warn(
+                        &server.name,
+                        "start folder not exported: its folder holds a line break, which rclone's config cannot hold, so the remote opens at its root",
+                    );
+                    crypt_folder = Some(alias_path);
+                } else if alias_path.is_empty() {
                     // sftp's `~`: the login folder the remote already opens,
                     // where a crypt scope is relative too.
                     if proto == "sftp" {
@@ -6789,6 +7496,30 @@ pub fn export_rclone(
                         server.name.replace(['\n', '\r'], " "),
                         shown.replace(['\n', '\r'], " ")
                     ));
+                    outcome.warn(
+                        &server.name,
+                        "start folder not exported: rclone's config cannot hold a folder whose name ends in a space, so the remote opens at its root",
+                    );
+                    crypt_folder = Some(alias_path);
+                } else if proto == "kdrive" && !kdrive_names_survive_rclone_encoding(&alias_path) {
+                    notes.push_str(&format!(
+                        "# start-folder alias for '{}' omitted: rclone's kdrive encoding writes one of its folder names another way, so the alias would open another folder\n",
+                        server.name.replace(['\n', '\r'], " "),
+                    ));
+                    outcome.warn(
+                        &server.name,
+                        "start folder not exported: rclone's kdrive encoding writes one of its folder names another way (a space at one end, '.', '..', a backslash, a name not in Unicode NFC, or a control or encoding character), so the remote opens at the drive root",
+                    );
+                    crypt_folder = Some(alias_path);
+                } else if proto == "dosya" && !dosya_names_survive_rclone_encoding(&alias_path) {
+                    notes.push_str(&format!(
+                        "# start-folder alias for '{}' omitted: rclone's dosya encoding writes one of its folder names another way, so the alias would open another folder\n",
+                        server.name.replace(['\n', '\r'], " "),
+                    ));
+                    outcome.warn(
+                        &server.name,
+                        "start folder not exported: rclone's dosya encoding writes one of its folder names another way (a space at one end, '.', '..', a backslash, or a quote, angle bracket, control or encoding character), so the remote opens at the workspace root",
+                    );
                     crypt_folder = Some(alias_path);
                 } else {
                     let desired = sanitize_rclone_remote_name(&format!("{remote_name}-path"));
@@ -6825,6 +7556,10 @@ pub fn export_rclone(
                             server.name.replace(['\n', '\r'], " "),
                             desired
                         ));
+                            outcome.warn(
+                                &server.name,
+                                "start folder not exported: no free remote name for its alias, so the remote opens at its root",
+                            );
                             crypt_folder = Some(alias_path);
                         }
                     }
@@ -6927,21 +7662,57 @@ pub fn export_rclone(
             }
         }
         let mut crypt_section = String::new();
-        let crypt = append_crypt_remote_section(
-            &mut crypt_section,
-            &crypt_base,
-            &remote_name,
-            crypt_base_root.as_deref().map(|root| {
-                if crypt_root_is_folder {
-                    AliasRoot::Folder(root)
-                } else {
-                    AliasRoot::Bucket(root)
-                }
-            }),
-            crypt_folder.as_deref(),
-            scoped_crypt_options.as_ref().or(options),
-            &mut names,
-        );
+        let crypt_root = crypt_base_root.as_deref().map(|root| {
+            if crypt_root_is_folder {
+                AliasRoot::Folder(root)
+            } else {
+                AliasRoot::Bucket(root)
+            }
+        });
+        let crypt_options = scoped_crypt_options.as_ref().or(options);
+        // rclone's encoding of kDrive or Dosya names would wrap another folder
+        // than the overlay's: the overlay is not written.
+        type NamesSurvive = fn(&str) -> bool;
+        let renamed_by_rclone: Option<(&str, NamesSurvive)> = match proto {
+            "kdrive" => Some(("kDrive", kdrive_names_survive_rclone_encoding)),
+            "dosya" => Some(("Dosya", dosya_names_survive_rclone_encoding)),
+            _ => None,
+        };
+        let renamed_crypt_target = renamed_by_rclone.and_then(|(service, names_ok)| {
+            crypt_options
+                .filter(|o| o.get("rcloneCryptEnabled").and_then(|v| v.as_bool()) == Some(true))
+                .map(|o| {
+                    crypt_export_remote_target(
+                        &crypt_base,
+                        &remote_name,
+                        crypt_root,
+                        crypt_folder.as_deref(),
+                        o,
+                    )
+                })
+                .filter(|remote| !names_ok(remote.split_once(':').map_or("", |(_, p)| p)))
+                .map(|remote| (service, remote))
+        });
+        let crypt_enabled = crypt_options
+            .is_some_and(|o| o.get("rcloneCryptEnabled").and_then(|v| v.as_bool()) == Some(true));
+        let crypt = match renamed_crypt_target {
+            _ if crypt_enabled && crypt_broken => CryptSection::Refused(
+                "its folder holds a line break, which rclone's config cannot hold, so it would wrap another folder"
+                    .to_string(),
+            ),
+            Some((service, remote)) => CryptSection::Refused(format!(
+                "it would wrap '{remote}', a {service} folder whose name rclone's {proto} encoding writes another way"
+            )),
+            None => append_crypt_remote_section(
+                &mut crypt_section,
+                &crypt_base,
+                &remote_name,
+                crypt_root,
+                crypt_folder.as_deref(),
+                crypt_options,
+                &mut names,
+            ),
+        };
         if let CryptSection::Refused(reason) = &crypt {
             notes.push_str(&format!(
                 "# crypt overlay for '{}' not written: {}\n",
@@ -7591,10 +8362,21 @@ mod tests {
                 }
                 "cloudinary" => Some(serde_json::json!({ "bucket": "demo-cloud" })),
                 "imagekit" => Some(serde_json::json!({ "imagekit_public_key": "public_x" })),
+                "kdrive" => Some(serde_json::json!({ "drive_id": "12345" })),
                 _ => None,
             };
             let servers = vec![export_server("remote", proto, options)];
-            let (outcome, conf) = export_to_string(&servers, &format!("gate-{proto}"));
+            // kDrive's vault secret is its static API token, which the
+            // no-password helper cannot supply.
+            let (outcome, conf) = if *proto == "kdrive" {
+                export_with_passwords(
+                    &servers,
+                    &[("remote", "synthetic-kdrive-token")],
+                    &format!("gate-{proto}"),
+                )
+            } else {
+                export_to_string(&servers, &format!("gate-{proto}"))
+            };
 
             assert_eq!(
                 outcome.exported, 1,
@@ -8728,8 +9510,10 @@ http_proxy =
     #[test]
     fn pcloud_region_follows_the_normalized_hostname() {
         let result = import_text(
-            "[us]\ntype = pcloud\nhostname = https://api.pcloud.com?tenant=eapi\n\n\
-             [eu]\ntype = pcloud\nhostname = eapi.pcloud.com\n",
+            "[us]\ntype = pcloud\nhostname = https://api.pcloud.com?tenant=eapi\n\
+             token = {\"access_token\":\"t\",\"token_type\":\"bearer\"}\n\n\
+             [eu]\ntype = pcloud\nhostname = eapi.pcloud.com\n\
+             token = {\"access_token\":\"t\",\"token_type\":\"bearer\"}\n",
             "pcloud-normalized-region",
         );
         for (name, host, region) in [
@@ -8745,6 +9529,13 @@ http_proxy =
                     .and_then(|options| options.get("region"))
                     .and_then(|value| value.as_str()),
                 Some(region)
+            );
+            // With the token, which is what the connection reads.
+            let token = result.provider_secrets[&server.id].oauth.as_deref();
+            assert_eq!(
+                token.and_then(crate::providers::oauth2::token_json_region),
+                Some(region.to_string()),
+                "{name}"
             );
         }
     }
@@ -8905,7 +9696,11 @@ http_proxy =
     #[test]
     fn consumed_key_table_covers_every_map_remote_arm_and_detects_a_new_read() {
         let body = source_fn_body("fn map_remote(");
-        let arms = regex::Regex::new(r#"(?m)^\s*"([^"]+)"\s*=>"#).unwrap();
+        // Only the backend match's own arms (exactly 8 spaces): a nested
+        // match arm (the hosted-Nextcloud host recovery inside the webdav
+        // arm) is not a backend arm and must not absorb the key reads that
+        // follow it into its span.
+        let arms = regex::Regex::new(r#"(?m)^ {8}"([^"]+)"\s*=>"#).unwrap();
         let reads = regex::Regex::new(
             r#"(?:get_str|get_password|get_plain_secret|get_aeroftp_plain_secret|get_port)\(\s*"([^"]+)"|remote\.get\(\s*"([^"]+)"\)"#,
         )
@@ -8929,6 +9724,16 @@ http_proxy =
             }
             missing
         };
+        // The 8-space anchor must still find the top-level arms: if a future
+        // re-indent silently drops them all, the guard would pass vacuously.
+        let found: Vec<&str> = arms
+            .captures_iter(body)
+            .map(|marker| marker.get(1).unwrap().as_str())
+            .collect();
+        assert!(
+            found.contains(&"webdav") && found.contains(&"ftp"),
+            "arm scan lost the top-level arms: {found:?}"
+        );
         assert!(missing(body).is_empty(), "{:?}", missing(body));
         let mutated = body.replacen(
             "\"ftp\" => {",
@@ -9873,6 +10678,525 @@ region = custom-stored
                 back.host
             );
         }
+    }
+
+    #[test]
+    fn test_import_rclone_b1_s3_remotes_take_the_region_of_their_endpoint_or_preset() {
+        use std::io::Write;
+        // Only Scaleway has an rclone token; the other five remotes are
+        // `Other` with the endpoint, and the host map names the preset. A
+        // missing or blank region is read from the endpoint when the
+        // preset's template names one, else from the preset's default,
+        // never left at a blind `us-east-1`.
+        let conf = r#"
+[dosya-no-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://api.dosya.dev/s3
+force_path_style = true
+
+[dosya-blank-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://api.dosya.dev/s3
+region =
+
+[strg-no-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://s3.us-east-1.strg.net
+
+[strg-blank-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://s3.eu-central-1.strg.net
+region =
+
+[telnyx-no-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://ap-southeast-1.telnyxcloudstorage.com
+
+[telnyx-blank-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://us-central-1.telnyxcloudstorage.com
+region =
+
+[edge-storage-no-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://storage.edge.network
+
+[altare-u3-blank-region]
+type = s3
+provider = Other
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://u3.altare.global
+region =
+
+[scaleway-no-region]
+type = s3
+provider = Scaleway
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://s3.nl-ams.scw.cloud
+
+[scaleway-blank-region]
+type = s3
+provider = Scaleway
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://s3.fr-par.scw.cloud
+region =
+
+[scaleway-apex-endpoint]
+type = s3
+provider = Scaleway
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://scw.cloud
+region =
+
+[scaleway-stored-region]
+type = s3
+provider = Scaleway
+access_key_id = AK
+secret_access_key = SK
+endpoint = https://s3.fr-par.scw.cloud
+region = pl-waw
+"#;
+        let tmp = std::env::temp_dir().join("aeroftp-test-rclone-b1-s3.conf");
+        {
+            let mut f = std::fs::File::create(&tmp).unwrap();
+            f.write_all(conf.as_bytes()).unwrap();
+        }
+        let result = import_rclone(&tmp).expect("should parse");
+        std::fs::remove_file(&tmp).ok();
+        for (name, preset, region) in [
+            ("dosya-no-region", "dosya-s3", "us-east-1"),
+            ("dosya-blank-region", "dosya-s3", "us-east-1"),
+            // The template names the region: the endpoint's label wins.
+            ("strg-no-region", "strg", "us-east-1"),
+            ("strg-blank-region", "strg", "eu-central-1"),
+            ("telnyx-no-region", "telnyx", "ap-southeast-1"),
+            ("telnyx-blank-region", "telnyx", "us-central-1"),
+            // Static presets have no template: the manifest default.
+            ("edge-storage-no-region", "edge-storage", "us-east-1"),
+            ("altare-u3-blank-region", "altare-u3", "auto"),
+            ("scaleway-no-region", "scaleway", "nl-ams"),
+            ("scaleway-blank-region", "scaleway", "fr-par"),
+            // An endpoint the template does not parse falls back to the
+            // preset's default, not to `us-east-1`.
+            ("scaleway-apex-endpoint", "scaleway", "fr-par"),
+            // A stored region that differs from the endpoint's survives.
+            ("scaleway-stored-region", "scaleway", "pl-waw"),
+        ] {
+            let server = result
+                .servers
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} remote"));
+            assert_eq!(server.provider_id.as_deref(), Some(preset), "{name}");
+            let options = server.options.as_ref().expect("options");
+            assert_eq!(
+                options.get("region").and_then(|v| v.as_str()),
+                Some(region),
+                "{name}"
+            );
+            assert_eq!(
+                options.get("pathStyle").and_then(|v| v.as_bool()),
+                Some(true),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_export_b1_s3_presets_write_their_token_endpoint_region_and_path_style() {
+        // Preset defaults only: the endpoint, the region and path-style
+        // come from the manifest, said out loud so rclone does not fall
+        // back to its `us-east-1` and virtual-host defaults.
+        let export = |preset: &str, options: serde_json::Value| {
+            let servers = vec![RcloneExportServer {
+                id: preset.into(),
+                name: preset.into(),
+                host: String::new(),
+                port: 443,
+                username: "AK".into(),
+                protocol: Some("s3".into()),
+                options: Some(options),
+                provider_id: Some(preset.into()),
+            }];
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rclone.conf");
+            export_rclone(&servers, &HashMap::new(), &path).unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        for (preset, token, endpoint, region) in [
+            ("dosya-s3", "Other", "https://api.dosya.dev/s3", "us-east-1"),
+            (
+                "strg",
+                "Other",
+                "https://s3.eu-central-1.strg.net",
+                "eu-central-1",
+            ),
+            (
+                "telnyx",
+                "Other",
+                "https://us-central-1.telnyxcloudstorage.com",
+                "us-central-1",
+            ),
+            (
+                "edge-storage",
+                "Other",
+                "https://storage.edge.network",
+                "us-east-1",
+            ),
+            ("altare-u3", "Other", "https://u3.altare.global", "auto"),
+            (
+                "scaleway",
+                "Scaleway",
+                "https://s3.fr-par.scw.cloud",
+                "fr-par",
+            ),
+        ] {
+            let conf = export(preset, serde_json::json!({ "bucket": "photos" }));
+            let section = section_of(&conf, preset);
+            assert!(
+                section.contains(&format!("provider = {token}\n")),
+                "{preset}:\n{section}"
+            );
+            assert!(
+                section.contains(&format!("endpoint = {endpoint}\n")),
+                "{preset}:\n{section}"
+            );
+            assert!(
+                section.contains(&format!("region = {region}\n")),
+                "{preset}:\n{section}"
+            );
+            assert!(
+                section.contains("force_path_style = true\n"),
+                "{preset}:\n{section}"
+            );
+            assert_eq!(
+                section.matches("region = ").count(),
+                1,
+                "{preset}:\n{section}"
+            );
+        }
+        // no_check_bucket for the three whose keys cannot create buckets
+        // (or that ask for it), and never for the others.
+        for preset in ["dosya-s3", "strg", "altare-u3"] {
+            let conf = export(preset, serde_json::json!({ "bucket": "photos" }));
+            assert!(
+                section_of(&conf, preset).contains("no_check_bucket = true\n"),
+                "{preset}:\n{conf}"
+            );
+        }
+        for preset in ["telnyx", "edge-storage", "scaleway"] {
+            let conf = export(preset, serde_json::json!({ "bucket": "photos" }));
+            assert!(
+                !section_of(&conf, preset).contains("no_check_bucket"),
+                "{preset}:\n{conf}"
+            );
+        }
+        // sign_accept_encoding only for Dosya, whose gateway rewrites the
+        // header.
+        let conf = export("dosya-s3", serde_json::json!({ "bucket": "photos" }));
+        assert!(
+            section_of(&conf, "dosya-s3").contains("sign_accept_encoding = false\n"),
+            "{conf}"
+        );
+        let conf = export("strg", serde_json::json!({ "bucket": "photos" }));
+        assert!(
+            !section_of(&conf, "strg").contains("sign_accept_encoding"),
+            "{conf}"
+        );
+        // A stored region wins and is written once, and the endpoint
+        // follows it through the template.
+        let conf = export(
+            "strg",
+            serde_json::json!({ "bucket": "photos", "region": "us-east-1" }),
+        );
+        let section = section_of(&conf, "strg");
+        assert!(section.contains("region = us-east-1\n"), "{section}");
+        assert!(
+            section.contains("endpoint = https://s3.us-east-1.strg.net\n"),
+            "{section}"
+        );
+        assert_eq!(section.matches("region = ").count(), 1, "{section}");
+        // A blank stored region is no region: the preset's value is written.
+        let conf = export(
+            "telnyx",
+            serde_json::json!({ "bucket": "photos", "region": "  " }),
+        );
+        let section = section_of(&conf, "telnyx");
+        assert!(section.contains("region = us-central-1\n"), "{section}");
+        assert_eq!(section.matches("region = ").count(), 1, "{section}");
+        // A mismatched stored region cannot win over the endpoint's signing
+        // label: the connect path signs with the label, and so must rclone.
+        let servers = vec![RcloneExportServer {
+            id: "telnyx".into(),
+            name: "telnyx".into(),
+            host: "https://us-central-1.telnyxcloudstorage.com".into(),
+            port: 443,
+            username: "AK".into(),
+            protocol: Some("s3".into()),
+            options: Some(serde_json::json!({ "bucket": "photos", "region": "eu-central-1" })),
+            provider_id: Some("telnyx".into()),
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rclone.conf");
+        export_rclone(&servers, &HashMap::new(), &path).unwrap();
+        let conf = std::fs::read_to_string(path).unwrap();
+        let section = section_of(&conf, "telnyx");
+        assert!(
+            section.contains("endpoint = https://us-central-1.telnyxcloudstorage.com\n"),
+            "{section}"
+        );
+        assert!(section.contains("region = us-central-1\n"), "{section}");
+        assert_eq!(section.matches("region = ").count(), 1, "{section}");
+        // A stored addressing choice wins; `false` is written once, by the
+        // general rule, not twice.
+        let conf = export(
+            "telnyx",
+            serde_json::json!({ "bucket": "photos", "pathStyle": false }),
+        );
+        let section = section_of(&conf, "telnyx");
+        assert!(section.contains("force_path_style = false\n"), "{section}");
+        assert_eq!(
+            section.matches("force_path_style = ").count(),
+            1,
+            "{section}"
+        );
+    }
+
+    /// rclone uploads as the app does where a vendor takes less than its
+    /// defaults: by the endpoint, so a Custom S3 profile is covered too.
+    #[test]
+    fn an_exported_s3_remote_keeps_the_upload_limits_of_its_vendor() {
+        let section = |provider_id: &str, endpoint: &str| {
+            let servers = vec![RcloneExportServer {
+                id: "s".into(),
+                name: "s".into(),
+                host: endpoint.into(),
+                port: 443,
+                username: "AK".into(),
+                protocol: Some("s3".into()),
+                options: Some(serde_json::json!({ "bucket": "photos" })),
+                provider_id: Some(provider_id.into()),
+            }];
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rclone.conf");
+            export_rclone(&servers, &HashMap::new(), &path).unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        for id in ["dosya-s3", "custom-s3"] {
+            let conf = section(id, "https://api.dosya.dev/s3");
+            assert!(conf.contains("upload_cutoff = 64Mi\n"), "{conf}");
+            assert!(conf.contains("chunk_size = 16Mi\n"), "{conf}");
+            assert!(conf.contains("sign_accept_encoding = false\n"), "{conf}");
+            assert!(conf.contains("no_check_bucket = true\n"), "{conf}");
+            assert!(conf.contains("region = "), "{conf}");
+        }
+        for id in ["telnyx", "custom-s3"] {
+            let conf = section(id, "https://eu-central-1.telnyxcloudstorage.com");
+            assert!(conf.contains("upload_cutoff = 5Gi\n"), "{conf}");
+            assert!(conf.contains("use_multipart_uploads = false\n"), "{conf}");
+            assert!(conf.contains("region = eu-central-1\n"), "{conf}");
+            // The other regions have multipart, and rclone's defaults fit.
+            let conf = section(id, "https://us-central-1.telnyxcloudstorage.com");
+            assert!(!conf.contains("upload_cutoff"), "{conf}");
+            assert!(!conf.contains("use_multipart_uploads"), "{conf}");
+        }
+        let conf = section("custom-s3", "https://s3.example.com");
+        assert!(!conf.contains("upload_cutoff"), "{conf}");
+        assert!(!conf.contains("region = "), "{conf}");
+    }
+
+    /// STRG on its `.com` domain: the endpoint names the region, which an
+    /// import without one stores and an export writes back.
+    #[test]
+    fn a_strg_com_endpoint_gives_its_region_on_import_and_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in.conf");
+        std::fs::write(
+            &path,
+            "[strg]\ntype = s3\nprovider = Other\naccess_key_id = AK\n\
+             secret_access_key = SK\nendpoint = https://s3.us-east-1.strg.com\n",
+        )
+        .unwrap();
+        let imported = import_rclone(&path).unwrap().servers.remove(0);
+        assert_eq!(imported.provider_id.as_deref(), Some("strg"));
+        assert_eq!(imported.options.as_ref().unwrap()["region"], "us-east-1");
+
+        // Exported with a stored region that is not the endpoint's.
+        let servers = vec![RcloneExportServer {
+            id: "s".into(),
+            name: "s".into(),
+            host: "https://s3.us-east-1.strg.com".into(),
+            port: 443,
+            username: "AK".into(),
+            protocol: Some("s3".into()),
+            options: Some(serde_json::json!({ "bucket": "b", "region": "eu-central-1" })),
+            provider_id: Some("strg".into()),
+        }];
+        let out = dir.path().join("out.conf");
+        export_rclone(&servers, &HashMap::new(), &out).unwrap();
+        let conf = std::fs::read_to_string(out).unwrap();
+        assert!(conf.contains("region = us-east-1\n"), "{conf}");
+        assert!(!conf.contains("region = eu-central-1"), "{conf}");
+    }
+
+    /// A Dosya remote on the bare gateway names its workspace per command in
+    /// rclone, and a profile cannot: the import says what to add.
+    #[test]
+    fn a_dosya_webdav_import_without_a_workspace_says_so() {
+        for (url, warned) in [
+            ("https://api.dosya.dev/webdav/", true),
+            ("https://api.dosya.dev/webdav/ws_1/All/", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("in.conf");
+            std::fs::write(
+                &path,
+                format!("[dosya]\ntype = webdav\nvendor = other\nurl = {url}\nuser = a\n"),
+            )
+            .unwrap();
+            let result = import_rclone(&path).unwrap();
+            assert_eq!(result.servers.len(), 1);
+            let said = result
+                .warnings
+                .iter()
+                .any(|w| w.reason.contains("/webdav/<workspace id or name>/All/"));
+            assert_eq!(said, warned, "{url}");
+        }
+    }
+
+    /// An alias, or the start folder of our own export (`<name>-path`, folded
+    /// back), can name the workspace the address leaves out: then nothing is
+    /// missing. One that names none keeps the warning.
+    #[test]
+    fn a_dosya_workspace_named_by_an_alias_is_not_missing() {
+        let base = "[dosya]\ntype = webdav\nvendor = other\n\
+                    url = https://api.dosya.dev/webdav/\nuser = a\n";
+        let ours = "# Generated by AeroFTP 4.2.9\n";
+        for (head, alias, target, warned) in [
+            ("", "work", "dosya:ws_1/All", vec!["dosya"]),
+            ("", "work", "dosya:mount", vec!["dosya", "work"]),
+            (ours, "dosya-path", "dosya:ws_1/All", vec![]),
+            (ours, "dosya-path", "dosya:mount", vec!["dosya"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("in.conf");
+            std::fs::write(
+                &path,
+                format!("{head}{base}\n[{alias}]\ntype = alias\nremote = {target}\n"),
+            )
+            .unwrap();
+            let result = import_rclone(&path).unwrap();
+            let mut said: Vec<&str> = result
+                .warnings
+                .iter()
+                .filter(|w| w.reason.contains(DOSYA_WORKSPACE_MISSING))
+                .map(|w| w.name.as_str())
+                .collect();
+            said.sort_unstable();
+            assert_eq!(said, warned, "{head:?} {target}");
+        }
+    }
+
+    /// A plain WebDAV preset exports as `vendor = other`, which names no
+    /// preset; the url names it back on import, so the round trip returns
+    /// the same preset id (a mailru-cloud profile came back as
+    /// custom-webdav before the url mapper existed).
+    fn assert_plain_webdav_preset_round_trip(id: &str, host: &str, url_line: &str, tag: &str) {
+        let name = format!("dav-{tag}");
+        let servers = vec![RcloneExportServer {
+            id: name.clone(),
+            name: name.clone(),
+            host: host.to_string(),
+            port: 443,
+            username: "alice".to_string(),
+            protocol: Some("webdav".to_string()),
+            options: None,
+            provider_id: Some(id.to_string()),
+        }];
+        let path = std::env::temp_dir().join(format!(
+            "aeroftp-test-dav-round-trip-{}-{tag}.conf",
+            std::process::id()
+        ));
+        export_rclone(&servers, &HashMap::new(), &path).expect("export");
+        let conf = std::fs::read_to_string(&path).expect("read conf");
+        assert!(conf.contains("vendor = other\n"), "{conf}");
+        assert!(conf.contains(url_line), "{conf}");
+        let result = import_rclone(&path).expect("import");
+        std::fs::remove_file(&path).ok();
+        let back = result
+            .servers
+            .iter()
+            .find(|s| s.name == name)
+            .expect("imported");
+        assert_eq!(back.provider_id.as_deref(), Some(id), "{host}");
+        assert_eq!(back.username, "alice", "{host}");
+    }
+
+    #[test]
+    fn a_mailru_cloud_profile_round_trips_through_rclone_as_its_preset() {
+        assert_plain_webdav_preset_round_trip(
+            "mailru-cloud",
+            "https://webdav.cloud.mail.ru",
+            "url = https://webdav.cloud.mail.ru\n",
+            "mailru",
+        );
+    }
+
+    #[test]
+    fn a_gmx_webdav_profile_round_trips_through_rclone_as_its_preset() {
+        assert_plain_webdav_preset_round_trip(
+            "gmx-webdav",
+            "https://storage-file-eu.gmx.com",
+            "url = https://storage-file-eu.gmx.com\n",
+            "gmx",
+        );
+    }
+
+    #[test]
+    fn a_mailcom_webdav_profile_round_trips_through_rclone_as_its_preset() {
+        assert_plain_webdav_preset_round_trip(
+            "mailcom-webdav",
+            "https://storage-file-us.mail.com",
+            "url = https://storage-file-us.mail.com\n",
+            "mailcom",
+        );
+    }
+
+    #[test]
+    fn a_dosya_webdav_profile_round_trips_through_rclone_as_its_preset() {
+        // The url carries the /webdav path that names the preset apart from
+        // the S3 endpoint on the same host.
+        assert_plain_webdav_preset_round_trip(
+            "dosya-webdav",
+            "https://api.dosya.dev/webdav/",
+            "url = https://api.dosya.dev/webdav/\n",
+            "dosya-s3",
+        );
     }
 
     #[test]
@@ -11607,6 +12931,182 @@ token = {\"access_token\":\"eyJhbGciOi.x.y\",\"token_type\":\"Bearer\",\"expiry\
         }
     }
 
+    /// rclone's `dosya` backend keeps `api_key` in clear (`Sensitive`, not
+    /// `IsPassword`): an import that revealed it or an export that obscured
+    /// it would hand over a key every call refuses. The workspace travels as
+    /// `workspace_id`, a custom `api_url` is refused, and a remote without a
+    /// workspace stays without one (the provider then adopts the only one).
+    #[test]
+    fn a_native_dosya_remote_round_trips_its_key_in_clear_and_its_workspace() {
+        // A key that also decodes as an obscured value, so a reveal would
+        // change it.
+        let key = "jux3pFx5rDYgmXi0rjy5CWhBCyCRMiJMswW7zVQl";
+        assert!(matches!(reveal_obscured(key), Ok(ref r) if !r.is_empty()));
+        let conf = format!(
+            "[ds]\ntype = dosya\napi_key = {key}\nworkspace_id = ws_team\n\n\
+             [ds-only]\ntype = dosya\napi_key = dos_plain\n\n\
+             [ds-elsewhere]\ntype = dosya\napi_key = dos_x\napi_url = https://staging.example.test/api\n"
+        );
+        let path = tmp_write(
+            &conf,
+            &format!("aeroftp-test-import-dosya-{}.conf", std::process::id()),
+        );
+        let result = import_rclone(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let server = |name: &str| result.servers.iter().find(|s| s.name == name);
+
+        let ds = server("ds").expect("ds imported");
+        assert_eq!(ds.protocol.as_deref(), Some("dosya"));
+        assert_eq!(ds.host, "api.dosya.dev");
+        assert_eq!(ds.port, 443);
+        assert_eq!(ds.username, "api-key");
+        assert_eq!(ds.credential.as_deref(), Some(key));
+        assert_eq!(ds.options, Some(serde_json::json!({ "bucket": "ws_team" })));
+        let only = server("ds-only").expect("ds-only imported");
+        assert_eq!(only.credential.as_deref(), Some("dos_plain"));
+        assert_eq!(only.options, None);
+        assert!(
+            server("ds-elsewhere").is_none(),
+            "a custom api_url must not import as a profile for api.dosya.dev"
+        );
+
+        let servers = vec![api_key_server(
+            "ds",
+            "dosya",
+            "api.dosya.dev",
+            "api-key",
+            ds.options.clone(),
+        )];
+        let passwords: HashMap<String, String> = [("ds".to_string(), key.to_string())].into();
+        let tmp = std::env::temp_dir().join(format!(
+            "aeroftp-test-export-dosya-{}.conf",
+            std::process::id()
+        ));
+        let outcome = export_rclone(&servers, &passwords, &tmp).expect("should export");
+        let written = std::fs::read_to_string(&tmp).expect("read conf");
+        std::fs::remove_file(&tmp).ok();
+        assert_eq!(outcome.exported, 1, "{written}");
+        let section = format!("[ds]\ntype = dosya\napi_key = {key}\nworkspace_id = ws_team\n");
+        assert!(
+            written.contains(&section),
+            "missing:\n{section}\nin:\n{written}"
+        );
+    }
+
+    /// A Dosya start folder is exported as `<name>-path` relative to the
+    /// workspace root and folded back into `/docs` on import; a profile with
+    /// no start folder exports and imports without one.
+    #[test]
+    fn a_native_dosya_start_folder_round_trips_through_rclone_alias() {
+        for (initial, tag) in [(Some("/docs"), "ds-rt-docs"), (None, "ds-rt-root")] {
+            let mut options = Some(serde_json::json!({ "bucket": "ws_team" }));
+            crate::bridge_commands::inject_rclone_path_export_options(
+                &mut options,
+                "dosya",
+                initial,
+            );
+            let servers = vec![api_key_server(
+                "ds",
+                "dosya",
+                "api.dosya.dev",
+                "api-key",
+                options,
+            )];
+            let (outcome, conf) = export_with_passwords(&servers, &[("ds", "dos_plain")], tag);
+            if initial.is_some() {
+                assert_eq!(outcome.exported, 2, "{conf}");
+                assert!(conf.contains("remote = ds:docs\n"), "{conf}");
+            } else {
+                assert_eq!(outcome.exported, 1, "{conf}");
+                assert!(!conf.contains("type = alias"), "{conf}");
+            }
+            assert!(outcome.warnings.is_empty(), "{tag}: {:?}", outcome.warnings);
+            let result = import_text(&conf, tag);
+            assert_eq!(
+                result.servers.len(),
+                1,
+                "{tag}: alias folds into its base profile: {conf}"
+            );
+            let ds = imported(&result, "ds");
+            assert_eq!(ds.protocol.as_deref(), Some("dosya"));
+            assert_eq!(ds.initial_path.as_deref(), initial, "{tag}");
+            assert_eq!(ds.credential.as_deref(), Some("dos_plain"));
+            assert_eq!(
+                ds.options
+                    .as_ref()
+                    .and_then(|o| o.get("bucket"))
+                    .and_then(|b| b.as_str()),
+                Some("ws_team"),
+                "{tag}"
+            );
+        }
+    }
+
+    /// `team<archive>` or a single quote in a Dosya alias path is written by
+    /// rclone's default encoding as `＜`/`＇` on the server, so the alias is
+    /// refused instead of opening another folder; ordinary names import, and
+    /// a custom `encoding` on the base remote refuses the path too.
+    #[test]
+    fn dosya_alias_into_a_folder_rclone_renames_is_refused() {
+        let base = "[ds]\ntype = dosya\napi_key = dos_plain\nworkspace_id = ws_team\n";
+        let conf = format!(
+            "{base}\n[angle]\ntype = alias\nremote = ds:team<archive>\n\n\
+             [quote]\ntype = alias\nremote = ds:team'archive\n\n\
+             [plain]\ntype = alias\nremote = ds:team/docs\n\n\
+             [ds-enc]\ntype = dosya\napi_key = dos_plain\nencoding = Slash\n\n\
+             [custom-enc]\ntype = alias\nremote = ds-enc:team/docs\n"
+        );
+        let result = import_text(&conf, "dosya-alias-encoding");
+        for refused in ["angle", "quote", "custom-enc"] {
+            assert!(
+                skip_reason(&result, refused).contains("encoding"),
+                "{refused}: {:?}",
+                result.skipped
+            );
+        }
+        let plain = imported(&result, "plain");
+        assert_eq!(plain.initial_path.as_deref(), Some("/team/docs"));
+        assert_eq!(plain.protocol.as_deref(), Some("dosya"));
+        assert_eq!(
+            plain
+                .options
+                .as_ref()
+                .and_then(|o| o.get("bucket"))
+                .and_then(|b| b.as_str()),
+            Some("ws_team")
+        );
+    }
+
+    /// Exporting a Dosya start folder rclone's default encoding renames leaves
+    /// the start folder out with a warning instead of writing an alias that
+    /// opens a different folder; a normal start folder exports cleanly.
+    #[test]
+    fn dosya_start_folder_rclone_would_rename_is_reported_not_aliased() {
+        let mut options = Some(serde_json::json!({ "bucket": "ws_team" }));
+        crate::bridge_commands::inject_rclone_path_export_options(
+            &mut options,
+            "dosya",
+            Some("/team<archive>"),
+        );
+        let servers = vec![api_key_server(
+            "ds",
+            "dosya",
+            "api.dosya.dev",
+            "api-key",
+            options,
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("ds", "dos_plain")], "ds-angle-export");
+        assert_eq!(outcome.exported, 1, "{conf}");
+        assert!(!conf.contains("type = alias"), "{conf}");
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(
+            outcome.warnings[0].reason.contains("dosya encoding"),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
     /// Written by the real rclone binary (`rclone config create`, v1.75.1),
     /// which stores all three backends' keys plain. The keys decode as
     /// obscured values, so a reveal anywhere on this path would change them.
@@ -11863,6 +13363,619 @@ private_key = k
         };
         assert!(reason("cl").contains("cloud name"), "{}", reason("cl"));
         assert!(reason("ik").contains("public key"), "{}", reason("ik"));
+    }
+
+    fn kdrive_server(name: &str, options: Option<serde_json::Value>) -> RcloneExportServer {
+        api_key_server(name, "kdrive", "api.infomaniak.com", "api-token", options)
+    }
+
+    const KD_TOKEN: &str = r#"{"access_token":"kdrive-synthetic-token"}"#;
+
+    /// A `[kd]` rclone kDrive section; `body` carries drive_id,
+    /// root_folder_id and token.
+    fn kdrive_conf(body: &str) -> String {
+        format!("[kd]\ntype = kdrive\n{body}")
+    }
+
+    /// The reason `kd` was skipped for, with no profile imported.
+    fn kdrive_skip_reason(conf: &str, tag: &str) -> String {
+        let result = import_text(conf, tag);
+        assert!(result.servers.is_empty(), "{tag}");
+        skip_reason(&result, "kd").to_string()
+    }
+
+    /// Export writes the static Bearer token blob and the whole-root
+    /// `root_folder_id`; the import reads back one profile whose options
+    /// carry the drive ID under both keys the GUI (`bucket`) and the CLI
+    /// (`drive_id`) connect paths read.
+    #[test]
+    fn kdrive_round_trip() {
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(serde_json::json!({ "drive_id": "12345" })),
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], "kdrive-rt");
+        assert_eq!(outcome.exported, 1, "{conf}");
+        assert!(
+            conf.contains(
+                "[kd]\ntype = kdrive\ndrive_id = 12345\nroot_folder_id = 1\n\
+                 token = {\"access_token\":\"kdrive-synthetic-token\",\"token_type\":\"Bearer\"}\n"
+            ),
+            "{conf}"
+        );
+
+        let result = import_text(&conf, "kdrive-rt");
+        let kd = imported(&result, "kd");
+        assert_eq!(kd.protocol.as_deref(), Some("kdrive"));
+        assert_eq!(kd.credential.as_deref(), Some("kdrive-synthetic-token"));
+        assert_eq!(
+            kd.options,
+            Some(serde_json::json!({ "drive_id": "12345", "bucket": "12345" }))
+        );
+        assert_eq!(kd.initial_path, None);
+    }
+
+    /// Only the static Bearer shape parses: `token_type` absent, null,
+    /// empty or Bearer in any case, and `expiry` absent, null or Go's zero
+    /// time. OAuth blobs, unknown or duplicated fields, mixed-case keys,
+    /// malformed JSON and non-graphic tokens are refused with one fixed
+    /// reason that quotes nothing.
+    #[test]
+    fn kdrive_import_token_forms() {
+        for token in [
+            KD_TOKEN,
+            r#"{"access_token":"kdrive-synthetic-token","token_type":"bearer"}"#,
+            r#"{"access_token":"kdrive-synthetic-token","token_type":null,"expiry":null}"#,
+            r#"{"access_token":"kdrive-synthetic-token","token_type":""}"#,
+            r#"{"access_token":"kdrive-synthetic-token","expiry":"0001-01-01T00:00:00Z"}"#,
+        ] {
+            assert_eq!(
+                kdrive_static_token_from_rclone(token).ok().as_deref(),
+                Some("kdrive-synthetic-token"),
+                "{token}"
+            );
+        }
+        for token in [
+            r#"{"access_token":"s3cr3t","refresh_token":"r"}"#,
+            r#"{"access_token":"s3cr3t","refresh_token":null}"#,
+            r#"{"access_token":"s3cr3t","refresh_token":""}"#,
+            r#"{"access_token":"s3cr3t","expiry":"2030-01-01T00:00:00Z"}"#,
+            r#"{"access_token":"s3cr3t","expiry":null,"expiry":"2030-01-01T00:00:00Z"}"#,
+            "not-json-s3cr3t",
+            r#"{"token_type":"Bearer"}"#,
+            r#"{"access_token":"s3cr3t","token_type":"MAC"}"#,
+            r#"{"Access_Token":"s3cr3t"}"#,
+            r#"{"access_token":"s3cr3t","id_token":"i"}"#,
+            r#"{"access_token":"s3cr3t secret"}"#,
+            "",
+        ] {
+            let reason = kdrive_static_token_from_rclone(token).unwrap_err();
+            assert!(reason.contains("Infomaniak Manager"), "{token}: {reason}");
+            assert!(!reason.contains("s3cr3t"), "{token}: {reason}");
+        }
+        // The refusal reaches the import report for a real section, and a
+        // missing token line is refused the same way.
+        for (tag, body) in [
+            (
+                "oauth",
+                format!(
+                    "drive_id = 12345\nroot_folder_id = 1\ntoken = {token}\n",
+                    token = r#"{"access_token":"s3cr3t","refresh_token":"r"}"#
+                ),
+            ),
+            ("none", "drive_id = 12345\nroot_folder_id = 1\n".to_string()),
+        ] {
+            let reason = kdrive_skip_reason(&kdrive_conf(&body), &format!("kd-token-{tag}"));
+            assert!(reason.contains("Infomaniak Manager"), "{tag}: {reason}");
+            assert!(!reason.contains("s3cr3t"), "{tag}: {reason}");
+        }
+    }
+
+    /// Only the whole-drive root, the default endpoint and a numeric drive
+    /// ID import: rclone's Private/other roots open different content, and
+    /// a non-default endpoint or non-decimal drive ID is refused before it
+    /// can reach a URL.
+    #[test]
+    fn kdrive_import_rejects_scope_endpoint_and_drive_id() {
+        for (tag, drive, root, extra, needle) in [
+            (
+                "endpoint",
+                "12345",
+                "1",
+                "endpoint = https://example.test\n",
+                "endpoint",
+            ),
+            (
+                "endpoint-http",
+                "12345",
+                "1",
+                "endpoint = http://api.infomaniak.com\n",
+                "endpoint",
+            ),
+            ("root-private", "12345", "Private", "", "root_folder_id = 1"),
+            ("root-two", "12345", "2", "", "root_folder_id = 1"),
+            ("drive-alpha", "12a3-secret-marker", "1", "", "drive_id"),
+            ("drive-traversal", "../1", "1", "", "drive_id"),
+        ] {
+            let conf = kdrive_conf(&format!(
+                "drive_id = {drive}\nroot_folder_id = {root}\n{extra}token = {KD_TOKEN}\n"
+            ));
+            let reason = kdrive_skip_reason(&conf, &format!("kd-scope-{tag}"));
+            assert!(reason.contains(needle), "{tag}: {reason}");
+            assert!(!reason.contains("secret-marker"), "{tag}: {reason}");
+        }
+        // A missing key is the same refusal as the wrong value.
+        for (tag, body, needle) in [
+            (
+                "root-missing",
+                format!("drive_id = 12345\ntoken = {KD_TOKEN}\n"),
+                "root_folder_id = 1",
+            ),
+            (
+                "drive-missing",
+                format!("root_folder_id = 1\ntoken = {KD_TOKEN}\n"),
+                "drive_id",
+            ),
+        ] {
+            let reason = kdrive_skip_reason(&kdrive_conf(&body), &format!("kd-scope-{tag}"));
+            assert!(reason.contains(needle), "{tag}: {reason}");
+        }
+    }
+
+    /// Export reads the drive ID through the option normalization the
+    /// connect paths use: `drive_id` (string, number or camelCase) and the
+    /// GUI's legacy `bucket`, the latter only when `drive_id` is absent and
+    /// refused when the two disagree. Missing credentials, a missing or
+    /// non-numeric drive and a token that is not ASCII graphic skip the
+    /// profile before it claims a section name.
+    #[test]
+    fn kdrive_export_drive_id_forms_and_skips() {
+        let servers = |options: serde_json::Value| vec![kdrive_server("kd", Some(options))];
+        let skip_reason = |options: serde_json::Value, passwords: &[(&str, &str)], tag: &str| {
+            let (outcome, conf) = export_with_passwords(&servers(options), passwords, tag);
+            assert_eq!(outcome.exported, 0, "{tag}: {conf}");
+            assert_eq!(outcome.skipped.len(), 1, "{tag}: {:?}", outcome.skipped);
+            outcome.skipped[0].reason.clone()
+        };
+        let tok = vec![("kd", "kdrive-synthetic-token")];
+        for (tag, options, line) in [
+            (
+                "string",
+                serde_json::json!({ "drive_id": "12345" }),
+                "drive_id = 12345\n",
+            ),
+            (
+                "numeric",
+                serde_json::json!({ "drive_id": 12345 }),
+                "drive_id = 12345\n",
+            ),
+            (
+                "camelcase",
+                serde_json::json!({ "driveId": "678" }),
+                "drive_id = 678\n",
+            ),
+            (
+                "bucket-legacy",
+                serde_json::json!({ "bucket": "12345" }),
+                "drive_id = 12345\n",
+            ),
+            (
+                "both-same",
+                serde_json::json!({ "drive_id": "12345", "bucket": "12345" }),
+                "drive_id = 12345\n",
+            ),
+        ] {
+            let (outcome, conf) =
+                export_with_passwords(&servers(options), &tok, &format!("kd-export-{tag}"));
+            assert_eq!(outcome.exported, 1, "{tag}: {conf}");
+            assert!(conf.contains(line), "{tag}: {conf}");
+        }
+
+        for (tag, options, passwords, needle) in [
+            (
+                "conflict",
+                serde_json::json!({ "drive_id": "1", "bucket": "2" }),
+                tok.clone(),
+                "different drives",
+            ),
+            (
+                "no-token",
+                serde_json::json!({ "drive_id": "12345" }),
+                Vec::new(),
+                "Infomaniak Manager",
+            ),
+            (
+                "bad-drive",
+                serde_json::json!({ "drive_id": "12a3-secret-marker" }),
+                tok.clone(),
+                "drive_id",
+            ),
+            (
+                "spaced-token",
+                serde_json::json!({ "drive_id": "12345" }),
+                vec![("kd", "has space secret")],
+                "Infomaniak Manager",
+            ),
+        ] {
+            let reason = skip_reason(options, &passwords, &format!("kd-skip-{tag}"));
+            assert!(reason.contains(needle), "{tag}: {reason}");
+            assert!(
+                !reason.contains("secret-marker") && !reason.contains("has space secret"),
+                "{tag}: {reason}"
+            );
+        }
+
+        // A token carrying a line break next to a good profile: the good
+        // remote is written, the dirty one is not, and nothing it carried
+        // becomes a section of its own.
+        let dirty = vec![
+            kdrive_server("kd", Some(serde_json::json!({ "drive_id": "12345" }))),
+            export_server("plain", "ftp", None),
+        ];
+        let (outcome, conf) = export_with_passwords(
+            &dirty,
+            &[("kd", "abc-secret-marker\n[evil]\ntype = local")],
+            "kd-dirty-token",
+        );
+        assert_eq!(outcome.exported, 1, "{conf}");
+        assert!(conf.contains("[plain]\ntype = ftp"), "{conf}");
+        assert!(!conf.contains("[evil]") && !conf.contains("abc-secret-marker"));
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .any(|s| s.name == "kd" && s.reason.contains("Infomaniak Manager")),
+            "{:?}",
+            outcome.skipped
+        );
+    }
+
+    /// A start folder rclone's kdrive encoding would rename (` Docs` is
+    /// `␠Docs` on the wire) is not exported as an alias: the remote stays at
+    /// the drive root and the report says the folder was left out. An
+    /// ordinary folder still travels.
+    #[test]
+    fn kdrive_start_folder_rclone_would_rename_is_reported_not_aliased() {
+        // The trailing space meets the older "ends in a space" branch first;
+        // the others only the kDrive one.
+        for (path, tag, reason) in [
+            ("/Common documents/ Docs", "kd-lead", "kdrive encoding"),
+            ("/Private/Report ", "kd-trail", "ends in a space"),
+            ("/Private/./x", "kd-dot", "kdrive encoding"),
+            ("/Cafe\u{301}", "kd-nfd", "kdrive encoding"),
+            ("/Common\\Docs", "kd-backslash", "kdrive encoding"),
+        ] {
+            let servers = vec![kdrive_server(
+                "kd",
+                Some(serde_json::json!({ "drive_id": "12345", "initial_path": path })),
+            )];
+            let (outcome, conf) =
+                export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], tag);
+            assert_eq!(outcome.exported, 1, "{tag}: {conf}");
+            assert!(!conf.contains("type = alias"), "{tag}: {conf}");
+            assert!(conf.contains("omitted"), "{tag}: {conf}");
+            assert_eq!(outcome.warnings.len(), 1, "{tag}: {:?}", outcome.warnings);
+            assert_eq!(outcome.warnings[0].name, "kd", "{tag}");
+            assert!(
+                outcome.warnings[0].reason.contains(reason),
+                "{tag}: {:?}",
+                outcome.warnings
+            );
+        }
+
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(serde_json::json!({ "drive_id": "12345", "initial_path": "/Docs/2026" })),
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], "kd-plain");
+        assert!(conf.contains("remote = kd:Docs/2026\n"), "{conf}");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    /// An alias into a kDrive folder whose name rclone's encoding rewrites
+    /// (`kd:Common/ Docs` opens `␠Docs`, not ` Docs`), or over a remote that
+    /// sets its own `encoding`, is refused instead of opening a folder rclone
+    /// does not open; its sibling with an ordinary name imports.
+    #[test]
+    fn kdrive_alias_into_a_folder_rclone_renames_is_refused() {
+        let base = kdrive_conf(&format!(
+            "drive_id = 12345\nroot_folder_id = 1\ntoken = {KD_TOKEN}\n"
+        ));
+        let conf = format!(
+            "{base}\n[spaced]\ntype = alias\nremote = kd:Common/ Docs\n\n\
+             [nfd]\ntype = alias\nremote = kd:Cafe\u{301}\n\n\
+             [backslash]\ntype = alias\nremote = kd:Common\\Docs\n\n\
+             [plain]\ntype = alias\nremote = kd:Common/Docs\n"
+        );
+        let result = import_text(&conf, "kd-alias-space");
+        for refused in ["spaced", "nfd", "backslash"] {
+            assert!(
+                skip_reason(&result, refused).contains("encoding"),
+                "{refused}: {:?}",
+                result.skipped
+            );
+        }
+        assert_eq!(
+            imported(&result, "plain").initial_path.as_deref(),
+            Some("/Common/Docs")
+        );
+
+        let encoded = kdrive_conf(&format!(
+            "drive_id = 12345\nroot_folder_id = 1\nencoding = Slash\ntoken = {KD_TOKEN}\n"
+        ));
+        let conf = format!("{encoded}\n[plain]\ntype = alias\nremote = kd:Common/Docs\n");
+        let result = import_text(&conf, "kd-alias-encoding");
+        assert!(
+            skip_reason(&result, "plain").contains("encoding"),
+            "{:?}",
+            result.skipped
+        );
+    }
+
+    /// A start folder or crypt folder with a line break is checked as
+    /// stored, before the INI sanitizer strips it: stripped, `/srv/a\nb`
+    /// became `/srv/ab`, another folder, and its alias or crypt was written
+    /// without a warning. Every protocol with a start-folder alias, kDrive
+    /// included.
+    #[test]
+    fn paths_with_a_line_break_are_checked_before_the_sanitizer() {
+        let sftp = |options: serde_json::Value| RcloneExportServer {
+            id: "nas".to_string(),
+            name: "nas".to_string(),
+            host: "nas.example.test".to_string(),
+            port: 22,
+            username: "nasuser".to_string(),
+            protocol: Some("sftp".to_string()),
+            options: Some(options),
+            provider_id: None,
+        };
+        let crypt = |extra: serde_json::Value| {
+            let mut options = serde_json::json!({
+                "rcloneCryptEnabled": true,
+                "rcloneCryptPassword": "synthetic-crypt-secret",
+            });
+            options
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            options
+        };
+        let line_break_warned = |outcome: &RcloneExportOutcome, name: &str, tag: &str| {
+            assert_eq!(outcome.warnings.len(), 1, "{tag}: {:?}", outcome.warnings);
+            assert_eq!(outcome.warnings[0].name, name, "{tag}");
+            assert!(
+                outcome.warnings[0].reason.contains("line break"),
+                "{tag}: {:?}",
+                outcome.warnings
+            );
+        };
+        let crypt_refused = |outcome: &RcloneExportOutcome, conf: &str, name: &str, tag: &str| {
+            assert!(!conf.contains("type = crypt"), "{tag}: {conf}");
+            assert!(
+                outcome
+                    .skipped
+                    .iter()
+                    .any(|s| s.name == name && s.reason.contains("line break")),
+                "{tag}: {:?}",
+                outcome.skipped
+            );
+        };
+
+        // The start folder: no alias, for kDrive and for sftp.
+        for (path, tag) in [("/Common/A\nB", "kd-lf"), ("/Common/A\r\nB", "kd-crlf")] {
+            let servers = vec![kdrive_server(
+                "kd",
+                Some(serde_json::json!({ "drive_id": "12345", "initial_path": path })),
+            )];
+            let (outcome, conf) =
+                export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], tag);
+            assert!(!conf.contains("type = alias"), "{tag}: {conf}");
+            assert!(!conf.contains("Common/AB"), "{tag}: {conf}");
+            line_break_warned(&outcome, "kd", tag);
+        }
+        let servers = vec![sftp(serde_json::json!({ "initial_path": "/srv/a\nb" }))];
+        let (outcome, conf) = export_with_passwords(&servers, &[("nas", "secret")], "sftp-lf");
+        assert!(conf.contains("[nas]"), "{conf}");
+        assert!(!conf.contains("type = alias"), "{conf}");
+        assert!(!conf.contains("/srv/ab"), "{conf}");
+        line_break_warned(&outcome, "nas", "sftp-lf");
+
+        // A crypt over a start folder with a line break, with no scope of its
+        // own: it would wrap the stripped folder.
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(crypt(
+                serde_json::json!({ "drive_id": "12345", "initial_path": "/Common/A\nB" }),
+            )),
+        )];
+        let (outcome, conf) = export_with_passwords(
+            &servers,
+            &[("kd", "kdrive-synthetic-token")],
+            "kd-crypt-start-lf",
+        );
+        crypt_refused(&outcome, &conf, "kd", "kd-crypt-start-lf");
+
+        // A crypt whose own scope holds a line break.
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(crypt(
+                serde_json::json!({ "drive_id": "12345", "rcloneCryptOverlayScope": "/va\nult" }),
+            )),
+        )];
+        let (outcome, conf) = export_with_passwords(
+            &servers,
+            &[("kd", "kdrive-synthetic-token")],
+            "kd-crypt-scope-lf",
+        );
+        crypt_refused(&outcome, &conf, "kd", "kd-crypt-scope-lf");
+        let servers = vec![sftp(crypt(
+            serde_json::json!({ "rcloneCryptOverlayScope": "/va\nult" }),
+        ))];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("nas", "secret")], "sftp-crypt-lf");
+        crypt_refused(&outcome, &conf, "nas", "sftp-crypt-lf");
+        // An imported crypt target is a path too.
+        let servers = vec![sftp(crypt(
+            serde_json::json!({ "rcloneCryptRemote": "nas:/en\nc" }),
+        ))];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("nas", "secret")], "sftp-crypt-remote-lf");
+        crypt_refused(&outcome, &conf, "nas", "sftp-crypt-remote-lf");
+        // A line break at either edge of the target is refused as well,
+        // though the selector would trim it away.
+        for (tag, remote) in [
+            ("sftp-crypt-remote-trailing-lf", "nas:/vault\n"),
+            ("sftp-crypt-remote-leading-crlf", "\r\nnas:/vault"),
+        ] {
+            let servers = vec![sftp(crypt(
+                serde_json::json!({ "rcloneCryptRemote": remote }),
+            ))];
+            let (outcome, conf) = export_with_passwords(&servers, &[("nas", "secret")], tag);
+            crypt_refused(&outcome, &conf, "nas", tag);
+        }
+        // An imported crypt target leaves the overlay scope unused: a line
+        // break there refuses nothing, and the crypt wraps the target.
+        let servers = vec![sftp(crypt(serde_json::json!({
+            "rcloneCryptRemote": "nas:/vault",
+            "rcloneCryptOverlayScope": "/old\nfolder",
+        })))];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("nas", "secret")], "sftp-unused-scope-lf");
+        assert!(conf.contains("type = crypt"), "{conf}");
+        assert!(conf.contains("remote = nas:/vault\n"), "{conf}");
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+
+        // The same folders without the line break travel.
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(serde_json::json!({ "drive_id": "12345", "initial_path": "/Common/AB" })),
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], "kd-ab");
+        assert!(conf.contains("remote = kd:Common/AB\n"), "{conf}");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let servers = vec![sftp(serde_json::json!({ "initial_path": "/srv/ab" }))];
+        let (outcome, conf) = export_with_passwords(&servers, &[("nas", "secret")], "sftp-ab");
+        assert!(conf.contains("remote = nas:/srv/ab\n"), "{conf}");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    /// A crypt overlay over a kDrive folder rclone's encoding renames is not
+    /// written, and a crypt remote over such a folder is not imported: either
+    /// way rclone would encrypt in a folder AeroFTP never reads.
+    #[test]
+    fn kdrive_crypt_over_a_folder_rclone_renames_is_refused_both_ways() {
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(serde_json::json!({
+                "drive_id": "12345",
+                "rcloneCryptEnabled": true,
+                "rcloneCryptOverlayScope": "/ vault",
+                "rcloneCryptPassword": "synthetic-crypt-secret",
+            })),
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], "kd-crypt");
+        assert!(!conf.contains("type = crypt"), "{conf}");
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .any(|s| s.name == "kd" && s.reason.contains("kdrive encoding")),
+            "{:?}",
+            outcome.skipped
+        );
+
+        let base = kdrive_conf(&format!(
+            "drive_id = 12345\nroot_folder_id = 1\ntoken = {KD_TOKEN}\n"
+        ));
+        let conf = format!("{base}\n[sec]\ntype = crypt\nremote = kd:/ Docs/vault\n");
+        let result = import_text(&conf, "kd-crypt-import");
+        assert!(
+            skip_reason(&result, "sec").contains("encoding"),
+            "{:?}",
+            result.skipped
+        );
+    }
+
+    /// The same for Dosya, whose encoding also writes quotes and angle
+    /// brackets another way. An overlay over a plain name goes both ways.
+    #[test]
+    fn dosya_crypt_over_a_folder_rclone_renames_is_refused_both_ways() {
+        for (folder, kept) in [("team's vault", false), ("vault", true)] {
+            let options = serde_json::json!({
+                "bucket": "ws_team",
+                "rcloneCryptEnabled": true,
+                "rcloneCryptOverlayScope": format!("/{folder}"),
+                "rcloneCryptPassword": "synthetic-crypt-secret",
+            });
+            let servers = vec![api_key_server(
+                "ds",
+                "dosya",
+                "api.dosya.dev",
+                "api-key",
+                Some(options),
+            )];
+            let (outcome, conf) =
+                export_with_passwords(&servers, &[("ds", "dos_plain")], "ds-crypt");
+            assert_eq!(conf.contains("type = crypt"), kept, "{folder}: {conf}");
+            assert_eq!(
+                outcome
+                    .skipped
+                    .iter()
+                    .any(|s| s.name == "ds" && s.reason.contains("dosya encoding")),
+                !kept,
+                "{folder}: {:?}",
+                outcome.skipped
+            );
+            let conf = format!(
+                "[ds]\ntype = dosya\napi_key = dos_plain\nworkspace_id = ws_team\n\n\
+                 [sec]\ntype = crypt\nremote = ds:{folder}\n"
+            );
+            let result = import_text(&conf, "ds-crypt-import");
+            assert_eq!(
+                result.servers.iter().any(|s| s.name == "sec"),
+                kept,
+                "{folder}: {:?}",
+                result.skipped
+            );
+            if !kept {
+                assert!(skip_reason(&result, "sec").contains("encoding"));
+            }
+        }
+    }
+
+    /// A start folder travels as a generated `<name>-path` alias over the
+    /// root remote; the import folds it back, so one profile opens in the
+    /// folder and the base remote stays at the drive root.
+    #[test]
+    fn kdrive_start_path_alias_folds_back() {
+        let servers = vec![kdrive_server(
+            "kd",
+            Some(serde_json::json!({
+                "drive_id": "12345",
+                "initial_path": "/Docs/2026",
+            })),
+        )];
+        let (outcome, conf) =
+            export_with_passwords(&servers, &[("kd", "kdrive-synthetic-token")], "kd-alias");
+        assert_eq!(outcome.exported, 2, "{conf}");
+        assert!(conf.contains("root_folder_id = 1\n"), "{conf}");
+        assert!(conf.contains("remote = kd:Docs/2026\n"), "{conf}");
+
+        let result = import_text(&conf, "kd-alias");
+        assert_eq!(
+            result.servers.len(),
+            1,
+            "the generated alias folds into its base profile"
+        );
+        let kd = imported(&result, "kd");
+        assert_eq!(kd.protocol.as_deref(), Some("kdrive"));
+        assert_eq!(kd.initial_path.as_deref(), Some("/Docs/2026"));
+        assert_eq!(kd.credential.as_deref(), Some("kdrive-synthetic-token"));
     }
 
     #[test]
@@ -13652,6 +15765,298 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
     }
 
     #[test]
+    fn test_export_rclone_murena_preset_uses_the_nextcloud_vendor() {
+        // Murena Workspace is Nextcloud: the preset stores the collection URL
+        // with `{username}`, which the export fills in (the host carries the
+        // path, so it is written as stored, trailing slash included), under
+        // the vendor that gives rclone Nextcloud's chunked upload and
+        // checksums.
+        let servers = vec![RcloneExportServer {
+            id: "murena".to_string(),
+            name: "murena".to_string(),
+            host: "https://murena.io/remote.php/dav/files/{username}/".to_string(),
+            port: 443,
+            username: "alice".to_string(),
+            protocol: Some("webdav".to_string()),
+            options: None,
+            provider_id: Some("murena".to_string()),
+        }];
+        let mut passwords = HashMap::new();
+        passwords.insert("murena".to_string(), "app-password".to_string());
+
+        let tmp = std::env::temp_dir().join("aeroftp-test-export-webdav-murena.conf");
+        export_rclone(&servers, &passwords, &tmp).expect("should export");
+        let conf = std::fs::read_to_string(&tmp).expect("read conf");
+        std::fs::remove_file(&tmp).ok();
+
+        assert!(conf.contains("vendor = nextcloud"), "{conf}");
+        assert!(
+            conf.contains("url = https://murena.io/remote.php/dav/files/alice/\n"),
+            "{conf}"
+        );
+    }
+
+    /// A hosted Nextcloud preset survives export and import: rclone stores
+    /// `vendor = nextcloud`, and the host names the preset back, so the
+    /// reimported profile keys as the same drive as the original. A lookalike
+    /// host stays generic Nextcloud.
+    #[test]
+    fn a_hosted_nextcloud_preset_round_trips_through_rclone() {
+        use crate::storage_dedup::{dedup_key, ProfileView};
+        let cases = [
+            (
+                "murena",
+                "https://murena.io/remote.php/dav/files/{username}/",
+                Some("murena"),
+            ),
+            (
+                "murena",
+                "https://MURENA.IO:443/remote.php/dav/files/{username}/",
+                Some("murena"),
+            ),
+            (
+                "felicloud",
+                "https://cloud.felicloud.com/remote.php/dav/files/{username}/",
+                Some("felicloud"),
+            ),
+            (
+                "tabdigital",
+                "https://fie.nl.tab.digital/remote.php/dav/files/{username}/",
+                Some("tabdigital"),
+            ),
+            (
+                "nextcloud",
+                "https://murena.io.evil.example/remote.php/dav/files/{username}/",
+                None,
+            ),
+            (
+                "nextcloud",
+                "https://notmurena.io/remote.php/dav/files/{username}/",
+                None,
+            ),
+        ];
+        for (i, (id, host, expected)) in cases.into_iter().enumerate() {
+            let name = format!("nc{i}");
+            let servers = vec![RcloneExportServer {
+                id: name.clone(),
+                name: name.clone(),
+                host: host.to_string(),
+                port: 443,
+                username: "alice".to_string(),
+                protocol: Some("webdav".to_string()),
+                options: None,
+                provider_id: Some(id.to_string()),
+            }];
+            let mut passwords = HashMap::new();
+            passwords.insert(name.clone(), "app-password".to_string());
+            let path = std::env::temp_dir().join(format!(
+                "aeroftp-test-nc-round-trip-{}-{i}.conf",
+                std::process::id()
+            ));
+            export_rclone(&servers, &passwords, &path).expect("export");
+            let conf = std::fs::read_to_string(&path).expect("read conf");
+            assert!(conf.contains("vendor = nextcloud"), "{conf}");
+            let result = import_rclone(&path).expect("import");
+            std::fs::remove_file(&path).ok();
+            let back = result
+                .servers
+                .iter()
+                .find(|s| s.name == name)
+                .expect("imported");
+            assert_eq!(
+                back.provider_id.as_deref(),
+                Some(expected.unwrap_or("nextcloud")),
+                "{host}"
+            );
+            assert_eq!(back.username, "alice", "{host}");
+            if let Some(preset) = expected {
+                let key = |provider_id: &str, host: &str| {
+                    dedup_key(&ProfileView {
+                        id: "p",
+                        protocol: "webdav",
+                        provider_id: Some(provider_id),
+                        host,
+                        port: 443,
+                        username: "alice",
+                        used: None,
+                        total: None,
+                        options: None,
+                    })
+                };
+                assert_eq!(
+                    key(preset, host),
+                    key(preset, &back.host),
+                    "{host}: one drive"
+                );
+            }
+        }
+    }
+
+    /// A WebDAV remote whose URL has a backslash in its host is refused:
+    /// rclone refuses it too, and reading it at `/` would name the server
+    /// after the backslash (`murena.io`) instead of the one a URL parser
+    /// reaches (`evil.example`). A backslash in the path is kept.
+    #[test]
+    fn a_webdav_url_with_a_backslash_in_its_host_is_refused() {
+        let remote = |url: &str| {
+            RcloneRemote::from([
+                ("type".to_string(), "webdav".to_string()),
+                ("url".to_string(), url.to_string()),
+                ("vendor".to_string(), "nextcloud".to_string()),
+                ("user".to_string(), "alice".to_string()),
+            ])
+        };
+        for url in [
+            "https://evil.example\\@murena.io/remote.php/dav/files/alice/",
+            "https://murena.io\\remote.php\\dav",
+        ] {
+            assert!(
+                map_remote("r", &remote(url), None, ImportSourceKind::Template).is_err(),
+                "{url}"
+            );
+        }
+        let kept = map_remote(
+            "r",
+            &remote("https://murena.io/remote.php/dav/files/alice/a\\b/"),
+            None,
+            ImportSourceKind::Template,
+        )
+        .unwrap();
+        assert_eq!(kept.provider_id.as_deref(), Some("murena"));
+        assert_eq!(kept.host, "murena.io");
+    }
+
+    /// A generic Nextcloud profile saved on murena.io before the Murena
+    /// preset existed and the same account imported from rclone now (which
+    /// names it `murena`) are one drive: the storage summary counts one
+    /// account and its quota once.
+    #[test]
+    fn an_existing_nextcloud_profile_and_its_murena_import_count_once() {
+        use crate::storage_dedup::{aggregate, ProfileView};
+        let imported = map_remote(
+            "murena",
+            &RcloneRemote::from([
+                ("type".to_string(), "webdav".to_string()),
+                (
+                    "url".to_string(),
+                    "https://murena.io/remote.php/dav/files/alice/".to_string(),
+                ),
+                ("vendor".to_string(), "nextcloud".to_string()),
+                ("user".to_string(), "alice".to_string()),
+            ]),
+            None,
+            ImportSourceKind::Template,
+        )
+        .unwrap();
+        assert_eq!(imported.provider_id.as_deref(), Some("murena"));
+        for legacy_host in [
+            "https://murena.io",
+            "https://murena.io/remote.php/dav/files/alice/",
+            "murena.io:443",
+        ] {
+            let profiles = [
+                ProfileView {
+                    id: "existing",
+                    protocol: "webdav",
+                    provider_id: Some("nextcloud"),
+                    host: legacy_host,
+                    port: 443,
+                    username: "alice",
+                    used: Some(3_000_000_000),
+                    total: Some(1_000_000_000_000),
+                    options: None,
+                },
+                ProfileView {
+                    id: "imported",
+                    protocol: "webdav",
+                    provider_id: imported.provider_id.as_deref(),
+                    host: &imported.host,
+                    port: imported.port as u64,
+                    username: &imported.username,
+                    used: Some(3_000_000_000),
+                    total: Some(1_000_000_000_000),
+                    options: None,
+                },
+            ];
+            let summary = aggregate(&profiles);
+            assert_eq!(summary.profiles, 2, "{legacy_host}");
+            assert_eq!(summary.unique_count, 1, "{legacy_host}: one drive");
+            assert_eq!(summary.total_used, 3_000_000_000, "{legacy_host}");
+            assert_eq!(summary.total_total, 1_000_000_000_000, "{legacy_host}");
+            assert_eq!(summary.deduped_quota_count, 1, "{legacy_host}");
+        }
+    }
+
+    /// An rclone remote pointing below the account root of a hosted Nextcloud
+    /// preset keeps its subcollection: the preset's server template fills only
+    /// an empty host (`apply_webdav_profile_defaults`), and the imported path
+    /// stays in `basePath`, so the connect URL ends with the subcollection,
+    /// not the account root.
+    #[test]
+    fn an_imported_hosted_nextcloud_subcollection_keeps_its_path() {
+        let imported = map_remote(
+            "murena-team",
+            &RcloneRemote::from([
+                ("type".to_string(), "webdav".to_string()),
+                (
+                    "url".to_string(),
+                    "https://murena.io/remote.php/dav/files/alice/Team/".to_string(),
+                ),
+                ("vendor".to_string(), "nextcloud".to_string()),
+                ("user".to_string(), "alice".to_string()),
+            ]),
+            None,
+            ImportSourceKind::Template,
+        )
+        .unwrap();
+        assert_eq!(imported.provider_id.as_deref(), Some("murena"));
+        assert_eq!(imported.host, "murena.io");
+        assert_eq!(
+            imported.options.as_ref().unwrap()["basePath"],
+            "/remote.php/dav/files/alice/Team/",
+            "the subcollection stays in basePath"
+        );
+        // Run the complete imported profile through normal connection
+        // preparation: the preset's server template fills only an empty host,
+        // and the profile's own options apply after the preset defaults, so
+        // the imported collection survives to the connect URL.
+        let profile = serde_json::json!({
+            "protocol": "webdav",
+            "providerId": "murena",
+            "host": imported.host,
+            "port": imported.port,
+            "username": "alice",
+            "initialPath": imported.initial_path,
+            "options": imported.options,
+        });
+        let (extra, resolved_host) = crate::profile_loader::profile_connection_extra(
+            &profile,
+            crate::providers::ProviderType::WebDav,
+            &imported.host,
+        );
+        assert_eq!(resolved_host, "murena.io");
+        assert_eq!(
+            extra.get("base_path").map(String::as_str),
+            Some("/remote.php/dav/files/alice/Team/")
+        );
+        let config = crate::providers::ProviderConfig {
+            name: "murena-team".into(),
+            provider_type: crate::providers::ProviderType::WebDav,
+            host: resolved_host,
+            port: Some(imported.port as u16),
+            username: Some("alice".to_string()),
+            password: None,
+            initial_path: None,
+            extra,
+        };
+        let connect = crate::providers::types::WebDavConfig::from_provider_config(&config).unwrap();
+        assert_eq!(
+            connect.url, "https://murena.io/remote.php/dav/files/alice/Team/",
+            "the preset server template must not replace the imported collection"
+        );
+    }
+
+    #[test]
     fn test_export_rclone_webdav_owncloud_appends_dav_path() {
         let servers = vec![RcloneExportServer {
             id: "ocloud".to_string(),
@@ -13772,6 +16177,52 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
             assert!(!config.contains("provider = Backblaze"));
             assert!(config.contains("directory_markers = true\n"));
             assert!(config.contains("s3.eu-central-003.backblazeb2.com"));
+        }
+    }
+
+    /// rclone's `Minio` provider defaults to path-style, as `Other` does: a
+    /// MinIO profile stored as virtual-host keeps that choice through export
+    /// and import (Requested 176), and one stored as path-style needs no line.
+    #[test]
+    fn a_minio_profile_keeps_its_addressing_through_export_and_import() {
+        for (stored, line) in [
+            (serde_json::json!(false), Some("force_path_style = false\n")),
+            (
+                serde_json::json!("False"),
+                Some("force_path_style = false\n"),
+            ),
+            (serde_json::json!(true), None),
+        ] {
+            let servers = vec![RcloneExportServer {
+                id: "minio".into(),
+                name: "minio".into(),
+                host: "minio.example.test".into(),
+                port: 9000,
+                username: "AK".into(),
+                protocol: Some("s3".into()),
+                options: Some(serde_json::json!({
+                    "endpoint": "https://minio.example.test:9000",
+                    "pathStyle": stored,
+                })),
+                provider_id: Some("minio".into()),
+            }];
+            let (_, conf) = export_to_string(&servers, "minio-addressing");
+            let section = section_of(&conf, "minio");
+            assert!(section.contains("provider = Minio\n"), "{conf}");
+            match line {
+                Some(line) => assert!(section.contains(line), "{stored}: {conf}"),
+                None => assert!(!section.contains("force_path_style"), "{stored}: {conf}"),
+            }
+            let back = import_section(&conf, "minio");
+            let want = stored.as_bool().unwrap_or(false);
+            assert_eq!(
+                back.options
+                    .as_ref()
+                    .and_then(|o| o.get("pathStyle"))
+                    .and_then(|v| v.as_bool()),
+                Some(want),
+                "{stored}: {conf}"
+            );
         }
     }
 
@@ -14197,6 +16648,57 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
             };
             for user in &users {
                 let user = user.as_str();
+                // Puter signs in with an API token: one guard refuses an
+                // email in the username field on connect and on both exports,
+                // so the email case asserts the same refusal three times
+                // instead of the URL equality below.
+                if *id == "puter-webdav" && user.contains('@') {
+                    let err = webdav_connect_url(id, "", *port, user).unwrap_err();
+                    assert!(
+                        err.contains("not your email address"),
+                        "connect {id} {user}: {err}"
+                    );
+                    let mut rserver =
+                        server_with(id, "webdav", "", *port, Some(id), serde_json::json!({}));
+                    rserver.username = user.to_string();
+                    let (outcome, conf) = export_to_string(&[rserver], "matrix");
+                    assert_eq!(outcome.exported, 0, "rclone {id} {user}: {conf}");
+                    assert!(
+                        outcome
+                            .skipped
+                            .iter()
+                            .any(|s| s.name == *id && s.reason.contains("not your email address")),
+                        "rclone skip {id} {user}: {:?} conf: {conf}",
+                        outcome.skipped
+                    );
+                    let duck_server: crate::cyberduck_import::CyberduckExportServer =
+                        serde_json::from_value(serde_json::json!({
+                            "id": id, "name": id, "host": "", "port": port, "username": user,
+                            "protocol": "webdav", "providerId": id
+                        }))
+                        .unwrap();
+                    let dir = tempfile::tempdir().unwrap();
+                    let duck_outcome = crate::cyberduck_import::export_cyberduck(
+                        &[duck_server],
+                        &std::collections::HashMap::new(),
+                        dir.path(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        duck_outcome.exported, 0,
+                        "cyberduck {id} {user}: {:?}",
+                        duck_outcome.skipped
+                    );
+                    assert!(
+                        duck_outcome
+                            .skipped
+                            .iter()
+                            .any(|s| s.name == *id && s.reason.contains("not your email address")),
+                        "cyberduck skip {id} {user}: {:?}",
+                        duck_outcome.skipped
+                    );
+                    continue;
+                }
                 let expected =
                     crate::connection_manifest::expand_username_in_url(server, user).unwrap();
                 let connect = webdav_connect_url(id, "", *port, user).unwrap();
@@ -14236,6 +16738,14 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
                         .find_map(|l| l.strip_prefix("url = "))
                         .unwrap_or_else(|| panic!("no url for {id}:\n{conf}"));
                     assert_eq!(norm(url), norm(&connect), "rclone {id} {user}");
+                    if *id == "puter-webdav" {
+                        // The account is in the URL; the wire user is the
+                        // literal `-token`, never the account (401 otherwise).
+                        assert!(
+                            conf.contains("user = -token"),
+                            "rclone {id} {user}: no 'user = -token':\n{conf}"
+                        );
+                    }
                 }
 
                 let duck_server: crate::cyberduck_import::CyberduckExportServer =
@@ -14268,6 +16778,14 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
                     norm(&connect),
                     "cyberduck {id} {user}:\n{duck}"
                 );
+                if *id == "puter-webdav" {
+                    // Same wire user as the rclone export: the bookmark's
+                    // Username is `-token`, the account is in the Hostname.
+                    assert!(
+                        duck.contains("<key>Username</key>\n\t<string>-token</string>"),
+                        "cyberduck {id} {user}: no '-token' username:\n{duck}"
+                    );
+                }
             }
             if server.contains("{username}") {
                 assert!(
@@ -16865,6 +19383,13 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
                 ))
                 .ok()
                 .map(|c| c.bucket),
+                // The form keeps the workspace in `bucket`.
+                "dosya" => crate::providers::dosya::DosyaConfig::from_provider_config(&config(
+                    ProviderType::Dosya,
+                    "bucket",
+                ))
+                .ok()
+                .and_then(|c| c.workspace_id),
                 _ => None,
             }
         };
@@ -16879,6 +19404,7 @@ token = {\"access_token\":\"acc\",\"token_type\":\"Zoho-oauthtoken\",\"refresh_t
                 }
                 "cloudinary" => serde_json::json!({ "bucket": "demo-cloud" }),
                 "imagekit" => serde_json::json!({ "imagekit_public_key": "public_x" }),
+                "kdrive" => serde_json::json!({ "drive_id": "12345" }),
                 "s3" => serde_json::json!({ "bucket": "media" }),
                 _ => serde_json::json!({}),
             }
@@ -17093,7 +19619,7 @@ not_an_assignment
     #[test]
     fn template_secret_policy_requires_explicit_choice_never_guesses_and_preserves_23char_plain() {
         // 23 ASCII characters valid as unpadded URL-safe base64 whose AES-256-CTR
-        // decryption may happen to pass a lenient UTF-8 check — guessing would
+        // decryption may happen to pass a lenient UTF-8 check, guessing would
         // silently mangle it instead of keeping it byte-for-byte.
         let plain_23 = "QuJDREVGR0hJSktMTU5PUFE";
         assert_eq!(plain_23.len(), 23);

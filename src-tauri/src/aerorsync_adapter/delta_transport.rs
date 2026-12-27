@@ -21,12 +21,14 @@ use std::path::Path;
 use async_trait::async_trait;
 
 use crate::aerorsync::delta_transport_impl::{
-    AerorsyncBatch, AerorsyncDeltaTransport, AERORSYNC_TRANSPORT_NAME,
+    AerorsyncBatch, AerorsyncDeltaTransport, FallbackMetadata, AERORSYNC_TRANSPORT_NAME,
 };
 use crate::aerorsync_adapter::errors::{
     probe_error_to_rsync, probe_to_capability, report_to_rsync_stats, to_rsync_error,
 };
-use crate::delta_transport::{BatchStats, DeltaBatch, DeltaTransport};
+use crate::delta_transport::{
+    BatchStats, ClassicFallbackMetadata, DeltaBatch, DeltaTransport, ObservedDownload,
+};
 use crate::rsync_over_ssh::{RsyncCapability, RsyncError, RsyncStats};
 
 #[async_trait]
@@ -90,6 +92,29 @@ impl DeltaTransport for AerorsyncDeltaTransport {
             .await
             .map(report_to_rsync_stats)
             .map_err(to_rsync_error)
+    }
+
+    async fn download_observed(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        progress: Option<crate::aerorsync::progress::ProgressSink>,
+    ) -> ObservedDownload {
+        let (result, owed) = self
+            .download_reporting_fallback(remote_path, local_path, progress)
+            .await;
+        (
+            result.map(report_to_rsync_stats).map_err(to_rsync_error),
+            owed.map(owed_metadata),
+        )
+    }
+
+    fn download_metadata_policy(&self) -> Option<std::sync::Arc<dyn ClassicFallbackMetadata>> {
+        self.unknown_fallback_metadata().map(owed_metadata)
+    }
+
+    fn download_binding_policy(&self) -> Option<std::sync::Arc<dyn ClassicFallbackMetadata>> {
+        self.binding_fallback_metadata().map(owed_metadata)
     }
 
     async fn upload(&self, local_path: &Path, remote_path: &str) -> Result<RsyncStats, RsyncError> {
@@ -168,6 +193,20 @@ impl DeltaBatch for AerorsyncBatch {
             .map_err(to_rsync_error)
     }
 
+    async fn download_observed(
+        &mut self,
+        remote_path: &str,
+        local_path: &Path,
+    ) -> ObservedDownload {
+        let (result, owed) = self
+            .download_file_reporting_fallback(remote_path, local_path)
+            .await;
+        (
+            result.map(report_to_rsync_stats).map_err(to_rsync_error),
+            owed.map(owed_metadata),
+        )
+    }
+
     fn cancel(&self) {
         self.cancel_batch();
     }
@@ -180,6 +219,44 @@ impl DeltaBatch for AerorsyncBatch {
             session_count: totals.session_count,
             partial: totals.partial,
         })
+    }
+}
+
+/// The module's [`FallbackMetadata`] as the application's
+/// [`ClassicFallbackMetadata`].
+fn owed_metadata(owed: FallbackMetadata) -> std::sync::Arc<dyn ClassicFallbackMetadata> {
+    std::sync::Arc::new(owed)
+}
+
+#[async_trait]
+impl ClassicFallbackMetadata for FallbackMetadata {
+    fn kept(&self) -> &'static str {
+        FallbackMetadata::kept(self)
+    }
+
+    fn can_bind(&self) -> bool {
+        FallbackMetadata::can_bind(self)
+    }
+
+    fn fail_on_metadata_loss(&self) -> bool {
+        FallbackMetadata::fail_on_metadata_loss(self)
+    }
+
+    async fn bind(
+        &self,
+        remote_path: &str,
+        staged: &Path,
+    ) -> Result<crate::delta_transport::BoundMetadata, RsyncError> {
+        match FallbackMetadata::bind(self, remote_path, staged).await {
+            Some(Ok(report)) => Ok(crate::delta_transport::BoundMetadata {
+                carried: report.session.literal_bytes,
+                warnings: report.warnings,
+            }),
+            Some(Err(e)) => Err(to_rsync_error(e)),
+            None => Err(RsyncError::ProbeFailed(
+                crate::delta_transport::NO_BINDING_SESSION.into(),
+            )),
+        }
     }
 }
 
@@ -213,5 +290,47 @@ mod tests {
                 Ok(_) => panic!("{kind:?} gave a batch"),
             }
         }
+    }
+
+    /// A batch whose SSH handshake really fails degrades to the marker
+    /// batch instead of failing the sync, end to end through
+    /// `begin_batch`: the loop then moves every file on the single-shot
+    /// path. The peer accepts the TCP connection and closes it before any
+    /// SSH byte, so the failure is the handshake itself (a transport
+    /// failure, not a login refusal), with no race on a freed port.
+    #[tokio::test]
+    async fn begin_batch_degrades_to_noop_when_the_handshake_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a loopback port");
+        let port = listener.local_addr().expect("local addr").port();
+        let peer = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+
+        let mut config = crate::aerorsync::ssh_transport::SshTransportConfig::localhost_test(
+            "/dev/null".into(),
+            1 << 20,
+        );
+        config.port = port;
+        let transport = AerorsyncDeltaTransport::new(config, 1);
+
+        let err = match transport.open_batch().await {
+            Err(e) => e,
+            Ok(_) => panic!("a peer that closes before any SSH byte must fail the handshake"),
+        };
+        assert_eq!(err.kind, AerorsyncErrorKind::TransportFailure, "{err}");
+
+        let batch = transport
+            .begin_batch()
+            .await
+            .expect("a failed handshake must not fail begin_batch");
+        assert!(
+            batch.is_noop(),
+            "a failed handshake must hand back the NoopBatch marker"
+        );
+        peer.abort();
     }
 }

@@ -3,12 +3,13 @@
 
 import { normalizeLocalPath, editorPathsMatch } from '../../utils/localPath';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Code, Terminal, MessageSquare, X, Maximize2, Minimize2, Columns2, Columns3, LayoutList } from 'lucide-react';
+import { Code, Terminal, MessageSquare, X, Maximize2, Minimize2, Columns3 } from 'lucide-react';
 import { PreviewFile, PanelVisibility, panelsWithIncomingFile } from './types';
 import { CodeEditor } from './CodeEditor';
 import { SSHTerminal, SshConnectionInfo } from './SSHTerminal';
 import { readTextFile } from '@tauri-apps/plugin-fs';
 import { AIChat } from './AIChat';
+import { COMMAND_NOT_SENT, sendTerminalCommand, type CommandFailure } from './terminalCommands';
 import { useTranslation } from '../../i18n';
 import { CyberShieldIcon } from '../icons/CyberShieldIcon';
 import { CyberToolsPanel } from '../CyberToolsPanel';
@@ -42,6 +43,10 @@ interface DevToolsV2Props {
     isConnected?: boolean;
     /** Selected files for AI context */
     selectedFiles?: string[];
+    /** The account a session tab was opened under. */
+    tabOwner?: (sessionId: string | null | undefined) => string | undefined;
+    /** The account that opened the connection on screen. */
+    connectionOwner?: string;
     /** Server hostname */
     serverHost?: string;
     /** Server port */
@@ -60,6 +65,14 @@ interface DevToolsV2Props {
     onFileMutation?: (target: 'remote' | 'local' | 'both') => void;
     /** SEC-P1-06: TOFU host key check before SSH shell open */
     onCheckHostKey?: (host: string, port: number) => Promise<boolean>;
+    /** Report unsaved CodeEditor buffer state to the File > Quit guard (7AWzYY). */
+    onDirtyChange?: (dirty: boolean) => void;
+    /** Lock CodeEditor mutations while File > Quit is committing (review 6213152952). */
+    editingLocked?: boolean;
+    /** Live synchronous lock check paired with `editingLocked`. */
+    isEditingLocked?: () => boolean;
+    /** The app or the account is locked: AeroAgent ends the turn in progress. */
+    appLocked?: boolean;
 }
 
 export const DevToolsV2: React.FC<DevToolsV2Props> = ({
@@ -78,6 +91,8 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
     providerType,
     isConnected,
     selectedFiles,
+    tabOwner,
+    connectionOwner,
     serverHost,
     serverPort,
     serverUser,
@@ -87,6 +102,10 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
     aiSettingsOpenRequest,
     onFileMutation,
     onCheckHostKey,
+    onDirtyChange,
+    editingLocked = false,
+    isEditingLocked,
+    appLocked,
 }) => {
     const t = useTranslation();
     const containerRef = useRef<HTMLDivElement>(null);
@@ -97,8 +116,11 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
     const [editorFile, setEditorFile] = useState<PreviewFile | null>(previewFile);
     const [editorDropActive, setEditorDropActive] = useState(false);
     const [terminalDropActive, setTerminalDropActive] = useState(false);
-    const [dropInfoToast, setDropInfoToast] = useState<string | null>(null);
+    const [dropInfoToast, setDropInfoToast] = useState<{ message: string; refused: boolean } | null>(null);
     const dropInfoTimeoutRef = useRef<number | null>(null);
+    // The editor's file while it is dragged. Kept here, as the drag itself can
+    // only be believed about a path, and not about a Windows one.
+    const editorDragPath = useRef<string | null>(null);
 
     const getPathFromDataTransfer = useCallback((dt: DataTransfer): string | null => {
         const single = dt.getData('application/x-aeroftp-local-path');
@@ -187,39 +209,53 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
             return;
         }
         e.dataTransfer.effectAllowed = 'copy';
-        e.dataTransfer.setData('application/x-aeroftp-terminal-command', command);
         e.dataTransfer.setData('text/plain', editorFile.path);
+        editorDragPath.current = editorFile.path;
     }, [buildScriptRunCommand, editorFile]);
 
     const canDropInTerminal = useCallback((dt: DataTransfer): boolean => {
-        const cmd = dt.getData('application/x-aeroftp-terminal-command');
-        if (cmd) return true;
-        const path = getPathFromDataTransfer(dt);
+        const path = editorDragPath.current ?? getPathFromDataTransfer(dt);
         return !!(path && buildScriptRunCommand(path));
     }, [buildScriptRunCommand, getPathFromDataTransfer]);
+
+    const showDropInfo = useCallback((message: string | null, forMs = 0, refused = false) => {
+        if (dropInfoTimeoutRef.current) window.clearTimeout(dropInfoTimeoutRef.current);
+        setDropInfoToast(message === null ? null : { message, refused });
+        dropInfoTimeoutRef.current = message === null ? null : window.setTimeout(() => {
+            setDropInfoToast(null);
+            dropInfoTimeoutRef.current = null;
+        }, forMs);
+    }, []);
 
     const handleTerminalDrop = useCallback((e: React.DragEvent<HTMLElement>) => {
         e.preventDefault();
         setTerminalDropActive(false);
 
-        const explicitCommand = e.dataTransfer.getData('application/x-aeroftp-terminal-command');
-        const fallbackPath = getPathFromDataTransfer(e.dataTransfer);
-        const command = explicitCommand || (fallbackPath ? buildScriptRunCommand(fallbackPath) : null);
+        // A drag gives a path and never a command: the command is built here,
+        // from the path of a script and nothing else.
+        const path = editorDragPath.current ?? getPathFromDataTransfer(e.dataTransfer);
+        editorDragPath.current = null;
+        const command = path ? buildScriptRunCommand(path) : null;
         if (!command) return;
 
         setPanels(prev => ({ ...prev, terminal: true }));
-        window.dispatchEvent(new CustomEvent('terminal-execute', {
-            detail: { command, insertOnly: true },
-        }));
-        setDropInfoToast(t('devtools.terminalPanel.commandInsertedReview'));
-        if (dropInfoTimeoutRef.current) {
-            window.clearTimeout(dropInfoTimeoutRef.current);
-        }
-        dropInfoTimeoutRef.current = window.setTimeout(() => {
-            setDropInfoToast(null);
-            dropInfoTimeoutRef.current = null;
-        }, 2200);
-    }, [buildScriptRunCommand, getPathFromDataTransfer]);
+        // Before the command goes out: the terminal takes the message back when
+        // it cannot insert it.
+        showDropInfo(t('devtools.terminalPanel.commandInsertedReview'), 2200);
+        // Every script that can be dropped here is a file of this machine.
+        sendTerminalCommand({ command, insertOnly: true, local: true });
+    }, [buildScriptRunCommand, getPathFromDataTransfer, showDropInfo, t]);
+
+    useEffect(() => {
+        const takeBack = (e: Event) => {
+            const { shown, unconfirmed, lineNotEmpty } = (e as CustomEvent<CommandFailure>).detail;
+            if (shown) showDropInfo(null);
+            else if (lineNotEmpty) showDropInfo(t('devtools.terminalPanel.lineNotEmpty'), 15000, true);
+            else showDropInfo(t(`devtools.terminalPanel.${unconfirmed ? 'commandUnconfirmed' : 'commandNotSent'}`), 6000, true);
+        };
+        window.addEventListener(COMMAND_NOT_SENT, takeBack);
+        return () => window.removeEventListener(COMMAND_NOT_SENT, takeBack);
+    }, [showDropInfo, t]);
 
     useEffect(() => {
         return () => {
@@ -230,7 +266,6 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
     }, []);
 
     // Theme-aware classes based on appTheme
-    const isLightTheme = appTheme === 'light';
     const theme = useMemo(() => {
         switch (appTheme) {
             // 'ice' is a light (frost) theme with no `.dark` class, so it must use
@@ -324,6 +359,14 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
         }
     }, [appTheme]);
 
+    // The text of an editor lives in its column: with unsaved changes, a
+    // column turned off is hidden and not removed.
+    const [editorDirty, setEditorDirty] = useState(false);
+    const handleEditorDirty = useCallback((dirty: boolean) => {
+        setEditorDirty(dirty);
+        onDirtyChange?.(dirty);
+    }, [onDirtyChange]);
+
     // Panel visibility state
     const [panels, setPanels] = useState<PanelVisibility>({
         editor: true,
@@ -370,7 +413,7 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
         };
         window.addEventListener('devtools-panel-toggle', handleMenuToggle);
 
-        // Listen for ensure-visible panel events (from terminal-execute)
+        // Listen for ensure-visible panel events (sent together with a terminal command)
         const handlePanelEnsure = (e: Event) => {
             const panel = (e as CustomEvent).detail as string;
             if (panel === 'editor' || panel === 'terminal' || panel === 'agent') {
@@ -691,23 +734,30 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
             </div>
 
             {/* Resizable Column Content Area */}
-            <div className="flex-1 flex overflow-hidden">
+            <div className="relative flex-1 flex overflow-hidden">
+                {/* Under the bar of the terminal, and at the top, away from its prompt. */}
                 {dropInfoToast && (
-                    <div className="absolute right-4 top-12 z-40 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs text-emerald-100 shadow-lg">
-                        {dropInfoToast}
+                    <div
+                        role="status"
+                        className={`absolute right-4 top-16 z-40 max-w-md rounded-md border px-3 py-1.5 text-xs shadow-lg ${dropInfoToast.refused
+                            ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100'
+                            : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-100'}`}
+                    >
+                        {dropInfoToast.message}
                     </div>
                 )}
-                {visiblePanels.length === 0 ? (
+                {visiblePanels.length === 0 && (
                     <div className={`flex-1 flex items-center justify-center ${theme.text} text-sm`}>
                         <Columns3 size={24} className="mr-2 opacity-50" />
                         {t('devtools.noPanelsActive')}
                     </div>
-                ) : (
+                )}
+                {(visiblePanels.length > 0 || editorDirty) && (
                     <>
-                        {visiblePanels.includes('editor') && (
+                        {(visiblePanels.includes('editor') || editorDirty) && (
                             <div
                                 data-testid={TID.toolsPanel} data-tool="editor"
-                                className="flex flex-col overflow-hidden"
+                                className={`flex flex-col overflow-hidden ${visiblePanels.includes('editor') ? '' : 'hidden'}`}
                                 style={{ width: getPanelWidth('editor') }}
                                 onDragEnter={(e) => {
                                     if (!canDropInEditor(e.dataTransfer)) return;
@@ -727,6 +777,7 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
                                     className={`px-2 py-1 ${theme.panelHeader} border-b flex items-center gap-2`}
                                     draggable={!!editorFile && !editorFile.isRemote && !!buildScriptRunCommand(editorFile.path)}
                                     onDragStart={handleEditorDragStart}
+                                    onDragEnd={() => { editorDragPath.current = null; }}
                                     title={editorFile && !editorFile.isRemote && buildScriptRunCommand(editorFile.path)
                                         ? t('devtools.editorPanel.dragToTerminalRun')
                                         : undefined}
@@ -750,6 +801,9 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
                                         }}
                                         className="h-full"
                                         theme={editorTheme}
+                                        onDirtyChange={handleEditorDirty}
+                                        editingLocked={editingLocked}
+                                        isEditingLocked={isEditingLocked}
                                         onAskAgent={(code, fileName) => {
                                             setPanels(prev => ({ ...prev, chat: true }));
                                             window.dispatchEvent(new CustomEvent('aeroagent-ask', { detail: { code, fileName } }));
@@ -819,7 +873,7 @@ export const DevToolsV2: React.FC<DevToolsV2Props> = ({
                                 <span className={`text-xs ${theme.text}`}>{t('devtools.agent')}</span>
                             </div>
                             <div className="flex-1 overflow-hidden">
-                                <AIChat className="h-full" remotePath={remotePath} localPath={localPath} appTheme={appTheme} providerType={providerType} isConnected={isConnected} selectedFiles={selectedFiles} serverHost={serverHost} serverPort={serverPort} serverUser={serverUser} activeFilePanel={activeFilePanel} isCloudConnection={isCloudConnection} onFileMutation={onFileMutation} editorFileName={editorFile?.name} editorFilePath={editorFile?.path} editorFileIsRemote={!!editorFile?.isRemote} aiSettingsOpenRequest={aiSettingsOpenRequest} />
+                                <AIChat className="h-full" remotePath={remotePath} localPath={localPath} appTheme={appTheme} providerType={providerType} isConnected={isConnected} connectionOwner={connectionOwner} selectedFiles={selectedFiles} serverHost={serverHost} serverPort={serverPort} serverUser={serverUser} activeFilePanel={activeFilePanel} isCloudConnection={isCloudConnection} onFileMutation={onFileMutation} editorFileName={editorFile?.name} editorFilePath={editorFile?.path} editorFileIsRemote={!!editorFile?.isRemote} editorFileOwner={editorFile?.isRemote ? tabOwner?.(editorFile.target?.sessionId) : undefined} aiSettingsOpenRequest={aiSettingsOpenRequest} appLocked={appLocked} />
                             </div>
                         </div>
 

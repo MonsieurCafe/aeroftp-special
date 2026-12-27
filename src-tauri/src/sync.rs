@@ -80,6 +80,18 @@ pub struct FileComparison {
     /// Exact prior entry that authorized this pair. NFC equality alone is not ownership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_key: Option<String>,
+    /// Exact active recovery fence key(s) from `pending_recovery_keys` matched
+    /// to this specific pair by the classifier (exact or ownership-verified
+    /// alias fallback), carried into writeback so verified recovery retires
+    /// the original fence without touching unrelated Unicode twins (7AaEWr).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_fence_keys: Vec<String>,
+    /// Observed active intent token(s) for `recovery_fence_keys` at compare
+    /// time. Writeback retires these tokens conditionally (`WHERE pair=?1 AND
+    /// token=?2`) so a newer run's replacement fence on the same key is never
+    /// overwritten or cleared (7Aa1QT, 7Aa1RE).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_fence_tokens: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_relative_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,11 +147,57 @@ pub struct CompareReport {
     /// (size only, with the reason), for a frontend to state the size-only
     /// case and preserve the effective policy in Plan and CLI export.
     pub modify_window: ModifyWindow,
-    /// Identical files whose two sides spell the name differently. They are
-    /// not difference rows. The baseline still has to remember them, or the
-    /// next watcher pass stats the local spelling and misses the remote object.
+    /// Identical files the baseline still has to learn. They are not
+    /// difference rows. The two sides spell the name differently, and the next
+    /// watcher pass would stat the local spelling and miss the remote object;
+    /// or both sides changed to the same version without a sync, and the copy
+    /// left after a deletion would read as edited against the older one.
     #[serde(skip)]
     pub mirrored: Vec<FileComparison>,
+    /// Paths no row covers because a scan did not follow or read them (see
+    /// [`crate::sync_core::ScanBound::left_out`]): links, unreadable paths,
+    /// names the server holds more than once.
+    /// They stay as they are on both sides. With one here the pair cannot be
+    /// called identical, whatever the rows say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+    /// Non-blocked identical local file entries captured before identical file
+    /// rows are omitted from `differences`. Only populated when
+    /// `CompareOptions::collect_identical_files` is true so non-badge callers
+    /// pay zero inventory duplication cost.
+    #[serde(skip)]
+    pub identical_local_files: Vec<(String, FileInfo)>,
+}
+
+impl CompareReport {
+    /// Name the paths the scans left out, except the ones these options leave
+    /// out anyway: the user asked for those.
+    pub fn with_left_out(
+        mut self,
+        paths: impl IntoIterator<Item = (String, Option<bool>)>,
+        options: &CompareOptions,
+    ) -> Self {
+        let excludes = options.excludes_or_everything();
+        let backup_dir = options.parsed_backup_dir().ok().flatten();
+        self.left_out = paths
+            .into_iter()
+            .filter(|(path, is_dir)| {
+                // A link of unknown type is left out by a rule for either.
+                let kinds: &[bool] = match is_dir {
+                    Some(true) => &[true],
+                    Some(false) => &[false],
+                    None => &[false, true],
+                };
+                !kinds.iter().any(|&is_dir| {
+                    options.leaves_out(&excludes, backup_dir.as_ref(), path, path, is_dir)
+                })
+            })
+            .map(|(path, _)| path)
+            .collect();
+        self.left_out.sort();
+        self.left_out.dedup();
+        self
+    }
 }
 
 fn default_error_correction_pct() -> u32 {
@@ -282,6 +340,16 @@ pub struct CompareOptions {
     /// ([`ModifyWindow::resolve`]); never taken from the frontend.
     #[serde(skip)]
     pub modify_window: ModifyWindow,
+    /// Reserve root-level `desktop.ini` (case-insensitive) outside user
+    /// `.aeroignore` negations for packaged (MSIX) AeroCloud sync roots.
+    #[serde(skip)]
+    pub reserve_packaged_root_desktop_ini: bool,
+    /// When true, `classify_with_summary` records non-blocked identical local
+    /// file rows before filtering them out of `differences`, so packaged
+    /// Explorer badge certification can prove unchanged files without
+    /// duplicating inventories for clients that do not use badges.
+    #[serde(skip)]
+    pub collect_identical_files: bool,
 }
 
 /// A row of a finished compare, as [`CompareOptions::paths_left_out`] reads it.
@@ -348,7 +416,8 @@ impl CompareOptions {
     pub fn paths_left_out(&self, paths: &[ComparedPath]) -> Result<Vec<bool>, String> {
         let mut options = self.clone();
         apply_error_correction_excludes(&mut options);
-        let excludes = compile_excludes(&options.exclude_patterns)?;
+        let excludes = compile_excludes(&options.exclude_patterns)?
+            .with_packaged_root_desktop_ini_reserved(options.reserve_packaged_root_desktop_ini);
         let backup_dir = options.parsed_backup_dir().map_err(|e| e.to_string())?;
         Ok(paths
             .iter()
@@ -370,10 +439,15 @@ impl CompareOptions {
     /// ever reached it fails closed (every path excluded, nothing copied or
     /// deleted) instead of failing open.
     pub fn excludes_or_everything(&self) -> crate::sync_exclude::ExcludeMatcher {
-        compile_excludes(&self.exclude_patterns).unwrap_or_else(|e| {
-            tracing::error!("{e}: the comparison excludes every path");
-            crate::sync_exclude::ExcludeMatcher::everything()
-        })
+        compile_excludes(&self.exclude_patterns)
+            .map(|matcher| {
+                matcher
+                    .with_packaged_root_desktop_ini_reserved(self.reserve_packaged_root_desktop_ini)
+            })
+            .unwrap_or_else(|e| {
+                tracing::error!("{e}: the comparison excludes every path");
+                crate::sync_exclude::ExcludeMatcher::everything()
+            })
     }
 }
 
@@ -405,6 +479,8 @@ impl Default for CompareOptions {
             backup_dir: None,
             aeroignore: None,
             modify_window: ModifyWindow::default(),
+            reserve_packaged_root_desktop_ini: false,
+            collect_identical_files: false,
         }
     }
 }
@@ -616,7 +692,7 @@ pub enum SyncPhase {
 
 /// Serializable subset of [`RsyncStats`](crate::rsync_over_ssh::RsyncStats)
 /// carried alongside `FileOutcome` when the delta path actually serviced the
-/// transfer. `bytes_sent` below `total_size` is the savings signal.
+/// transfer. Sent plus received below `total_size` is the savings signal.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DeltaTransferStats {
     pub bytes_sent: u64,
@@ -626,7 +702,7 @@ pub struct DeltaTransferStats {
     #[serde(default)]
     pub bytes_received: u64,
     pub total_size: u64,
-    /// Per-file ratio from rsync (`total_size / bytes_sent`). Zero when rsync
+    /// Per-file ratio from rsync (`total_size / (sent + received)`). Zero when rsync
     /// didn't compute one (tiny or empty transfer): the directory-wide
     /// average in [`DeltaSavingsSummary`] is recomputed independently.
     pub speedup: f64,
@@ -638,6 +714,8 @@ pub struct DeltaTransferStats {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeltaSavingsSummary {
     pub files_using_delta: u32,
+    /// Bytes on the wire, both ways, whatever the direction of each file.
+    /// The name is the one the saved reports and the GUI already use.
     pub total_bytes_sent: u64,
     pub total_size: u64,
     /// Effective directory-wide speedup, recomputed as
@@ -662,6 +740,8 @@ pub const DELTA_FILES_CAP: usize = 500;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeltaFileEntry {
     pub path: String,
+    /// Bytes on the wire, both ways (see
+    /// [`DeltaSavingsSummary::total_bytes_sent`]).
     pub bytes_sent: u64,
     pub total_size: u64,
     pub speedup: f64,
@@ -675,6 +755,12 @@ impl DeltaTransferStats {
             total_size: stats.total_size,
             speedup: stats.speedup,
         }
+    }
+
+    /// What the transfer cost on the wire, both ways: on an upload the data
+    /// is in `bytes_sent`, on a download in `bytes_received`.
+    fn on_wire(&self) -> u64 {
+        self.bytes_sent.saturating_add(self.bytes_received)
     }
 }
 
@@ -1642,6 +1728,7 @@ pub async fn sync_tree_core(
         opts.direction,
         SyncDirection::Download | SyncDirection::Both
     ) {
+        let sink = &mut ScannedLocalsSink::new(sink, local_root, &locals, &remotes, opts.direction);
         for remote_entry in &remotes {
             if !seen_remote.insert(remote_entry.rel_path.clone()) {
                 continue;
@@ -1765,6 +1852,7 @@ pub async fn sync_tree_core(
                                 local_root,
                                 opts.scan.local_access.as_deref(),
                                 &local_entry.rel_path,
+                                local_entry.seen(),
                                 opts.delta_policy,
                                 opts.dry_run,
                                 sink,
@@ -2173,7 +2261,7 @@ pub(crate) fn apply_sync_tree_outcome(
     {
         let summary = report.delta_savings.get_or_insert_with(Default::default);
         summary.files_using_delta = summary.files_using_delta.saturating_add(1);
-        summary.total_bytes_sent = summary.total_bytes_sent.saturating_add(s.bytes_sent);
+        summary.total_bytes_sent = summary.total_bytes_sent.saturating_add(s.on_wire());
         summary.total_size = summary.total_size.saturating_add(s.total_size);
         // Effective speedup recomputed as total_size / total_bytes_sent.
         // An arithmetic mean of per-file ratios would over-weight tiny
@@ -2191,7 +2279,7 @@ pub(crate) fn apply_sync_tree_outcome(
         if report.delta_files.len() < DELTA_FILES_CAP {
             report.delta_files.push(DeltaFileEntry {
                 path: rel.to_string(),
-                bytes_sent: s.bytes_sent,
+                bytes_sent: s.on_wire(),
                 total_size: s.total_size,
                 speedup: s.speedup,
             });
@@ -2409,6 +2497,8 @@ async fn verify_repair_sync_ec_after_download(
     options: &SyncErrorCorrectionOptions,
     local_access: Option<&crate::sync_core::access::LocalAccessScope>,
 ) -> Option<SyncEcStatus> {
+    // The file of the download is in place, by whichever way it came.
+    crate::providers::seen_local::landed(Path::new(local_path));
     if !options.enabled() {
         return None;
     }
@@ -2446,6 +2536,11 @@ async fn verify_repair_sync_ec_after_download(
             return Some(SyncEcStatus::VerifyFailed);
         }
     };
+    // The repair makes it the server's file again: one the user saved while the
+    // sidecar was on its way is not damaged, and stays.
+    if crate::providers::seen_local::check(Path::new(local_path)).is_err() {
+        return Some(SyncEcStatus::VerifyFailed);
+    }
     match verify_repair_sync_file_streamed(
         rel,
         &expected_sha256,
@@ -2459,6 +2554,7 @@ async fn verify_repair_sync_ec_after_download(
                 rel,
                 recovered_shards
             );
+            crate::providers::seen_local::repaired(Path::new(local_path));
             Some(SyncEcStatus::Repaired)
         }
         Err(e) => {
@@ -2543,9 +2639,9 @@ pub(crate) async fn perform_upload(
         if let Some(batch) = delta_batch.as_deref_mut() {
             authorize_sync_io!(transfer.local_access, local_root, transfer.rel);
             let local_path_buf = std::path::PathBuf::from(&local_path);
-            let result = crate::delta_sync_rsync::try_delta_transfer_with_batch(
+            let result = crate::delta_sync_rsync::try_delta_upload_with_batch(
+                &mut **provider,
                 batch,
-                crate::delta_sync_rsync::SyncDirection::Upload,
                 &local_path_buf,
                 &remote_path,
             )
@@ -2695,6 +2791,70 @@ pub(crate) async fn perform_upload(
     }
 }
 
+/// The sink of a run that also holds what its scan saw at the destination of
+/// every file the server lists: a file saved while the run goes on is not
+/// replaced (see [`crate::providers::seen_local`]). In a two-way run only the date
+/// gives a file here the copy of the server when that one is the shorter
+/// ([`decide_download`]), in every conflict mode. What is held for a file ends
+/// when its download is done, repair included, not with the run: another
+/// download of that file may replace what this one left, and nothing saved after.
+pub(crate) struct ScannedLocalsSink<'a> {
+    sink: &'a mut dyn SyncProgressSink,
+    held: std::collections::HashMap<String, crate::providers::seen_local::Expectation>,
+}
+
+impl<'a> ScannedLocalsSink<'a> {
+    pub(crate) fn new(
+        sink: &'a mut dyn SyncProgressSink,
+        local_root: &str,
+        locals: &[crate::sync_core::LocalEntry],
+        remotes: &[crate::sync_core::RemoteEntry],
+        direction: SyncDirection,
+    ) -> Self {
+        use crate::providers::seen_local::{expect, ScannedLocals};
+        let newer = matches!(direction, SyncDirection::Both);
+        let seen = ScannedLocals::new(locals.iter().map(|entry| {
+            let file = (entry.size, entry.mtime.as_deref());
+            (entry.rel_path.as_str(), file)
+        }));
+        let held = remotes
+            .iter()
+            .filter(|remote| validate_relative_path(&remote.rel_path).is_ok())
+            .map(|remote| {
+                let local_path = join_clean(local_root, &remote.rel_path);
+                let compared = seen.at(&remote.rel_path).taken_as_newer(newer);
+                let expected = expect(Path::new(&local_path), compared);
+                (remote.rel_path.clone(), expected)
+            })
+            .collect();
+        Self { sink, held }
+    }
+}
+
+impl SyncProgressSink for ScannedLocalsSink<'_> {
+    fn on_phase(&mut self, phase: SyncPhase) {
+        self.sink.on_phase(phase);
+    }
+    fn on_file_start(
+        &mut self,
+        rel: &str,
+        total: u64,
+        op: &'static str,
+        decision_policy: DeltaPolicy,
+    ) {
+        self.sink.on_file_start(rel, total, op, decision_policy);
+    }
+    fn on_file_progress(&mut self, rel: &str, sent: u64, total: u64) {
+        self.sink.on_file_progress(rel, sent, total);
+    }
+    fn on_file_done(&mut self, rel: &str, outcome: &FileOutcome) {
+        if matches!(outcome, FileOutcome::Downloaded { .. }) {
+            self.held.remove(rel);
+        }
+        self.sink.on_file_done(rel, outcome);
+    }
+}
+
 // download_segments is a runtime-configuration parameter (set by the
 // caller's segments preset), distinct from the transfer descriptor in
 // SyncTransferSpec. Folding it into the spec would conflate runtime
@@ -2741,7 +2901,19 @@ pub(crate) async fn perform_download(
         let _ = std::fs::create_dir_all(parent);
     }
 
+    // The run stated what its scan saw there ([`ScannedLocalsSink`]).
+    if let Err(kept) = crate::providers::seen_local::check(Path::new(&local_path)) {
+        return FileOutcome::Failed {
+            error: kept.to_string(),
+        };
+    }
+
     authorize_sync_io!(transfer.local_access, local_root, transfer.rel);
+    // A delta download that fell back may owe the classic download the remote
+    // xattrs and ACL. The single-shot attempt's record replaces the batch's
+    // unless it cannot bind them and the batch's can (both carry the same
+    // policy).
+    let mut owed_metadata = None;
     // P3-T01 W4.2: same batch-first routing as perform_upload, direction=Download.
     if matches!(transfer.requested_policy, DeltaPolicy::Delta) {
         if let Some(batch) = delta_batch.as_deref_mut() {
@@ -2782,6 +2954,7 @@ pub(crate) async fn perform_download(
                     error: format!("delta batch hard rejection: {msg}"),
                 };
             }
+            owed_metadata = result.fallback_metadata.clone();
             if let Some(reason) = result.fallback_reason {
                 tracing::info!(
                     "sync.delta: batch fallback to single-shot/classic (direction=Download, remote={remote_path}, reason={reason})",
@@ -2832,6 +3005,15 @@ pub(crate) async fn perform_download(
                 };
             }
             Some(result) => {
+                if let Some(owed) = result.fallback_metadata.clone() {
+                    let binds_less = !owed.can_bind()
+                        && owed_metadata
+                            .as_ref()
+                            .is_some_and(|earlier| earlier.can_bind());
+                    if !binds_less {
+                        owed_metadata = Some(owed);
+                    }
+                }
                 if let Some(reason) = result.fallback_reason {
                     tracing::info!(
                         "sync.delta: fallback to classic (direction=Download, remote={}, reason={})",
@@ -2839,10 +3021,15 @@ pub(crate) async fn perform_download(
                         reason
                     );
                     authorize_sync_io!(transfer.local_access, local_root, transfer.rel);
+                    let stage = match open_sync_stage(owed_metadata.as_ref(), &local_path).await {
+                        Ok(stage) => stage,
+                        Err(error) => return FileOutcome::Failed { error },
+                    };
+                    let write_path = stage_write_path(stage.as_ref(), &local_path);
                     return match sync_download_transfer(
                         provider.as_mut(),
                         &remote_path,
-                        &local_path,
+                        &write_path,
                         transfer.total,
                         download_segments,
                         transfer.local_access,
@@ -2852,6 +3039,12 @@ pub(crate) async fn perform_download(
                     .await
                     {
                         Ok(()) => {
+                            authorize_sync_io!(transfer.local_access, local_root, transfer.rel);
+                            if let Some(stage) = stage {
+                                if let Err(error) = commit_sync_stage(stage, &remote_path).await {
+                                    return FileOutcome::Failed { error };
+                                }
+                            }
                             let ec_status = verify_repair_sync_ec_after_download(
                                 provider.as_mut(),
                                 transfer.rel,
@@ -2879,10 +3072,15 @@ pub(crate) async fn perform_download(
         }
     }
 
+    let stage = match open_sync_stage(owed_metadata.as_ref(), &local_path).await {
+        Ok(stage) => stage,
+        Err(error) => return FileOutcome::Failed { error },
+    };
+    let write_path = stage_write_path(stage.as_ref(), &local_path);
     match sync_download_transfer(
         provider.as_mut(),
         &remote_path,
-        &local_path,
+        &write_path,
         transfer.total,
         download_segments,
         transfer.local_access,
@@ -2892,6 +3090,12 @@ pub(crate) async fn perform_download(
     .await
     {
         Ok(()) => {
+            authorize_sync_io!(transfer.local_access, local_root, transfer.rel);
+            if let Some(stage) = stage {
+                if let Err(error) = commit_sync_stage(stage, &remote_path).await {
+                    return FileOutcome::Failed { error };
+                }
+            }
             let ec_status = verify_repair_sync_ec_after_download(
                 provider.as_mut(),
                 transfer.rel,
@@ -2913,6 +3117,54 @@ pub(crate) async fn perform_download(
             error: operation_failure("download", &e),
         },
     }
+}
+
+/// The stage a classic sync download writes when a fallen-back delta
+/// download owes the file its remote metadata
+/// ([`crate::delta_sync_rsync::ClassicFallbackStage`]); `Ok(None)` when
+/// nothing is owed and the download writes `local_path` directly.
+async fn open_sync_stage(
+    owed: Option<&std::sync::Arc<dyn crate::delta_transport::ClassicFallbackMetadata>>,
+    local_path: &str,
+) -> Result<Option<crate::delta_sync_rsync::ClassicFallbackStage>, String> {
+    crate::delta_sync_rsync::ClassicFallbackStage::open(owed, Path::new(local_path))
+        .await
+        .map_err(|e| operation_failure("download", &e))
+}
+
+/// Where the classic download writes: the stage, or the target itself.
+fn stage_write_path(
+    stage: Option<&crate::delta_sync_rsync::ClassicFallbackStage>,
+    local_path: &str,
+) -> String {
+    stage.map_or_else(
+        || local_path.to_string(),
+        |stage| stage.path().to_string_lossy().into_owned(),
+    )
+}
+
+/// Bind the owed metadata to the staged download in a fresh native session,
+/// then publish it over the local file. A soft loss is logged; a refusal
+/// fails the file and keeps the old local file, as the native commit would
+/// have. A bind whose fresh session was refused its pinned login fails as the
+/// delta hard rejection it is, so the run stops there as it does for any
+/// refused delta login (`delta_login_refusal` in `transfer_dag_sync`): no
+/// later transfer, rename or delete runs on a server that refused the login.
+pub(crate) async fn commit_sync_stage(
+    stage: crate::delta_sync_rsync::ClassicFallbackStage,
+    remote_path: &str,
+) -> Result<(), String> {
+    let warnings = stage.commit(remote_path).await.map_err(|e| {
+        if crate::rsync_over_ssh::is_login_refusal(&e) {
+            format!("delta hard rejection: {e}")
+        } else {
+            operation_failure("download", &e)
+        }
+    })?;
+    for warning in warnings {
+        tracing::warn!("sync.delta: {warning} (remote={remote_path})");
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3023,10 +3275,13 @@ pub(crate) async fn perform_remote_delete(
     }
 }
 
+/// `seen` is what the scan recorded at `rel`: the deletes run after every
+/// transfer, and a file saved since is kept.
 pub(crate) fn perform_local_delete(
     local_root: &str,
     local_access: Option<&crate::sync_core::access::LocalAccessScope>,
     rel: &str,
+    seen: crate::providers::seen_local::SeenLocal,
     decision_policy: DeltaPolicy,
     dry_run: bool,
     sink: &mut dyn SyncProgressSink,
@@ -3040,6 +3295,11 @@ pub(crate) fn perform_local_delete(
     }
     let path = join_clean(local_root, rel);
     authorize_sync_io!(local_access, local_root, rel);
+    if let Err(kept) = crate::providers::seen_local::unchanged(Path::new(&path), seen.into()) {
+        return FileOutcome::Failed {
+            error: kept.to_string(),
+        };
+    }
     match std::fs::remove_file(&path) {
         Ok(()) => FileOutcome::Deleted {
             ec_sidecar_status: None,
@@ -3364,6 +3624,25 @@ pub struct SyncIndex {
     /// deletions rest on its own receipts, and every older index record none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_identity: Option<String>,
+    /// The folder an old-preset Jianguoyun profile opened, as its `dav`
+    /// probe settled it, for the AeroCloud run that published this index;
+    /// see [`history_serves_dav_folder`]. None for any other profile, and on
+    /// an index written before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dav_folder: Option<String>,
+    /// The AeroCloud setup whose clean full cycle published this index
+    /// ([`crate::cloud_config::CloudConfig::setup_id`]). An index of another
+    /// setup is history only; see [`bind_index_to_setup`]. None on an index
+    /// written before setups were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_id: Option<String>,
+    /// Keys an earlier setup recorded and this one has not seen equal on both
+    /// sides, nor transferred: history for change detection, no authority for
+    /// a deletion. Persisted, or a restart would trust them, by where the file
+    /// keeps their entries ([`WithheldHistory`]); AeroCloud's load adds them to
+    /// `history_only_keys` ([`bind_index_to_setup`]).
+    #[serde(skip)]
+    pub withheld_keys: std::collections::HashSet<String>,
     /// File states at time of last sync (key = relative_path)
     pub files: HashMap<String, SyncIndexEntry>,
     /// Remote spelling of a key whose sides differ. Empty when every saved
@@ -3392,6 +3671,12 @@ pub struct SyncIndex {
     /// See [`fence_index`].
     #[serde(skip)]
     pub pending_recovery_keys: std::collections::HashSet<String>,
+    /// Observed active intent token for each path in `pending_recovery_keys`
+    /// (`path -> intents.token`), carried into `FileComparison.recovery_fence_tokens`
+    /// so publication retires only the exact fence generation observed at
+    /// compare time (7Aa1QT, 7Aa1RE). Never persisted.
+    #[serde(skip)]
+    pub pending_recovery_tokens: HashMap<String, String>,
     /// Keys of an index that records no target (written before targets were
     /// recorded, or by AeroCloud): history for change detection, never
     /// authority for a deletion. A key here still feeds the comparison of
@@ -3407,6 +3692,12 @@ pub struct SyncIndex {
     /// crosses IPC so the page's save carries it back; never written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_seq: Option<i64>,
+    /// `last_sync` of the stored index this one was read from; None when
+    /// nothing was stored. An index rebuilt after the read keeps it, with a
+    /// `last_sync` of its own: what tells whether another run published since
+    /// ([`sync_index_is_as_read`]) is the file, not the rebuilt history.
+    #[serde(skip)]
+    pub stored_date: Option<DateTime<Utc>>,
 }
 
 impl SyncIndex {
@@ -3424,17 +3715,96 @@ impl SyncIndex {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         }
     }
+
+    /// Whether this is the history that was stored, not one rebuilt after the
+    /// read (another profile, another `dav` folder, only pending intents).
+    pub(crate) fn is_the_stored_history(&self) -> bool {
+        self.stored_date == Some(self.last_sync)
+    }
+}
+
+/// Where an old-preset Jianguoyun profile (one the `dav` probe applies to,
+/// `jianguoyun_dav_folder::needs_probe`) opens for one AeroCloud run: the
+/// folder its settled answer opens, and the one it opened before the probe
+/// existed (the account root).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DavFolderTarget {
+    pub opened: String,
+    pub before_probe: String,
+}
+
+/// Whether a history whose run opened `recorded` (its
+/// [`SyncIndex::dav_folder`]) may be the baseline of a run that opens
+/// `current`. The saved `dav` answer moves the folder such a profile opens
+/// between the account root and the real `dav` folder under the same
+/// configured paths and profile id, so a history serves only the folder it
+/// was made in: one recorded serves that folder, one written before the
+/// folder was recorded serves the folder the profile opened then. A run of
+/// any other profile (`current` None) is served as before, except by a
+/// history a probed run made.
+pub fn history_serves_dav_folder(
+    recorded: Option<&str>,
+    current: Option<&DavFolderTarget>,
+) -> bool {
+    match (recorded, current) {
+        (Some(recorded), Some(current)) => recorded == current.opened,
+        (None, Some(current)) => current.opened == current.before_probe,
+        (Some(_), None) => false,
+        (None, None) => true,
+    }
+}
+
+/// [`recovery_only_view`] for a history [`history_serves_dav_folder`] refuses:
+/// the baseline of another folder is never compared with this one's
+/// listing, while an interrupted intent pending on the pair stays fenced.
+pub fn bind_index_to_dav_folder(
+    index: Option<SyncIndex>,
+    current: Option<&DavFolderTarget>,
+) -> Option<SyncIndex> {
+    let index = index?;
+    if history_serves_dav_folder(index.dav_folder.as_deref(), current) {
+        return Some(index);
+    }
+    // No path: a configured folder can carry a secret (review on #1712).
+    tracing::info!("a sync index made in another Jianguoyun folder: compared without history");
+    // The comparison history is dropped, but the read point it was loaded
+    // at stays (review on #1712): with no recovery pending,
+    // `recovery_only_view` keeps nothing, and a publication rebuilt without
+    // `read_seq` would skip the check that refuses a path retired after this
+    // load. Only this AeroCloud rebind keeps it; other callers are unchanged.
+    let (read_seq, stored_date) = (index.read_seq, index.stored_date);
+    let (local_path, remote_path) = (index.local_path.clone(), index.remote_path.clone());
+    let profile_id = index.profile_id.clone();
+    recovery_only_view(index).or_else(|| {
+        read_seq.map(|read_seq| {
+            let mut kept = SyncIndex::new(local_path, remote_path);
+            kept.profile_id = profile_id;
+            kept.read_seq = Some(read_seq);
+            kept.stored_date = stored_date;
+            kept
+        })
+    })
 }
 
 #[cfg(test)]
 thread_local! {
     /// Test seam: makes the next directory sync on this thread fail.
     static FAIL_NEXT_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_dir_sync_for_test() {
+    FAIL_NEXT_DIR_SYNC.with(|fail| fail.set(true));
 }
 
 /// Sync the folder holding `path`, where the platform can (a directory
@@ -3462,15 +3832,32 @@ fn sync_parent_dir(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Atomic write: write to temp file, then rename to target path.
-/// Prevents corruption from crash/power-loss during write.
-pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+enum AtomicWriteError {
+    BeforeRename(String),
+    AfterRename(String),
+}
+
+impl AtomicWriteError {
+    fn into_string(self) -> String {
+        match self {
+            Self::BeforeRename(msg) | Self::AfterRename(msg) => msg,
+        }
+    }
+}
+
+fn atomic_write_checked(path: &std::path::Path, data: &[u8]) -> Result<(), AtomicWriteError> {
     let _lock = ATOMIC_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    use std::io::Write;
     let file_name = path
         .file_name()
-        .ok_or_else(|| format!("Atomic-write target has no file name: {}", path.display()))?
+        .ok_or_else(|| {
+            AtomicWriteError::BeforeRename(format!(
+                "Atomic-write target has no file name: {}",
+                path.display()
+            ))
+        })?
         .to_string_lossy();
     // Several commands now run on the blocking pool and can save the same
     // config family concurrently. A fixed `.tmp` sibling lets one writer
@@ -3480,35 +3867,76 @@ pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<(), St
         ".{file_name}.{}.tmp",
         uuid::Uuid::new_v4().simple()
     ));
+    let mut renamed = false;
     let result = (|| {
         let mut tmp = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|e| format!("Failed to create temp file {}: {}", tmp_path.display(), e))?;
-        tmp.write_all(data)
-            .map_err(|e| format!("Failed to write temp file {}: {}", tmp_path.display(), e))?;
-        tmp.sync_all()
-            .map_err(|e| format!("Failed to sync temp file {}: {}", tmp_path.display(), e))?;
+            .map_err(|e| {
+                AtomicWriteError::BeforeRename(format!(
+                    "Failed to create temp file {}: {}",
+                    tmp_path.display(),
+                    e
+                ))
+            })?;
+        tmp.write_all(data).map_err(|e| {
+            AtomicWriteError::BeforeRename(format!(
+                "Failed to write temp file {}: {}",
+                tmp_path.display(),
+                e
+            ))
+        })?;
+        tmp.sync_all().map_err(|e| {
+            AtomicWriteError::BeforeRename(format!(
+                "Failed to sync temp file {}: {}",
+                tmp_path.display(),
+                e
+            ))
+        })?;
         drop(tmp);
         std::fs::rename(&tmp_path, path).map_err(|e| {
-            format!(
+            AtomicWriteError::BeforeRename(format!(
                 "Failed to rename {} to {}: {}",
                 tmp_path.display(),
                 path.display(),
                 e
-            )
+            ))
         })?;
+        renamed = true;
         // The rename is durable only once the folder that names it is synced:
         // a crash before that can bring the old file back after its intent
         // fences were retired. A failure here is the write's failure, so the
-        // caller keeps the fences.
-        sync_parent_dir(path)
+        // caller keeps the fences (and checked callers roll back the renamed
+        // file; 7Abf1Z).
+        sync_parent_dir(path).map_err(AtomicWriteError::AfterRename)
     })();
-    if result.is_err() {
+    if result.is_err() && !renamed {
         let _ = std::fs::remove_file(&tmp_path);
     }
     result
+}
+
+/// Atomic write: write to temp file, then rename to target path.
+/// Prevents corruption from crash/power-loss during write.
+pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    atomic_write_checked(path, data).map_err(AtomicWriteError::into_string)
+}
+
+fn rollback_index_file(path: &std::path::Path, previous_bytes: Option<&[u8]>) {
+    let restore_res = match previous_bytes {
+        Some(prev) => atomic_write(path, prev),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        },
+    };
+    if let Err(restore_err) = restore_res {
+        tracing::warn!(
+            "Failed to roll back sync index after commit check/write failure: {restore_err}"
+        );
+    }
 }
 
 /// Get the directory where sync indices are stored
@@ -3542,6 +3970,40 @@ pub fn load_sync_index(local_path: &str, remote_path: &str) -> Result<Option<Syn
     load_sync_index_with_recovery(local_path, remote_path, false)
 }
 
+/// What the index file holds of its withheld keys ([`SyncIndex::withheld_keys`]),
+/// apart from `files` and `cloud_receipts`: a version that does not know them
+/// reads no entry there, and copies a file left on one side instead of deleting
+/// it. Only the file has this form: [`index_file_bytes`] writes it and
+/// [`read_sync_index_file`] puts the entries back.
+#[derive(Default, Serialize, Deserialize)]
+struct WithheldHistory {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    withheld_files: HashMap<String, SyncIndexEntry>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    withheld_receipts: HashMap<String, CloudTransferReceipt>,
+}
+
+/// `index` as its file stores it; see [`WithheldHistory`].
+fn index_file_bytes(mut index: SyncIndex) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct IndexFile {
+        #[serde(flatten)]
+        index: SyncIndex,
+        #[serde(flatten)]
+        withheld: WithheldHistory,
+    }
+    let mut withheld = WithheldHistory::default();
+    for key in std::mem::take(&mut index.withheld_keys) {
+        if let Some(receipt) = index.cloud_receipts.remove(&key) {
+            withheld.withheld_receipts.insert(key.clone(), receipt);
+        }
+        if let Some(entry) = index.files.remove(&key) {
+            withheld.withheld_files.insert(key, entry);
+        }
+    }
+    serde_json::to_vec(&IndexFile { index, withheld }).map_err(|e| e.to_string())
+}
+
 fn read_sync_index_file(path: &Path) -> Result<Option<SyncIndex>, String> {
     let data = match std::fs::read_to_string(path) {
         Ok(data) => data,
@@ -3550,6 +4012,12 @@ fn read_sync_index_file(path: &Path) -> Result<Option<SyncIndex>, String> {
     };
     let mut index: SyncIndex = serde_json::from_str(&data)
         .map_err(|error| format!("Failed to parse sync index: {error}"))?;
+    let withheld: WithheldHistory = serde_json::from_str(&data)
+        .map_err(|error| format!("Failed to parse sync index: {error}"))?;
+    index.withheld_keys = withheld.withheld_files.keys().cloned().collect();
+    index.files.extend(withheld.withheld_files);
+    index.cloud_receipts.extend(withheld.withheld_receipts);
+    index.stored_date = Some(index.last_sync);
     migrate_sync_index(&mut index);
     Ok(Some(index))
 }
@@ -3576,9 +4044,10 @@ fn load_index_with_intents_in(
         Err(_) => quarantine_every_baseline(&tx, &pair, index.files.keys().cloned())?,
     }
     let pending = pending_intents_in(&tx, &pair)?;
+    let exact_pending = pending_intent_exact_paths_in(&tx, &pair)?;
     // Pending new files have no baseline yet, but still need visible recovery.
     let has_pending = !pending.is_empty();
-    fence_index(&mut index, &pending);
+    fence_index_with_exact(&mut index, &pending, &exact_pending);
     // Read in the transaction that read the file: a retirement published
     // after this read has a later tick.
     index.read_seq = Some(current_intent_tick(&tx)?);
@@ -3843,24 +4312,33 @@ pub fn load_sync_index_for_profile(
     remote_path: &str,
     profile_id: Option<&str>,
 ) -> Result<Option<SyncIndex>, String> {
-    let Some(index) = load_sync_index(local_path, remote_path)? else {
-        return Ok(None);
-    };
+    Ok(bind_index_to_profile(
+        load_sync_index(local_path, remote_path)?,
+        profile_id,
+    ))
+}
+
+/// `index` as the baseline of `profile_id` (see [`load_sync_index_for_profile`]).
+pub(crate) fn bind_index_to_profile(
+    index: Option<SyncIndex>,
+    profile_id: Option<&str>,
+) -> Option<SyncIndex> {
+    let index = index?;
     if history_serves(index.profile_id.as_deref(), profile_id) {
-        return Ok(Some(index));
+        return Some(index);
     }
     tracing::info!(
-        "sync index of {local_path} | {remote_path} belongs to another profile: compared without history"
+        "sync index of {} | {} belongs to another profile: compared without history",
+        index.local_path,
+        index.remote_path
     );
     // No baseline of this profile, but an interrupted intent the recovery
     // loader attached is still pending on the pair (this profile's run that
     // failed before it published): its keys stay, as for another target.
-    let Some(mut kept) = recovery_only_view(index) else {
-        return Ok(None);
-    };
+    let mut kept = recovery_only_view(index)?;
     kept.profile_id = profile_id.map(str::to_string);
     kept.target_identity = None;
-    Ok(Some(kept))
+    Some(kept)
 }
 
 /// What a baseline that serves no one keeps: only the recovery keys of the
@@ -3871,11 +4349,14 @@ fn recovery_only_view(mut index: SyncIndex) -> Option<SyncIndex> {
         return None;
     }
     let recovery = std::mem::take(&mut index.pending_recovery_keys);
+    let recovery_tokens = std::mem::take(&mut index.pending_recovery_tokens);
     let mut kept = SyncIndex::new(index.local_path.clone(), index.remote_path.clone());
     kept.profile_id = index.profile_id.clone();
     kept.unverified_keys = recovery.clone();
     kept.pending_recovery_keys = recovery;
+    kept.pending_recovery_tokens = recovery_tokens;
     kept.read_seq = index.read_seq;
+    kept.stored_date = index.stored_date;
     Some(kept)
 }
 
@@ -3892,11 +4373,8 @@ pub fn bind_index_to_target(index: Option<SyncIndex>, current: &str) -> Option<S
     match index.target_identity.clone().as_deref() {
         Some(recorded) if recorded == current => {}
         Some(_) => {
-            tracing::info!(
-                "sync index of {} | {} was written for another target: compared without history",
-                index.local_path,
-                index.remote_path
-            );
+            // No path: a configured folder can carry a secret (review on #1712).
+            tracing::info!("a sync index written for another target: compared without history");
             // No baseline of this target, but an interrupted intent the
             // recovery loader attached is still pending on the pair (a run
             // of this target that failed before it published): its keys stay,
@@ -3916,7 +4394,28 @@ pub fn bind_index_to_target(index: Option<SyncIndex>, current: &str) -> Option<S
     Some(index)
 }
 
+/// The index as the AeroCloud setup `current` may read it. One another setup
+/// published, or one side of which records no setup, is history: it tells what
+/// changed, so a file edited on both sides is still a conflict, but a file on
+/// one side only is copied, never deleted. What happened while AeroCloud was
+/// off is not a change this setup was asked to propagate. The full cycle gives
+/// each file its authority back once it has seen it equal on both sides.
+///
+/// Strict on purpose: only "neither records a setup" is the setup that goes
+/// on. An app version older than setups drops the value from what it saves.
+pub fn bind_index_to_setup(index: Option<SyncIndex>, current: Option<&str>) -> Option<SyncIndex> {
+    let mut index = index?;
+    if index.setup_id.as_deref() != current {
+        index.withheld_keys = index.files.keys().cloned().collect();
+    }
+    index
+        .history_only_keys
+        .extend(index.withheld_keys.iter().cloned());
+    Some(index)
+}
+
 /// [`load_sync_index_for_profile`], then [`bind_index_to_target`].
+#[cfg(test)]
 pub fn load_sync_index_for_target(
     local_path: &str,
     remote_path: &str,
@@ -3925,6 +4424,28 @@ pub fn load_sync_index_for_target(
 ) -> Result<Option<SyncIndex>, String> {
     Ok(bind_index_to_target(
         load_sync_index_for_profile(local_path, remote_path, profile_id)?,
+        target,
+    ))
+}
+
+/// The history a GUI run reads (its Compare, and the load of a sync run):
+/// [`load_sync_index_for_profile`], then [`bind_index_to_dav_folder`] for the
+/// folder the GUI connection opened, then [`bind_index_to_target`] (review
+/// on #1712). An AeroCloud index records no target, so the target alone
+/// keeps one made in the other Jianguoyun folder; the folder binding drops
+/// its baseline while its read point and recovery fences stay.
+pub fn load_gui_sync_index(
+    local_path: &str,
+    remote_path: &str,
+    profile_id: Option<&str>,
+    target: &str,
+    dav_folder: Option<&DavFolderTarget>,
+) -> Result<Option<SyncIndex>, String> {
+    Ok(bind_index_to_target(
+        bind_index_to_dav_folder(
+            load_sync_index_for_profile(local_path, remote_path, profile_id)?,
+            dav_folder,
+        ),
         target,
     ))
 }
@@ -3951,11 +4472,10 @@ fn intent_connection() -> Result<rusqlite::Connection, String> {
 }
 
 fn intent_connection_in(path: &Path) -> Result<rusqlite::Connection, String> {
-    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    let init_sql = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS intents(pair TEXT NOT NULL, path TEXT NOT NULL,
         token TEXT NOT NULL, active INTEGER NOT NULL, PRIMARY KEY(pair,path));
         CREATE INDEX IF NOT EXISTS intent_token_lookup ON intents(pair,token);
@@ -3963,11 +4483,122 @@ fn intent_connection_in(path: &Path) -> Result<rusqlite::Connection, String> {
         seq INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS intent_begun(token TEXT PRIMARY KEY, pair TEXT NOT NULL,
         seq INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS intent_exact(token TEXT NOT NULL, pair TEXT NOT NULL,
+        exact_path TEXT NOT NULL, PRIMARY KEY(token, exact_path));
+        CREATE TABLE IF NOT EXISTS intent_backup(token TEXT NOT NULL, pair TEXT NOT NULL,
+        backup_path TEXT NOT NULL, PRIMARY KEY(token, pair, backup_path));
+        CREATE TABLE IF NOT EXISTS recovery_backup_notices(pair TEXT NOT NULL,
+        original_path TEXT NOT NULL, backup_path TEXT NOT NULL,
+        acked INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(pair, original_path, backup_path));
         CREATE TABLE IF NOT EXISTS intent_retired(pair TEXT NOT NULL, path TEXT NOT NULL,
-        seq INTEGER NOT NULL, PRIMARY KEY(pair,path));",
+        seq INTEGER NOT NULL, PRIMARY KEY(pair,path));";
+    // `PRAGMA journal_mode=WAL` can return immediate SQLITE_BUSY when two
+    // connections transition a brand-new or legacy DB simultaneously.
+    let mut attempt = 0u8;
+    loop {
+        match conn.execute_batch(init_sql) {
+            Ok(()) => break,
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if attempt < 10
+                    && matches!(
+                        err.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt)));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    migrate_intent_backup_schema(&mut conn)?;
+    migrate_recovery_backup_notices_schema(&mut conn)?;
+    Ok(conn)
+}
+
+/// Migrate legacy `intent_backup` tables whose primary key was `(token, pair)`
+/// (created by earlier local builds) to `(token, pair, backup_path)` inside an
+/// IMMEDIATE transaction, preserving every existing row so chained recoveries
+/// can attach multiple backup paths to one token without silent drops.
+fn migrate_intent_backup_schema(conn: &mut rusqlite::Connection) -> Result<(), String> {
+    let check_is_pk = |c: &rusqlite::Connection| -> Result<bool, String> {
+        let mut stmt = c
+            .prepare("PRAGMA table_info(intent_backup)")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut is_pk = false;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let name: String = row.get(1).map_err(|e| e.to_string())?;
+            let pk: i64 = row.get(5).map_err(|e| e.to_string())?;
+            if name == "backup_path" && pk > 0 {
+                is_pk = true;
+            }
+        }
+        Ok(is_pk)
+    };
+    if check_is_pk(conn)? {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    // Re-check inside the IMMEDIATE write lock so concurrent openers cannot
+    // race and run the DDL migration twice.
+    if check_is_pk(&tx)? {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE intent_backup_migrated(
+            token TEXT NOT NULL,
+            pair TEXT NOT NULL,
+            backup_path TEXT NOT NULL,
+            PRIMARY KEY(token, pair, backup_path)
+        );
+        INSERT OR IGNORE INTO intent_backup_migrated(token, pair, backup_path)
+            SELECT token, pair, backup_path FROM intent_backup;
+        DROP TABLE intent_backup;
+        ALTER TABLE intent_backup_migrated RENAME TO intent_backup;",
     )
     .map_err(|e| e.to_string())?;
-    Ok(conn)
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Migrate `recovery_backup_notices` tables created before the `acked` column
+/// existed so acknowledged notices remain persistently deduplicated across
+/// restarts and later token retirements.
+fn migrate_recovery_backup_notices_schema(conn: &mut rusqlite::Connection) -> Result<(), String> {
+    let check_has_acked = |c: &rusqlite::Connection| -> Result<bool, String> {
+        let mut stmt = c
+            .prepare("PRAGMA table_info(recovery_backup_notices)")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut found = false;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let name: String = row.get(1).map_err(|e| e.to_string())?;
+            if name == "acked" {
+                found = true;
+            }
+        }
+        Ok(found)
+    };
+    if check_has_acked(conn)? {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    // Re-check inside the IMMEDIATE write lock so concurrent connections never
+    // race into `duplicate column name: acked`.
+    if check_has_acked(&tx)? {
+        return Ok(());
+    }
+    tx.execute(
+        "ALTER TABLE recovery_backup_notices ADD COLUMN acked INTEGER NOT NULL DEFAULT 0",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn import_archive_intents(
@@ -3976,22 +4607,41 @@ fn import_archive_intents(
     journal: &SyncJournal,
 ) -> Result<(), String> {
     if !journal.completed {
-        insert_intent_fences(
-            conn,
-            pair,
-            journal
-                .entries
-                .iter()
-                .filter(|e| e.status != JournalEntryStatus::Completed && e.archive_state.is_some())
-                .map(|entry| {
-                    nfc_path(
-                        entry
-                            .baseline_key
-                            .as_deref()
-                            .unwrap_or(&entry.relative_path),
+        use rusqlite::OptionalExtension;
+        let mut legacy_paths = Vec::new();
+        for entry in journal
+            .entries
+            .iter()
+            .filter(|e| e.status != JournalEntryStatus::Completed && e.archive_state.is_some())
+        {
+            // Modern journals record an exact-path `intent_token` before
+            // archiving; when either that token OR a successor intent row at
+            // the entry's exact path already exists in `intents` (e.g. an NFD
+            // retry replaced token A with token B before crashing prior to
+            // saving the journal), do NOT synthesize an extra NFC fence row
+            // that would collide with an independent NFC twin (7Aa1Qx, 7Abf1R).
+            let exact_key = entry
+                .baseline_key
+                .as_deref()
+                .unwrap_or(&entry.relative_path);
+            if let Some(token) = entry.intent_token.as_deref() {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM intents WHERE pair=?1 AND (token=?2 OR path=?3)",
+                        rusqlite::params![pair, token, exact_key],
+                        |row| row.get(0),
                     )
-                }),
-        )?;
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if exists.is_some() {
+                    continue;
+                }
+            }
+            legacy_paths.push(nfc_path(exact_key));
+        }
+        if !legacy_paths.is_empty() {
+            insert_intent_fences(conn, pair, legacy_paths)?;
+        }
     }
     Ok(())
 }
@@ -4119,45 +4769,124 @@ fn refuse_a_stale_publication(
     let Some(earliest) = index.read_seq.or(earliest) else {
         return Ok(());
     };
+    // Both exemptions use EXACT spellings: a surviving NFD twin of a retired
+    // NFC entry must not count as the retired entry (7AOzFo), and a completed
+    // token for the NFD twin must not exempt a stale NFC entry that another
+    // writer retired (7AWzYV). The retirement rows themselves are stored
+    // NFC-normalized, so that query keeps the NFC form of the key.
     let stored_keys: std::collections::HashSet<String> = stored
-        .map(|stored| stored.files.keys().map(|key| nfc_path(key)).collect())
+        .map(|stored| stored.files.keys().cloned().collect())
         .unwrap_or_default();
     for key in index.files.keys() {
-        let key = nfc_path(key);
-        if completed.contains(&key) || stored_keys.contains(&key) {
+        if completed.contains(key) || stored_keys.contains(key) {
             continue;
         }
         let retired: Option<i64> = db
             .query_row(
                 "SELECT seq FROM intent_retired WHERE pair=?1 AND path=?2",
-                rusqlite::params![pair, key],
+                rusqlite::params![pair, nfc_path(key)],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|e| e.to_string())?;
         if retired.is_some_and(|retired| retired > earliest) {
-            return Err("Sync index changed since this run read it; compare again".into());
+            return Err(INDEX_CHANGED.into());
         }
     }
     Ok(())
 }
 
-fn begin_intents_in(
+fn begin_intents_checked_in(
     conn: &mut rusqlite::Connection,
     pair: &str,
     paths: &[String],
+    expected_active: Option<&HashMap<String, String>>,
+    inherit_from_tokens: &[String],
+    new_backup_path: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    use rusqlite::OptionalExtension;
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let begun = next_intent_tick(&tx)?;
-    let mut tokens = Vec::with_capacity(paths.len());
+    // Key intents by EXACT path (deduplicating only identical exact strings
+    // within one batch) so independent Unicode twins (e.g. NFC vs NFD) never
+    // overwrite or share each other's active recovery fence token (7AaEWS,
+    // 7AaEWZ). `intent_retired` continues to store NFC for stale-publication
+    // checks across legacy normalized rows.
+    let mut order: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for path in paths {
+        if seen.insert(path.clone()) {
+            order.push(path.clone());
+        }
+    }
+    if let Some(expected) = expected_active {
+        // Guard against replacing a newer concurrent run's active fence on the
+        // exact recovery destination key (7Abf08): if an active row exists for
+        // `exact` whose token differs from what this cycle observed, abort
+        // without touching the newer fence.
+        for exact in &order {
+            let current: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT token, active FROM intents WHERE pair=?1 AND path=?2",
+                    rusqlite::params![pair, exact],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((cur_tok, active)) = current {
+                if active != 0 && expected.get(exact).map(String::as_str) != Some(cur_tok.as_str())
+                {
+                    return Err("Sync intent was superseded; compare again".to_string());
+                }
+            }
+        }
+    }
+    // Collect any backup paths bound to explicit prior recovery tokens BEFORE
+    // mutating `intents` so replacement, inheritance, and new backup recording
+    // all commit atomically inside this single IMMEDIATE transaction.
+    let mut shared_inherited_backups: Vec<String> = Vec::new();
+    for old_tok in inherit_from_tokens {
+        let mut stmt = tx
+            .prepare("SELECT backup_path FROM intent_backup WHERE pair=?1 AND token=?2")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![pair, old_tok], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let bp = row.map_err(|e| e.to_string())?;
+            if !shared_inherited_backups.contains(&bp) {
+                shared_inherited_backups.push(bp);
+            }
+        }
+    }
+    let mut token_by_exact: HashMap<String, String> = HashMap::with_capacity(order.len());
+    for exact in order {
+        let mut inherited_backups = shared_inherited_backups.clone();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT b.backup_path FROM intents i
+                     JOIN intent_backup b ON b.pair = i.pair AND b.token = i.token
+                     WHERE i.pair=?1 AND i.path=?2 AND i.active=1",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params![pair, exact], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let bp = row.map_err(|e| e.to_string())?;
+                if !inherited_backups.contains(&bp) {
+                    inherited_backups.push(bp);
+                }
+            }
+        }
         let token = uuid::Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO intents(pair,path,token,active) VALUES(?1,?2,?3,1)
             ON CONFLICT(pair,path) DO UPDATE SET token=excluded.token,active=1",
-            rusqlite::params![pair, nfc_path(path), token],
+            rusqlite::params![pair, exact, token],
         )
         .map_err(|e| e.to_string())?;
         tx.execute(
@@ -4165,10 +4894,44 @@ fn begin_intents_in(
             rusqlite::params![token, pair, begun],
         )
         .map_err(|e| e.to_string())?;
-        tokens.push(token);
+        tx.execute(
+            "INSERT OR IGNORE INTO intent_exact(token,pair,exact_path) VALUES(?1,?2,?3)",
+            rusqlite::params![token, pair, exact],
+        )
+        .map_err(|e| e.to_string())?;
+        for prev_bp in &inherited_backups {
+            tx.execute(
+                "INSERT OR IGNORE INTO intent_backup(token,pair,backup_path) VALUES(?1,?2,?3)",
+                rusqlite::params![token, pair, prev_bp],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(bp) = new_backup_path.filter(|s| !s.is_empty()) {
+            tx.execute(
+                "INSERT OR IGNORE INTO intent_backup(token,pair,backup_path) VALUES(?1,?2,?3)",
+                rusqlite::params![token, pair, bp],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        token_by_exact.insert(exact, token);
     }
     tx.commit().map_err(|e| e.to_string())?;
+    // Return one token per input position in request order so positional IPC
+    // callers (`remoteSyncRunner.ts` bulk batches) get `tokens.len() == paths.len()`
+    // (7AYfRb).
+    let tokens = paths
+        .iter()
+        .map(|path| token_by_exact[path].clone())
+        .collect();
     Ok(tokens)
+}
+
+fn begin_intents_in(
+    conn: &mut rusqlite::Connection,
+    pair: &str,
+    paths: &[String],
+) -> Result<Vec<String>, String> {
+    begin_intents_checked_in(conn, pair, paths, None, &[], None)
 }
 
 pub fn begin_sync_intents(
@@ -4183,6 +4946,565 @@ pub fn begin_sync_intents(
     )
 }
 
+/// Atomically create/replace active recovery fence tokens, inherit any
+/// persisted `intent_backup` paths from replaced active fences (and
+/// `inherit_from_tokens`), and record `new_backup_path` inside ONE SQLite
+/// `IMMEDIATE` transaction so a crash can never leave a replacement token
+/// without its inherited or newly created backup references.
+pub fn begin_sync_intents_with_backup(
+    local: &str,
+    remote: &str,
+    paths: &[String],
+    inherit_from_tokens: &[String],
+    new_backup_path: Option<&str>,
+) -> Result<Vec<String>, String> {
+    begin_intents_checked_in(
+        &mut intent_connection()?,
+        &index_filename(local, remote),
+        paths,
+        None,
+        inherit_from_tokens,
+        new_backup_path,
+    )
+}
+
+/// Like [`begin_sync_intents`], but refuses without replacing any existing
+/// `active = 1` intent row whose token does not match `expected_active`
+/// (preventing recovery writeback from displacing a newer run's active fence
+/// on the same destination key; 7Abf08).
+pub fn begin_sync_intents_if_observed(
+    local: &str,
+    remote: &str,
+    paths: &[String],
+    expected_active: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    begin_intents_checked_in(
+        &mut intent_connection()?,
+        &index_filename(local, remote),
+        paths,
+        Some(expected_active),
+        &[],
+        None,
+    )
+}
+
+/// True only when `std::fs::metadata` confirms the backup file does not exist
+/// (`ErrorKind::NotFound`). Access errors (such as `PermissionDenied` or
+/// temporary I/O failures) return `false` so an unreadable backup never causes
+/// a durable recovery notice to be skipped or deleted.
+pub(crate) fn backup_file_is_confirmed_absent(backup_path: &str) -> bool {
+    match std::fs::metadata(backup_path) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// Atomically copy still-present (or access-errored) `intent_backup` mappings
+/// into `recovery_backup_notices` inside an active SQLite transaction BEFORE
+/// `intent_backup` rows are deleted by retirement or orphan garbage collection.
+fn transfer_intent_backups_to_notices_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    pair: &str,
+    token: Option<&str>,
+) -> Result<(), String> {
+    let rows_to_copy: Vec<(String, String)> = match token {
+        Some(tok) => {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT COALESCE(e.exact_path, i.path, ''), b.backup_path
+                     FROM intent_backup b
+                     LEFT JOIN intent_exact e ON e.pair = b.pair AND e.token = b.token
+                     LEFT JOIN intents i ON i.pair = b.pair AND i.token = b.token
+                     WHERE b.pair = ?1 AND b.token = ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map(rusqlite::params![pair, tok], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for item in mapped {
+                out.push(item.map_err(|e| e.to_string())?);
+            }
+            out
+        }
+        None => {
+            // During orphan GC, exclude any backup_path still owned by an
+            // active intent token of the same pair (inherited by a replacement
+            // token) so GC never surfaces a prematurely-ackable notice while
+            // the replacement token still owns that backup.
+            let mut stmt = tx
+                .prepare(
+                    "SELECT COALESCE(e.exact_path, ''), b.backup_path
+                     FROM intent_backup b
+                     LEFT JOIN intent_exact e ON e.pair = b.pair AND e.token = b.token
+                     WHERE b.pair = ?1
+                       AND b.token NOT IN (SELECT token FROM intents WHERE pair = ?1)
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM intent_backup active_b
+                           INNER JOIN intents active_i
+                               ON active_i.pair = active_b.pair
+                              AND active_i.token = active_b.token
+                           WHERE active_b.pair = b.pair
+                             AND active_b.backup_path = b.backup_path
+                             AND active_i.active != 0
+                       )",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map(rusqlite::params![pair], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for item in mapped {
+                out.push(item.map_err(|e| e.to_string())?);
+            }
+            out
+        }
+    };
+
+    for (orig, bp) in rows_to_copy {
+        if bp.is_empty() || backup_file_is_confirmed_absent(&bp) {
+            continue;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO recovery_backup_notices(pair, original_path, backup_path, acked)
+             VALUES(?1, ?2, ?3, 0)",
+            rusqlite::params![pair, orig, bp],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn retire_sync_intent_tokens_in(
+    conn: &mut rusqlite::Connection,
+    pair: &str,
+    tokens: &[String],
+) -> Result<(), String> {
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    for token in tokens {
+        // Persist durable notices for any preserved (or inaccessible) backups
+        // atomically BEFORE deleting `intent_backup` mappings.
+        transfer_intent_backups_to_notices_in_tx(&tx, pair, Some(token))?;
+        tx.execute(
+            "UPDATE intents SET active=0 WHERE pair=?1 AND token=?2",
+            rusqlite::params![pair, token],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM intent_backup WHERE pair=?1 AND token=?2",
+            rusqlite::params![pair, token],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Retire previously-created active sync intent tokens (`active = 1 -> 0`)
+/// without publishing any index baseline. Used once a KeepBoth download has
+/// landed locally (with remote mtime preserved) so that if final baseline
+/// publication subsequently fails, the next sync cycle compares the now-equal
+/// local and remote copies as `Identical` rather than re-running KeepBoth and
+/// creating a duplicate conflict copy (7AOzFw).
+pub fn retire_sync_intent_tokens(
+    local: &str,
+    remote: &str,
+    tokens: &[String],
+) -> Result<(), String> {
+    if tokens.is_empty() {
+        return Ok(());
+    }
+    let mut conn = intent_connection()?;
+    let pair = index_filename(local, remote);
+    retire_sync_intent_tokens_in(&mut conn, &pair, tokens)
+}
+
+fn record_recovery_backup_notices_in(
+    conn: &mut rusqlite::Connection,
+    pair: &str,
+    notices: &[(String, String)],
+) -> Result<(), String> {
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    for (orig, bp) in notices {
+        if bp.is_empty() {
+            continue;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO recovery_backup_notices(pair, original_path, backup_path, acked)
+             VALUES(?1, ?2, ?3, 0)",
+            rusqlite::params![pair, orig, bp],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Durably record preserved recovery backup notices for `(local, remote)` with
+/// persistent deduplication on `(pair, original_path, backup_path)`.
+pub fn record_recovery_backup_notices(
+    local: &str,
+    remote: &str,
+    notices: &[(String, String)],
+) -> Result<(), String> {
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let mut conn = intent_connection()?;
+    let pair = index_filename(local, remote);
+    record_recovery_backup_notices_in(&mut conn, &pair, notices)
+}
+
+fn list_pending_recovery_backup_notices_in(
+    conn: &rusqlite::Connection,
+    pair: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    match pair {
+        Some(p) => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT original_path, backup_path FROM recovery_backup_notices
+                     WHERE pair=?1 AND acked=0 ORDER BY original_path, backup_path",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params![p], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let item = row.map_err(|e| e.to_string())?;
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+        }
+        None => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT original_path, backup_path FROM recovery_backup_notices
+                     WHERE acked=0 ORDER BY original_path, backup_path",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let item = row.map_err(|e| e.to_string())?;
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// List all unacknowledged recovery backup notices for `(local, remote)`.
+/// Never deletes notices on read or on backup access error.
+pub fn list_pending_recovery_backup_notices(
+    local: &str,
+    remote: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let conn = intent_connection()?;
+    let pair = index_filename(local, remote);
+    list_pending_recovery_backup_notices_in(&conn, Some(&pair))
+}
+
+/// List all unacknowledged recovery backup notices across all pairs (used on UI
+/// mount to recover notices created while no UI listener was active or before
+/// a crash). Never deletes notices on read.
+pub fn list_all_pending_recovery_backup_notices() -> Result<Vec<(String, String)>, String> {
+    let conn = intent_connection()?;
+    list_pending_recovery_backup_notices_in(&conn, None)
+}
+
+/// The unacknowledged notices of `pairs`, as `(local, remote)`.
+pub(crate) fn list_pending_recovery_backup_notices_of(
+    pairs: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let conn = intent_connection()?;
+    let mut out = Vec::new();
+    for (local, remote) in pairs {
+        let pair = index_filename(local, remote);
+        for notice in list_pending_recovery_backup_notices_in(&conn, Some(&pair))? {
+            if !out.contains(&notice) {
+                out.push(notice);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Mark matching recovery backup notice rows as acknowledged (`acked = 1`) and
+/// return the exact `(original_path, backup_path)` identities confirmed present
+/// with `acked = 1` in SQLite (covering both newly updated rows and rows that
+/// were already `acked = 1`, while excluding absent/unpersisted fallback items).
+fn ack_recovery_backup_notices_confirmed_in(
+    conn: &mut rusqlite::Connection,
+    notices: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    if notices.is_empty() {
+        return Ok(Vec::new());
+    }
+    use rusqlite::OptionalExtension;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut confirmed: Vec<(String, String)> = Vec::new();
+    for (orig, bp) in notices {
+        if bp.is_empty() {
+            continue;
+        }
+        // Mark acknowledged rather than deleting the row so later retirements
+        // or duplicate registrations of the same `(pair, original_path, backup_path)`
+        // remain persistently deduplicated across restarts (`INSERT OR IGNORE`).
+        tx.execute(
+            "UPDATE recovery_backup_notices
+             SET acked=1
+             WHERE original_path=?1 AND backup_path=?2 AND acked=0",
+            rusqlite::params![orig, bp],
+        )
+        .map_err(|e| e.to_string())?;
+        let is_acked: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM recovery_backup_notices
+                 WHERE original_path=?1 AND backup_path=?2 AND acked=1
+                 LIMIT 1",
+                rusqlite::params![orig, bp],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if is_acked.is_some() {
+            let item = (orig.clone(), bp.clone());
+            if !confirmed.contains(&item) {
+                confirmed.push(item);
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(confirmed)
+}
+
+fn ack_recovery_backup_notices_in(
+    conn: &mut rusqlite::Connection,
+    notices: &[(String, String)],
+) -> Result<usize, String> {
+    if notices.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut acked = 0usize;
+    for (orig, bp) in notices {
+        if bp.is_empty() {
+            continue;
+        }
+        acked += tx
+            .execute(
+                "UPDATE recovery_backup_notices
+                 SET acked=1
+                 WHERE original_path=?1 AND backup_path=?2 AND acked=0",
+                rusqlite::params![orig, bp],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(acked)
+}
+
+/// Read-only status of one `(pair, original_path, backup_path)` recovery notice
+/// row in SQLite, explicitly distinguishing acknowledged, pending, and absent
+/// states from database read errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryBackupNoticeStatus {
+    Acked,
+    Pending,
+    Absent,
+}
+
+/// Inspect one recovery notice row using a strictly read-only SQLite connection
+/// (`SQLITE_OPEN_READ_ONLY`) without running schema DDL or WAL mode changes, so
+/// ACK filtering still works when write initialization fails.
+fn lookup_recovery_backup_notice_status_readonly_in(
+    db_path: &Path,
+    pair: &str,
+    original_path: &str,
+    backup_path: &str,
+) -> Result<RecoveryBackupNoticeStatus, String> {
+    if backup_path.is_empty() {
+        return Ok(RecoveryBackupNoticeStatus::Absent);
+    }
+    match std::fs::metadata(db_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RecoveryBackupNoticeStatus::Absent);
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    use rusqlite::OptionalExtension;
+    match conn
+        .query_row(
+            "SELECT acked FROM recovery_backup_notices
+             WHERE pair=?1 AND original_path=?2 AND backup_path=?3",
+            rusqlite::params![pair, original_path, backup_path],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+    {
+        Ok(Some(acked)) => Ok(if acked != 0 {
+            RecoveryBackupNoticeStatus::Acked
+        } else {
+            RecoveryBackupNoticeStatus::Pending
+        }),
+        Ok(None) => Ok(RecoveryBackupNoticeStatus::Absent),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("no such table") {
+                Ok(RecoveryBackupNoticeStatus::Absent)
+            } else if msg.contains("no such column") {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM recovery_backup_notices
+                         WHERE pair=?1 AND original_path=?2 AND backup_path=?3",
+                        rusqlite::params![pair, original_path, backup_path],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|err| err.to_string())?;
+                Ok(if exists.is_some() {
+                    RecoveryBackupNoticeStatus::Pending
+                } else {
+                    RecoveryBackupNoticeStatus::Absent
+                })
+            } else {
+                Err(msg)
+            }
+        }
+    }
+}
+
+/// Strictly read-only lookup of one recovery backup notice's ACK state in the
+/// active intent database. Never opens the database for writing, creates
+/// directories, or runs DDL.
+pub fn lookup_recovery_backup_notice_status_readonly(
+    local: &str,
+    remote: &str,
+    original_path: &str,
+    backup_path: &str,
+) -> Result<RecoveryBackupNoticeStatus, String> {
+    let db_path = crate::portable::aeroftp_data_root()
+        .ok_or_else(|| "Cannot determine AeroFTP data root".to_string())?
+        .join("sync-index")
+        .join("transfer-intents.sqlite3");
+    let pair = index_filename(local, remote);
+    lookup_recovery_backup_notice_status_readonly_in(&db_path, &pair, original_path, backup_path)
+}
+
+/// Acknowledge recovery backup notices in SQLite and return the exact
+/// `(original_path, backup_path)` identities confirmed as `acked = 1` (including
+/// rows already `acked = 1`, while excluding absent/unpersisted items).
+pub fn ack_recovery_backup_notices_confirmed(
+    notices: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    if notices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut conn = intent_connection()?;
+    ack_recovery_backup_notices_confirmed_in(&mut conn, notices)
+}
+
+/// Delete recovery backup notices strictly after explicit UI acknowledgement.
+pub fn ack_recovery_backup_notices(notices: &[(String, String)]) -> Result<usize, String> {
+    if notices.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = intent_connection()?;
+    ack_recovery_backup_notices_in(&mut conn, notices)
+}
+
+/// Associate an exact sibling backup path with active recovery fence `tokens`
+/// BEFORE the first transactional download rename (`dest -> backup`), so
+/// recovery after an interrupted replace maps each recovered file exclusively
+/// to its own preserved backup without ambiguous directory scans.
+pub fn record_sync_intent_backup(
+    local: &str,
+    remote: &str,
+    tokens: &[String],
+    backup_path: &str,
+) -> Result<(), String> {
+    if tokens.is_empty() || backup_path.is_empty() {
+        return Ok(());
+    }
+    let mut conn = intent_connection()?;
+    let pair = index_filename(local, remote);
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    for token in tokens {
+        tx.execute(
+            "INSERT OR IGNORE INTO intent_backup(token,pair,backup_path) VALUES(?1,?2,?3)",
+            rusqlite::params![token, pair, backup_path],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Return the deduplicated exact backup path(s) previously bound to `tokens`
+/// via [`record_sync_intent_backup`].
+pub fn lookup_sync_intent_backups(
+    local: &str,
+    remote: &str,
+    tokens: &[String],
+) -> Result<Vec<String>, String> {
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = intent_connection()?;
+    let pair = index_filename(local, remote);
+    let mut stmt = conn
+        .prepare("SELECT backup_path FROM intent_backup WHERE pair=?1 AND token=?2")
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for token in tokens {
+        let rows = stmt
+            .query_map(rusqlite::params![pair, token], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let path = row.map_err(|e| e.to_string())?;
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn pending_intents_in(
     conn: &rusqlite::Connection,
     pair: &str,
@@ -4195,6 +5517,34 @@ fn pending_intents_in(
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<HashMap<_, _>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// Exact spellings recorded in `intent_exact` for each currently active intent
+/// row (`intents.path` -> exact spellings owned by that active token), so
+/// recovery fencing targets only the exact pair that failed rather than an
+/// independent Unicode twin sharing the same NFC form (7AYfRH).
+fn pending_intent_exact_paths_in(
+    conn: &rusqlite::Connection,
+    pair: &str,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT i.path, e.exact_path FROM intents i
+             JOIN intent_exact e ON e.pair = i.pair AND e.token = i.token
+             WHERE i.pair=?1 AND i.active=1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([pair], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (norm, exact) = row.map_err(|e| e.to_string())?;
+        out.entry(norm).or_default().push(exact);
+    }
+    Ok(out)
 }
 
 pub fn snapshot_sync_intents(local: &str, remote: &str) -> Result<HashMap<String, String>, String> {
@@ -4214,22 +5564,64 @@ pub fn snapshot_sync_intents(local: &str, remote: &str) -> Result<HashMap<String
         .map_err(|e| e.to_string())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn fence_index(index: &mut SyncIndex, pending: &HashMap<String, String>) {
-    let fenced: Vec<String> = pending
-        .keys()
-        .cloned()
-        .chain(
-            index
-                .files
-                .keys()
-                .filter(|key| pending.contains_key(&nfc_path(key)))
-                .cloned(),
-        )
-        .collect();
-    index.unverified_keys.extend(fenced.iter().cloned());
-    index.pending_recovery_keys.extend(fenced);
+    fence_index_with_exact(index, pending, &HashMap::new());
 }
 
+fn fence_index_with_exact(
+    index: &mut SyncIndex,
+    pending: &HashMap<String, String>,
+    exact_by_nfc: &HashMap<String, Vec<String>>,
+) {
+    let mut recovery_keys: Vec<String> = Vec::new();
+    let mut unverified_only: Vec<String> = Vec::new();
+    let mut fallback_nfc: HashMap<&str, &str> = HashMap::new();
+    let mut exact_set: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (norm, token) in pending {
+        if let Some(exacts) = exact_by_nfc.get(norm).filter(|v| !v.is_empty()) {
+            for exact in exacts {
+                recovery_keys.push(exact.clone());
+                exact_set.insert(exact.as_str());
+                index
+                    .pending_recovery_tokens
+                    .insert(exact.clone(), token.clone());
+            }
+        } else {
+            recovery_keys.push(norm.clone());
+            fallback_nfc.insert(norm.as_str(), token.as_str());
+            index
+                .pending_recovery_tokens
+                .insert(norm.clone(), token.clone());
+        }
+    }
+    for key in index.files.keys() {
+        // Do NOT follow stored `remote_spellings` for exact fences here: an old
+        // alias mapping can become stale once both NFC and NFD exist as
+        // independent pairs, and `compare_files` already validates current pair
+        // ownership before applying any recovery fence (7AaEWq).
+        // For legacy NFC fallback fences, withhold deletion authority on
+        // matching baseline keys (`unverified_keys`), but do NOT copy the NFC
+        // fence token onto another spelling's key (`pending_recovery_tokens` /
+        // `pending_recovery_keys`) so completing an independent NFD twin can
+        // never retire the NFC pair's fence (7Abf1X).
+        let matches_exact = exact_set.contains(key.as_str());
+        let remote = index.remote_spellings.get(key);
+        let matches_fallback = !fallback_nfc.is_empty()
+            && (fallback_nfc.contains_key(nfc_path(key).as_str())
+                || remote.is_some_and(|r| fallback_nfc.contains_key(nfc_path(r).as_str())));
+        if matches_exact {
+            recovery_keys.push(key.clone());
+        } else if matches_fallback {
+            unverified_only.push(key.clone());
+        }
+    }
+    index.unverified_keys.extend(recovery_keys.iter().cloned());
+    index.unverified_keys.extend(unverified_only);
+    index.pending_recovery_keys.extend(recovery_keys);
+}
+
+#[cfg(test)]
 fn save_index_with_intents_in(
     conn: &mut rusqlite::Connection,
     path: &Path,
@@ -4242,6 +5634,7 @@ fn save_index_with_intents_in(
 /// [`save_index_with_intents_in`]; `page_target` for an index a page sent,
 /// which knows nothing of the stored index's untrusted keys: the target
 /// identity of the connection the run used, which the saved index records.
+#[cfg(test)]
 fn save_index_with_trust_in(
     conn: &mut rusqlite::Connection,
     path: &Path,
@@ -4249,14 +5642,43 @@ fn save_index_with_trust_in(
     tokens: &[String],
     page_target: Option<&str>,
 ) -> Result<(), String> {
+    save_index_with_trust_and_fence_in(conn, path, index, tokens, &[], page_target, false, None)
+}
+
+/// Core index save; when `keep_active` is true, records the retirement tick and
+/// writes the index without clearing `intents.active`, keeping the pre-created
+/// recovery fence durable across a KeepBoth baseline drop (7AYfRC).
+/// `conditional_retire_tokens` names previously observed alias/legacy fence
+/// tokens that are retired ONLY if they still match `intents.token` at commit
+/// time (`WHERE pair=?1 AND token=?2`), never disturbing a newer run's
+/// replacement fence (7Aa1QT, 7Aa1Qx, 7Aa1RE). When `pre_commit_check` is
+/// provided, it runs inside the immediate SQLite transaction (which serializes
+/// all index readers and writers across processes) BOTH before writing the
+/// index file AND after `atomic_write` before `tx.commit()`; if the post-write
+/// recheck fails, the prior index file is restored under the same lock and the
+/// transaction rolls back with all fences intact (7AaEWT, 7AaEWY, 7Aa1Qz).
+#[allow(clippy::too_many_arguments)]
+fn save_index_with_trust_and_fence_in(
+    conn: &mut rusqlite::Connection,
+    path: &Path,
+    index: &SyncIndex,
+    tokens: &[String],
+    conditional_retire_tokens: &[String],
+    page_target: Option<&str>,
+    keep_active: bool,
+    pre_commit_check: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
     let pair = index_filename(&index.local_path, &index.remote_path);
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     use rusqlite::OptionalExtension;
-    // The paths whose transfer this save completes: explicit evidence that
-    // the run re-established them, whatever their metadata.
+    // The paths whose transfer this save completes: `completed` keeps NFC
+    // paths for retirement and migration bookkeeping, while `completed_exact`
+    // restricts stale-publication exemption to the exact keys the completed
+    // intent rows actually own (7AWzYV).
     let mut completed = std::collections::HashSet::new();
+    let mut completed_exact = std::collections::HashSet::new();
     for token in tokens {
         let path: Option<String> = tx
             .query_row(
@@ -4268,21 +5690,40 @@ fn save_index_with_trust_in(
             .map_err(|e| e.to_string())?;
         match path {
             Some(path) => {
-                completed.insert(path);
+                let exact_rows: Vec<String> = {
+                    let mut stmt = tx
+                        .prepare("SELECT exact_path FROM intent_exact WHERE pair=?1 AND token=?2")
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map(rusqlite::params![pair, token], |row| row.get(0))
+                        .map_err(|e| e.to_string())?;
+                    rows.collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string())?
+                };
+                if exact_rows.is_empty() {
+                    completed_exact.insert(path.clone());
+                } else {
+                    completed_exact.extend(exact_rows);
+                }
+                completed.insert(nfc_path(&path));
             }
             None => return Err("Sync intent was superseded; compare again".into()),
         }
+    }
+    if let Some(check) = pre_commit_check {
+        check()?;
     }
     // The stored index as the last load read it: its version-1 keys the
     // migration rewrote are untrusted, and a run that never touched one would
     // otherwise republish it as a version-2 baseline (see
     // `retire_unproven_baselines`).
     let mut stored = read_sync_index_file(path)?;
-    refuse_a_stale_publication(&tx, &pair, index, stored.as_ref(), tokens, &completed)?;
+    refuse_a_stale_publication(&tx, &pair, index, stored.as_ref(), tokens, &completed_exact)?;
     let mut index = index.clone();
     // Only a page save records the target; any other publisher's index says
     // nothing of which server it describes.
     index.target_identity = page_target.map(str::to_string);
+    let on_disk = page_target.and(stored.clone());
     if let Some(target) = page_target {
         // The stored index as the page's load bound it: another target's is
         // no history of this one, and one with no target is untrusted.
@@ -4297,44 +5738,144 @@ fn save_index_with_trust_in(
             .as_ref()
             .map(|stored| stored.history_only_keys.clone())
             .unwrap_or_default();
+    } else {
+        // AeroCloud's own history-only keys are written with the index
+        // (`withheld_keys`), so they stay as history and are not retired.
+        index.history_only_keys.clear();
     }
     let mut index = retire_unproven_baselines(&index, stored.as_ref(), &completed);
+    if page_target.is_some() {
+        // A page run is no cycle of the AeroCloud setup on the same folders:
+        // what it wrote gives that setup no deletion authority, and what the
+        // setup had is neither extended nor lost.
+        index.setup_id = on_disk.as_ref().and_then(|disk| disk.setup_id.clone());
+        index.withheld_keys = match on_disk.filter(|disk| disk.setup_id.is_some()) {
+            Some(disk) => index
+                .files
+                .iter()
+                .filter(|(key, entry)| {
+                    disk.withheld_keys.contains(*key)
+                        || !disk
+                            .files
+                            .get(*key)
+                            .is_some_and(|before| same_entry(before, entry))
+                })
+                .map(|(key, _)| key.clone())
+                .collect(),
+            None => Default::default(),
+        };
+    }
+    let files = &index.files;
+    index.withheld_keys.retain(|key| files.contains_key(key));
     // A read point describes one reader's copy, never the stored file.
     index.read_seq = None;
-    let data = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
-    atomic_write(path, &data)?;
-    let retired = if tokens.is_empty() {
-        0
-    } else {
-        next_intent_tick(&tx)?
+    // Capture the prior on-disk index bytes before overwriting so any
+    // post-rename failure (`sync_parent_dir` or `pre_commit_check`) can
+    // restore the previous file while still holding the SQLite IMMEDIATE
+    // writer lock (7Aa1Qz, 7Abf1Z).
+    let previous_bytes = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Failed to snapshot prior sync index: {e}")),
     };
-    for token in tokens {
+    let data = index_file_bytes(index)?;
+    if let Err(write_err) = atomic_write_checked(path, &data) {
+        if matches!(write_err, AtomicWriteError::AfterRename(_)) {
+            // `sync_parent_dir` failed after the rename already replaced `path`:
+            // restore the prior index bytes while holding the SQLite IMMEDIATE
+            // lock so the next load never sees the rejected candidate (7Abf1Z).
+            rollback_index_file(path, previous_bytes.as_deref());
+        }
+        return Err(write_err.into_string());
+    }
+    let post_write_res: Result<(), String> = (|| {
+        if let Some(check) = pre_commit_check {
+            check()?;
+        }
+        let retired = if tokens.is_empty() {
+            0
+        } else {
+            next_intent_tick(&tx)?
+        };
+        if !keep_active {
+            for token in tokens.iter().chain(conditional_retire_tokens.iter()) {
+                // Transfer any still-present (or access-errored) backups into
+                // durable `recovery_backup_notices` BEFORE deleting `intent_backup`.
+                transfer_intent_backups_to_notices_in_tx(&tx, &pair, Some(token))?;
+                tx.execute(
+                    "UPDATE intents SET active=0 WHERE pair=?1 AND token=?2",
+                    rusqlite::params![pair, token],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "DELETE FROM intent_backup WHERE pair=?1 AND token=?2",
+                    rusqlite::params![pair, token],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        // Preserve notices for any orphaned `intent_backup` rows BEFORE
+        // dropping `intent_exact` and `intent_backup`, so `exact_path` is
+        // still joinable during garbage collection.
+        transfer_intent_backups_to_notices_in_tx(&tx, &pair, None)?;
+        // A completed token keeps its begin tick while its intent row still
+        // accepts it: a repeated save of the same snapshot is checked as the
+        // first was. Ticks of tokens no row holds any more (a newer begin or a
+        // quarantine replaced them) are dropped, so the table stays bounded by
+        // the intent rows.
         tx.execute(
-            "UPDATE intents SET active=0 WHERE pair=?1 AND token=?2",
-            rusqlite::params![pair, token],
+            "DELETE FROM intent_begun WHERE pair=?1
+             AND token NOT IN (SELECT token FROM intents WHERE pair=?1)",
+            rusqlite::params![pair],
         )
         .map_err(|e| e.to_string())?;
-    }
-    // A completed token keeps its begin tick while its intent row still
-    // accepts it: a repeated save of the same snapshot is checked as the
-    // first was. Ticks of tokens no row holds any more (a newer begin or a
-    // quarantine replaced them) are dropped, so the table stays bounded by
-    // the intent rows.
-    tx.execute(
-        "DELETE FROM intent_begun WHERE pair=?1
-         AND token NOT IN (SELECT token FROM intents WHERE pair=?1)",
-        rusqlite::params![pair],
-    )
-    .map_err(|e| e.to_string())?;
-    for path in &completed {
         tx.execute(
-            "INSERT INTO intent_retired(pair,path,seq) VALUES(?1,?2,?3)
-             ON CONFLICT(pair,path) DO UPDATE SET seq=excluded.seq",
-            rusqlite::params![pair, path, retired],
+            "DELETE FROM intent_exact WHERE pair=?1
+             AND token NOT IN (SELECT token FROM intents WHERE pair=?1)",
+            rusqlite::params![pair],
         )
         .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM intent_backup WHERE pair=?1
+             AND token NOT IN (SELECT token FROM intents WHERE pair=?1)",
+            rusqlite::params![pair],
+        )
+        .map_err(|e| e.to_string())?;
+        for path in &completed {
+            tx.execute(
+                "INSERT INTO intent_retired(pair,path,seq) VALUES(?1,?2,?3)
+                 ON CONFLICT(pair,path) DO UPDATE SET seq=excluded.seq",
+                rusqlite::params![pair, path, retired],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        // Re-run `pre_commit_check` right before `tx.commit()` so a root swap
+        // during the SQL updates still rolls back BOTH the index file and the
+        // SQLite fence retirements (7Abf1Z).
+        if let Some(check) = pre_commit_check {
+            check()?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = post_write_res {
+        // Restore the prior index file while still holding the SQLite IMMEDIATE
+        // writer lock so a failed SQL update or pre-commit check never leaves
+        // the rejected candidate on disk.
+        rollback_index_file(path, previous_bytes.as_deref());
+        return Err(err);
     }
-    tx.commit().map_err(|e| e.to_string())
+    if let Err(e) = tx.commit() {
+        rollback_index_file(path, previous_bytes.as_deref());
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+fn same_entry(a: &SyncIndexEntry, b: &SyncIndexEntry) -> bool {
+    a.size == b.size
+        && a.modified == b.modified
+        && a.is_dir == b.is_dir
+        && a.uploaded_at == b.uploaded_at
 }
 
 /// The index to publish, without the baselines it would only carry over
@@ -4358,12 +5899,6 @@ fn retire_unproven_baselines(
     let Some(stored) = stored else {
         return index;
     };
-    let same = |a: &SyncIndexEntry, b: &SyncIndexEntry| {
-        a.size == b.size
-            && a.modified == b.modified
-            && a.is_dir == b.is_dir
-            && a.uploaded_at == b.uploaded_at
-    };
     // A history-only key (an index with no target) is as unproven here as
     // a migrated one: published as is, it would become this target's
     // deletion authority.
@@ -4378,7 +5913,7 @@ fn retire_unproven_baselines(
             continue;
         }
         let carried_over = match (index.files.get(&key), stored.files.get(&key)) {
-            (Some(published), Some(loaded)) => same(published, loaded),
+            (Some(published), Some(loaded)) => same_entry(published, loaded),
             _ => false,
         };
         if carried_over {
@@ -4390,25 +5925,249 @@ fn retire_unproven_baselines(
 
 /// Save an index a page sent (`save_sync_index_cmd`) for the target
 /// `target`: its untrusted keys are the stored index's, since the page cannot
-/// carry them, and the saved index records `target`.
+/// carry them, and the saved index records `target`. `conditional_retire_tokens`
+/// retires observed alias/legacy recovery fences only if their exact token is
+/// still current (7Aa1Qx, 7Aa1RE). `dav_folder` is the folder binding the
+/// backend derived from the native GUI connection (review on #1712): it
+/// replaces whatever the page sent, so a GUI history records the folder it
+/// was made in exactly as an AeroCloud one does.
 pub fn save_sync_index_from_page(
     index: &SyncIndex,
     tokens: &[String],
+    conditional_retire_tokens: &[String],
     target: &str,
+    dav_folder: Option<&str>,
+) -> Result<(), String> {
+    let mut index = index.clone();
+    index.dav_folder = dav_folder.map(str::to_string);
+    let path = sync_index_dir()?.join(index_filename(&index.local_path, &index.remote_path));
+    save_index_with_trust_and_fence_in(
+        &mut intent_connection()?,
+        &path,
+        &index,
+        tokens,
+        conditional_retire_tokens,
+        Some(target),
+        false,
+        None,
+    )
+}
+
+#[cfg(test)]
+static FAIL_NEXT_INDEX_SAVE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) struct FailNextIndexSaveGuard {
+    pair_key: String,
+}
+
+#[cfg(test)]
+impl Drop for FailNextIndexSaveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = FAIL_NEXT_INDEX_SAVE.lock() {
+            map.remove(&self.pair_key);
+        }
+    }
+}
+
+/// Inject one failure at the `save_sync_index_with_intents` boundary scoped to
+/// `(local_path, remote_path)`, so callers (`drop_baseline_for`) exercise real
+/// error propagation without interfering with unrelated parallel tests
+/// (7AOzFj).
+#[cfg(test)]
+pub(crate) fn fail_next_sync_index_save_for_test(
+    local_path: &str,
+    remote_path: &str,
+    message: &str,
+) -> FailNextIndexSaveGuard {
+    let pair_key = index_filename(local_path, remote_path);
+    if let Ok(mut map) = FAIL_NEXT_INDEX_SAVE.lock() {
+        map.insert(pair_key.clone(), message.to_string());
+    }
+    FailNextIndexSaveGuard { pair_key }
+}
+
+pub fn save_sync_index_with_intents(index: &SyncIndex, tokens: &[String]) -> Result<(), String> {
+    save_sync_index_with_intents_checked(index, tokens, &[], None)
+}
+
+/// Why a publication is refused when another run published in between.
+pub(crate) const INDEX_CHANGED: &str = "Sync index changed since this run read it; compare again";
+
+/// Whether the index stored at `path` is still the one dated `read`; None is
+/// that nothing was stored, and nothing still is.
+fn is_dated(path: &Path, read: Option<DateTime<Utc>>) -> Result<bool, String> {
+    Ok(read_sync_index_file(path)?.map(|now| now.last_sync) == read)
+}
+
+/// Whether no other run published the index of the same folders since `index`
+/// was read, as [`save_sync_index_if_unchanged`] asks before it writes.
+pub(crate) fn sync_index_is_as_read(index: &SyncIndex) -> Result<bool, String> {
+    let path = sync_index_dir()?.join(index_filename(&index.local_path, &index.remote_path));
+    is_dated(&path, index.stored_date)
+}
+
+/// [`save_sync_index`], unless another run published the index of the same
+/// folders since `index` was read: then nothing is written, and it returns
+/// false. Two processes (the app, the CLI) can run a cycle of the same pair at
+/// once. A publisher dates its index, this one too, and `index` has the date the
+/// file had (`stored_date`); one that only drops a baseline does not, and is what
+/// [`refuse_a_stale_publication`] sees. For a save before the transfers, which
+/// would put an older baseline over the newer one without having synced
+/// anything.
+pub(crate) fn save_sync_index_if_unchanged(index: &mut SyncIndex) -> Result<bool, String> {
+    index.last_sync = Utc::now();
+    match save_sync_index_read_at(index, &[], &[], index.stored_date, None) {
+        Err(e) if e == INDEX_CHANGED => Ok(false),
+        saved => {
+            saved?;
+            index.stored_date = Some(index.last_sync);
+            Ok(true)
+        }
+    }
+}
+
+/// [`save_sync_index_with_intents_checked`], refused with [`INDEX_CHANGED`]
+/// unless the stored index is still the one dated `read`, the one the run
+/// started from. `index` has a date of its own, for the other runs to see.
+pub(crate) fn save_sync_index_read_at(
+    index: &SyncIndex,
+    tokens: &[String],
+    conditional_retire_tokens: &[String],
+    read: Option<DateTime<Utc>>,
+    pre_commit_check: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<(), String> {
     let path = sync_index_dir()?.join(index_filename(&index.local_path, &index.remote_path));
-    save_index_with_trust_in(
+    let dated = std::cell::Cell::new(false);
+    let check = || {
+        // Called again after the write, when the file holds `index` itself.
+        if !dated.replace(true) && !is_dated(&path, read)? {
+            return Err(INDEX_CHANGED.to_string());
+        }
+        pre_commit_check.map_or(Ok(()), |check| check())
+    };
+    save_sync_index_with_intents_checked(index, tokens, conditional_retire_tokens, Some(&check))
+}
+
+/// Add to the stored index of `ours`' folders the uploads that never settled
+/// (`unsent`), and change nothing else in it. For a run whose own index was
+/// refused with [`INDEX_CHANGED`]: without them the next run would take the last
+/// send, possibly torn, for the newer copy. An index that does not serve this
+/// profile or `dav` folder is left alone: this run's next one does not read it.
+pub(crate) fn add_unsent_to_stored_index(
+    ours: &SyncIndex,
+    unsent: HashMap<String, SyncIndexEntry>,
+    dav_folder: Option<&DavFolderTarget>,
+) -> Result<(), String> {
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    let path = sync_index_dir()?.join(index_filename(&ours.local_path, &ours.remote_path));
+    let mut conn = intent_connection()?;
+    // The reservation every publisher holds: nobody writes between the read
+    // and the write.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut index = match read_sync_index_file(&path)? {
+        Some(index) => index,
+        None => {
+            let mut index = SyncIndex::new(ours.local_path.clone(), ours.remote_path.clone());
+            index.profile_id = ours.profile_id.clone();
+            index.dav_folder = ours.dav_folder.clone();
+            index
+        }
+    };
+    if !history_serves(index.profile_id.as_deref(), ours.profile_id.as_deref())
+        || !history_serves_dav_folder(index.dav_folder.as_deref(), dav_folder)
+    {
+        return Ok(());
+    }
+    // As in every other save: a key only the migration vouches for is not
+    // written back as a baseline.
+    let unverified = std::mem::take(&mut index.unverified_keys);
+    index.files.retain(|key, _| !unverified.contains(key));
+    index
+        .cloud_receipts
+        .retain(|key, _| !unverified.contains(key));
+    index.withheld_keys.retain(|key| !unverified.contains(key));
+    for (key, entry) in unsent {
+        index.cloud_receipts.remove(&key);
+        index.files.insert(key, entry);
+    }
+    index.last_sync = Utc::now();
+    atomic_write(&path, &index_file_bytes(index)?)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Like [`save_sync_index_with_intents`], with optional
+/// `conditional_retire_tokens` (observed alias/legacy fence tokens retired only
+/// if still current; 7Aa1QT) and an optional `pre_commit_check` executed inside
+/// the immediate SQLite transaction before AND after writing the index file
+/// (used to revalidate `LocalRootIdentity` across publication; 7AaEWT, 7AaEWY,
+/// 7Aa1Qz).
+pub fn save_sync_index_with_intents_checked(
+    index: &SyncIndex,
+    tokens: &[String],
+    conditional_retire_tokens: &[String],
+    pre_commit_check: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let pair_key = index_filename(&index.local_path, &index.remote_path);
+        if let Some(err) = FAIL_NEXT_INDEX_SAVE
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&pair_key))
+        {
+            return Err(err);
+        }
+    }
+    let path = sync_index_dir()?.join(index_filename(&index.local_path, &index.remote_path));
+    save_index_with_trust_and_fence_in(
         &mut intent_connection()?,
         &path,
         index,
         tokens,
-        Some(target),
+        conditional_retire_tokens,
+        None,
+        false,
+        pre_commit_check,
     )
 }
 
-pub fn save_sync_index_with_intents(index: &SyncIndex, tokens: &[String]) -> Result<(), String> {
+/// Atomically persist an updated sync index (e.g. dropping a KeepBoth baseline)
+/// while keeping the pre-created recovery fence tokens active (`active = 1`)
+/// and recording the retirement tick so stale writers cannot restore the
+/// dropped baseline (7AYfRC).
+pub fn save_sync_index_keeping_active_fences(
+    index: &SyncIndex,
+    tokens: &[String],
+) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let pair_key = index_filename(&index.local_path, &index.remote_path);
+        if let Some(err) = FAIL_NEXT_INDEX_SAVE
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&pair_key))
+        {
+            return Err(err);
+        }
+    }
     let path = sync_index_dir()?.join(index_filename(&index.local_path, &index.remote_path));
-    save_index_with_intents_in(&mut intent_connection()?, &path, index, tokens)
+    save_index_with_trust_and_fence_in(
+        &mut intent_connection()?,
+        &path,
+        index,
+        tokens,
+        &[],
+        None,
+        true,
+        None,
+    )
 }
 
 /// Bytes at stake for one classified path: the larger side, directories zero.
@@ -4465,7 +6224,23 @@ fn current_pair_converged(local: &FileInfo, remote: &FileInfo, options: &Compare
             .is_some_and(|(l, r)| l.timestamp() == r.timestamp())
 }
 
-fn nfc_path(path: &str) -> String {
+/// Whether both sides changed since `cached` to one and the same file. An
+/// upload that never settled is not such a file, however equal it looks.
+fn converged_since(
+    local: &FileInfo,
+    remote: &FileInfo,
+    cached: &SyncIndexEntry,
+    options: &CompareOptions,
+) -> bool {
+    !local.is_dir
+        && !remote.is_dir
+        && cached.modified != Some(UNSETTLED_BASELINE)
+        && (local_changed_since(local, cached, options.compare_size)
+            || remote_changed_since(remote, cached, options))
+        && current_pair_converged(local, remote, options)
+}
+
+pub(crate) fn nfc_path(path: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     path.nfc().collect()
 }
@@ -4716,9 +6491,12 @@ mod remote_projection_tests {
         loaded.files.insert("a.txt".to_string(), file());
         loaded.pending_recovery_keys.insert("a.txt".to_string());
         loaded.read_seq = Some(41);
+        loaded.stored_date = Some(loaded.last_sync);
+        let stored_date = loaded.stored_date;
         let view = super::recovery_only_view(loaded).expect("a pending recovery");
         assert!(view.files.is_empty());
         assert_eq!(view.read_seq, Some(41));
+        assert_eq!(view.stored_date, stored_date);
         assert_eq!(view.profile_id.as_deref(), Some("p"));
         let keys = std::collections::HashSet::from(["a.txt".to_string()]);
         assert_eq!(view.pending_recovery_keys, keys);
@@ -4944,6 +6722,7 @@ pub fn classify_with_summary(
 ) -> CompareReport {
     let mut results = Vec::new();
     let mut mirrored = Vec::new();
+    let mut identical_local_files = Vec::new();
     let mut summary = CompareSummary {
         examined_count: 0,
         identical_count: 0,
@@ -4955,21 +6734,26 @@ pub fn classify_with_summary(
     let pairs = crate::sync_names::pair_paths(&local_files, &remote_files);
     let excludes = options.excludes_or_everything();
     let index_by_nfc = index.map(index_keys_by_nfc);
-    let mut recovery_paths = std::collections::HashSet::new();
+    let mut recovery_exact: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut recovery_by_nfc: HashMap<String, Vec<&str>> = HashMap::new();
     if let Some(index) = index {
         // Not every unverified key: one the separator migration rewrote has
         // no interrupted writer behind it, and its equal pair may converge.
         // A key a caller has since taken out of `unverified_keys` is no
-        // longer held either.
+        // longer held either. Retain exact spellings WITHOUT blindly expanding
+        // through stored `remote_spellings` (which may be stale once both
+        // spellings exist as independent pairs; 7AYfRH, review 6213921265
+        // sync.rs:5206).
         for key in index
             .pending_recovery_keys
             .iter()
             .filter(|key| index.unverified_keys.contains(*key))
         {
-            recovery_paths.insert(nfc_path(key));
-            if let Some(remote) = index.remote_spellings.get(key) {
-                recovery_paths.insert(nfc_path(remote));
-            }
+            recovery_exact.insert(key.as_str());
+            recovery_by_nfc
+                .entry(nfc_path(key))
+                .or_default()
+                .push(key.as_str());
         }
     }
     let local_prefixes = inventory_prefixes(&local_files);
@@ -5095,11 +6879,7 @@ pub fn classify_with_summary(
                 // same-size local edit, and the remote change would then
                 // overwrite it.
                 let local_changed = local_changed_since(l, cached, options.compare_size);
-                let remote_changed = (options.compare_size && r.size != cached.size)
-                    || (r.modified.is_some()
-                        && cached.modified.is_some()
-                        && !timestamps_equal(r.modified, cached.modified, options.modify_window)
-                        && !stamped_by_our_upload(r.modified, cached.modified, cached.uploaded_at));
+                let remote_changed = remote_changed_since(r, cached, options);
 
                 if local_changed && remote_changed {
                     // Both sides changed since last sync → true conflict
@@ -5122,12 +6902,69 @@ pub fn classify_with_summary(
         // An interrupted writer may still be alive. Equal scan metadata alone
         // cannot retire its generation. Expose a conflict requiring an explicit
         // verified transfer, rather than silently hiding a fence forever.
+        // Match by exact spelling first, and fall back to NFC only when no
+        // other current file owns the fenced spelling (genuine alias, not an
+        // independent Unicode twin, 7AYfRH, 7AaEWr). Collect the exact matched
+        // recovery key(s) onto the row so verified writeback retires only what
+        // this pair actually owned (including one-sided alias recovery downloads).
+        let mut matched_recovery_keys: Vec<String> = Vec::new();
+        let mut push_recovery_key = |k: &str| {
+            if !matched_recovery_keys.iter().any(|existing| existing == k) {
+                matched_recovery_keys.push(k.to_string());
+            }
+        };
+        if !is_dir && !pair.blocked {
+            if recovery_exact.contains(path.as_str()) {
+                push_recovery_key(&path);
+            }
+            if recovery_exact.contains(pair.remote_path.as_str()) {
+                push_recovery_key(&pair.remote_path);
+            }
+            // Genuine-alias mapping: only extend via stored `remote_spellings`
+            // when this pair currently owns BOTH spellings (review 6213921265,
+            // sync.rs:5206).
+            if let Some(idx) = index {
+                if idx.remote_spellings.get(&path).map(String::as_str)
+                    == Some(pair.remote_path.as_str())
+                {
+                    if recovery_exact.contains(path.as_str()) {
+                        push_recovery_key(&path);
+                    }
+                    if recovery_exact.contains(pair.remote_path.as_str()) {
+                        push_recovery_key(&pair.remote_path);
+                    }
+                }
+            }
+            for nfc_key in [nfc_path(&path), nfc_path(&pair.remote_path)] {
+                if let Some(keys) = recovery_by_nfc.get(&nfc_key) {
+                    for k in keys {
+                        if !alias_has_other_owner(k, &path, &local_prefixes)
+                            && !alias_has_other_owner(k, &pair.remote_path, &remote_prefixes)
+                        {
+                            push_recovery_key(k);
+                        }
+                    }
+                }
+            }
+        }
+        let matched_recovery_tokens: Vec<String> = if let Some(idx) = index {
+            let mut toks: Vec<String> = Vec::new();
+            for k in &matched_recovery_keys {
+                if let Some(tok) = idx.pending_recovery_tokens.get(k) {
+                    if !toks.iter().any(|existing| existing == tok) {
+                        toks.push(tok.clone());
+                    }
+                }
+            }
+            toks
+        } else {
+            Vec::new()
+        };
         let recovery_required = !is_dir
             && !pair.blocked
             && local.is_some()
             && remote.is_some()
-            && (recovery_paths.contains(&nfc_path(&path))
-                || recovery_paths.contains(&nfc_path(&pair.remote_path)));
+            && !matched_recovery_keys.is_empty();
         let status = if recovery_required {
             SyncStatus::Conflict
         } else {
@@ -5139,11 +6976,38 @@ pub fn classify_with_summary(
         // means the OTHER side intentionally deleted it.
         // History only (an index with no target, see `history_only_keys`)
         // detects changes but grants no deletion.
-        let previously_synced = baseline_key
-            .is_some_and(|key| index.is_none_or(|index| !index.history_only_keys.contains(key)));
+        // Also withhold deletion authority whenever an active recovery fence
+        // matched this one-sided row so an interrupted alias transfer copies
+        // rather than deleting the surviving side (7Abf1T).
+        // Gone from one side, the copy left may hold edits the other side never
+        // had: when it changed since the baseline, by the rules read above for
+        // a file on both sides, or when the baseline is an upload that never
+        // settled. A two-way sync copies it, a one-way one leaves it where it
+        // is. A folder's date is not content.
+        let holds_unsent_edits = |entry: &SyncIndexEntry| {
+            let changed = match (local, remote) {
+                (Some(l), None) => local_changed_since(l, entry, options.compare_size),
+                (None, Some(r)) => remote_changed_since(r, entry, options),
+                _ => return false,
+            };
+            !is_dir && (changed || entry.modified == Some(UNSETTLED_BASELINE))
+        };
+        let previously_synced = matched_recovery_keys.is_empty()
+            && baseline_key.is_some_and(|key| {
+                index.is_none_or(|index| {
+                    !index.history_only_keys.contains(key)
+                        && !index.files.get(key).is_some_and(holds_unsent_edits)
+                })
+            });
 
         // Read before the push below moves `status` into the row.
         let is_identical = status == SyncStatus::Identical;
+        let has_new_version = is_identical
+            && index
+                .zip(baseline_key)
+                .and_then(|(index, key)| index.files.get(key))
+                .zip(local.zip(remote))
+                .is_some_and(|(entry, (l, r))| converged_since(l, r, entry, options));
 
         if !is_identical || is_dir {
             let sync_reason = if recovery_required {
@@ -5163,24 +7027,37 @@ pub fn classify_with_summary(
                 sync_reason,
                 previously_synced,
                 baseline_key: baseline_key.map(str::to_string),
+                recovery_fence_keys: matched_recovery_keys,
+                recovery_fence_tokens: matched_recovery_tokens,
             });
-        } else if !pair.blocked && pair.local_path != pair.remote_path {
-            // Same file, two spellings. Omitting it from the rows is what
-            // keeps Compare quiet. The baseline still has to learn the remote
-            // spelling, or a later edit stats a path that was never written.
-            mirrored.push(FileComparison {
-                local_relative_path: Some(pair.local_path),
-                remote_relative_path: Some(pair.remote_path),
-                name_match_blocked: false,
-                relative_path: path,
-                status,
-                local_info: local.cloned(),
-                remote_info: remote.cloned(),
-                is_dir: false,
-                sync_reason: String::new(),
-                previously_synced,
-                baseline_key: baseline_key.map(str::to_string),
-            });
+        } else {
+            if options.collect_identical_files && !pair.blocked {
+                if let Some(local_info) = local {
+                    identical_local_files.push((pair.local_path.clone(), local_info.clone()));
+                }
+            }
+            if !pair.blocked && (pair.local_path != pair.remote_path || has_new_version) {
+                // Same file, under two spellings or in a version the baseline does
+                // not have. Omitting it from the rows is what keeps Compare quiet.
+                // The baseline still has to learn the remote spelling, or a later
+                // edit stats a path that was never written, and the version, or a
+                // later deletion reads the copy left as edited.
+                mirrored.push(FileComparison {
+                    local_relative_path: Some(pair.local_path),
+                    remote_relative_path: Some(pair.remote_path),
+                    name_match_blocked: false,
+                    relative_path: path,
+                    status,
+                    local_info: local.cloned(),
+                    remote_info: remote.cloned(),
+                    is_dir: false,
+                    sync_reason: String::new(),
+                    previously_synced,
+                    baseline_key: baseline_key.map(str::to_string),
+                    recovery_fence_keys: Vec::new(),
+                    recovery_fence_tokens: Vec::new(),
+                });
+            }
         }
 
         // The counts travel while the identical rows do not: this is the only
@@ -5200,6 +7077,8 @@ pub fn classify_with_summary(
         summary,
         modify_window: options.modify_window,
         mirrored,
+        left_out: Vec::new(),
+        identical_local_files,
     }
 }
 
@@ -5214,6 +7093,20 @@ pub fn local_changed_since(local: &FileInfo, cached: &SyncIndexEntry, compare_si
         || (local.modified.is_some()
             && cached.modified.is_some()
             && !timestamps_equal(local.modified, cached.modified, ModifyWindow::LOCAL))
+}
+
+/// Whether the remote file changed since the baseline `cached` recorded it:
+/// the rule [`classify_with_summary`] reads the remote side with.
+fn remote_changed_since(
+    remote: &FileInfo,
+    cached: &SyncIndexEntry,
+    options: &CompareOptions,
+) -> bool {
+    (options.compare_size && remote.size != cached.size)
+        || (remote.modified.is_some()
+            && cached.modified.is_some()
+            && !timestamps_equal(remote.modified, cached.modified, options.modify_window)
+            && !stamped_by_our_upload(remote.modified, cached.modified, cached.uploaded_at))
 }
 
 /// Whether a remote date that differs from the baseline is the one the server
@@ -5838,8 +7731,13 @@ fn ipc_error_parts(command: &str, error: &IpcError) -> (String, String) {
             // Classified as the page reads it, with its colon: the bare word
             // is no refusal (`is_target_changed_text`), and would be read as
             // a generic, retryable failure.
-            let info = classify_sync_error(&format!("{marker}: "), None);
+            let info = if *marker == crate::providers::seen_local::MARKER {
+                classify_sync_error(crate::providers::seen_local::CHANGED, None)
+            } else {
+                classify_sync_error(&format!("{marker}: "), None)
+            };
             let human = match *marker {
+                crate::providers::seen_local::MARKER => crate::providers::seen_local::CHANGED,
                 "CONNECTION_CHANGED" => "The connection changed; reconnect and compare again",
                 _ => kind_message(&info.kind),
             };
@@ -5951,6 +7849,16 @@ pub fn classify_sync_error(raw: &str, file_path: Option<&str>) -> SyncErrorInfo 
     if crate::providers::types::is_target_changed_text(raw) {
         return SyncErrorInfo {
             kind: SyncErrorKind::Auth,
+            message: raw.to_string(),
+            retryable: false,
+            file_path: file_path.map(|s| s.to_string()),
+        };
+    }
+    // The saved file stays until a new comparison: the same download is refused
+    // again.
+    if raw.contains(crate::providers::seen_local::CHANGED) {
+        return SyncErrorInfo {
+            kind: SyncErrorKind::Unknown,
             message: raw.to_string(),
             retryable: false,
             file_path: file_path.map(|s| s.to_string()),
@@ -6369,6 +8277,11 @@ pub enum JournalEntryStatus {
 pub struct SyncJournalEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent_token: Option<String>,
+    /// Observed recovery/legacy fence tokens owned by this entry that should
+    /// be conditionally retired (`WHERE pair=?1 AND token=?2`) when this
+    /// entry's verified transfer publishes its index baseline (7Aa1Qx, 7Aa1RE).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_fence_tokens: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_key: Option<String>,
@@ -6406,6 +8319,11 @@ pub struct SyncJournalEntry {
     /// When an upload ended, for the same reason: the index dates it with this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploaded_at: Option<String>,
+    /// What the comparison saw where this entry writes on this computer: a
+    /// resumed run has no comparison, and keeps a file saved since that one.
+    /// No size: no file. Absent (older journals): the comparison is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_destination: Option<crate::providers::seen_local::SeenLocalParam>,
 }
 
 /// Persistent transfer journal for checkpoint/resume
@@ -6446,6 +8364,10 @@ pub struct SyncJournal {
     pub remote_dirs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_dirs: Option<Vec<String>>,
+    /// What the comparison left out ([`CompareReport::left_out`]): a resumed
+    /// run has no comparison, and names it in its result all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<Vec<String>>,
     /// Sync direction
     pub direction: CompareDirection,
     /// Retry policy used
@@ -6484,6 +8406,7 @@ impl SyncJournal {
             ec_max_file_size: None,
             remote_dirs: None,
             local_dirs: None,
+            left_out: None,
             direction,
             retry_policy,
             verify_policy,
@@ -7016,26 +8939,6 @@ pub struct MultiPathConfig {
     pub parallel_pairs: bool,
 }
 
-/// Load multi-path config from disk
-pub fn load_multi_path_config() -> MultiPathConfig {
-    load_multi_path_config_unlocked()
-}
-
-fn load_multi_path_config_unlocked() -> MultiPathConfig {
-    let Some(dir) = crate::portable::aeroftp_data_root() else {
-        return MultiPathConfig::default();
-    };
-    let path = dir.join("multi_path.json");
-    if path.exists() {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        MultiPathConfig::default()
-    }
-}
-
 /// Strict load for the write path at an explicit location: a missing file
 /// is the default, a file that exists but cannot be read or parsed is an
 /// error, so a mutator never treats it as empty and overwrites what it
@@ -7406,11 +9309,135 @@ fn shell_quote_bash(s: &str) -> String {
     format!("'{}'", escaped)
 }
 
-/// Escape a string so it can be safely placed inside a PowerShell single-quoted literal.
+/// A string as a PowerShell expression that evaluates to it, in printable
+/// ASCII only.
+///
+/// A printable ASCII string is a single-quoted literal, as it always was
+/// (`'it''s'`). Any other character is written outside the literal, as
+/// `[char]::ConvertFromUtf32(0x...)`, and the parts are joined with `+`
+/// inside parentheses, which also works as a command argument. Inside the
+/// literal it could close it, and what followed ran as code when the script
+/// did. PowerShell closes a single-quoted literal on the typographic quotes
+/// U+2018 to U+201B as on `'`. And Windows PowerShell 5.1 reads a script
+/// with no byte order mark as Windows-1252, where a byte of the UTF-8 of an
+/// ordinary letter is such a quote: `ё` is `D1 91`, and `0x91` is U+2018.
+/// No literal keeps a byte that a code page can turn into a quote (the
+/// comments may, where a quote closes nothing), and the shebang line stays
+/// the first bytes.
 fn shell_quote_pwsh(s: &str) -> String {
-    // PowerShell single-quote rule: a literal ' is written as ''.
-    let escaped = s.replace('\'', "''");
-    format!("'{}'", escaped)
+    let mut parts: Vec<String> = Vec::new();
+    let mut literal = String::new();
+    for c in s.chars() {
+        if (' '..='~').contains(&c) {
+            if c == '\'' {
+                literal.push('\'');
+            }
+            literal.push(c);
+        } else {
+            if !literal.is_empty() {
+                parts.push(format!("'{}'", std::mem::take(&mut literal)));
+            }
+            parts.push(format!("[char]::ConvertFromUtf32(0x{:X})", u32::from(c)));
+        }
+    }
+    if parts.is_empty() {
+        return format!("'{literal}'");
+    }
+    if !literal.is_empty() {
+        parts.push(format!("'{literal}'"));
+    }
+    // `ConvertFromUtf32` returns a string, so `+` joins whichever part
+    // comes first.
+    format!("({})", parts.join(" + "))
+}
+
+/// A name or a description as the text of one `#` comment line. A comment
+/// ends at the end of its line, and PowerShell ends a line at a bare CR as
+/// at a LF: a CR used to stay, and what followed it ran as code. Every
+/// control character and line or paragraph separator becomes a space.
+fn script_comment_text(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// What a PowerShell script holding a value Windows PowerShell 5.1 does not
+/// pass as written runs first: it stops on a PowerShell older than 7.3, and
+/// has the newer ones pass every native argument as written.
+const PWSH_STANDARD_ARGUMENT_PASSING: &str = "if ($PSVersionTable.PSVersion.Major -lt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -lt 3)) {\n    throw 'This script passes a value that Windows PowerShell 5.1 does not pass to aeroftp-cli as written: run it with PowerShell 7.3 or later (pwsh).'\n}\n$PSNativeCommandArgumentPassing = 'Standard'\n\n";
+
+/// `value` as one argument of a native command in a PowerShell script.
+///
+/// PowerShell on Unix expands an argument that is not a quoted string as a
+/// wildcard (`*`, `?`, `[`) when it matches files in the working directory,
+/// and a leading `~` as the home folder; a variable or a parenthesized
+/// expression counts as not quoted. A printable ASCII value is its
+/// single-quoted literal, as before; any other value is bound to `var` in
+/// `assignments` and passed as `"$var"`, a quoted string.
+fn pwsh_native_arg(value: &str, var: &str, assignments: &mut String) -> String {
+    let quoted = shell_quote_pwsh(value);
+    if quoted.starts_with('\'') {
+        return quoted;
+    }
+    assignments.push_str(&format!("${var} = {quoted}\n"));
+    format!("\"${var}\"")
+}
+
+/// Whether PowerShell's tokenizer would take the `#` comment line `line` for
+/// the start of a signature block, after which the script does not run: it
+/// lowercases the comment, drops its whitespace, and takes a text of 14 to 34
+/// characters within an edit distance of 10 of `sig#beginsignatureblock\n`.
+/// Checked with and without the leading `#`, and one step wider each way.
+fn pwsh_reads_as_signature_start(line: &str) -> bool {
+    const BEGIN: &str = "sig#beginsignatureblock\n";
+    let text: Vec<char> = line
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        // .NET's `ToLowerInvariant` maps one char to one: `İ` is `i`, where
+        // Rust's `to_lowercase` adds a combining dot.
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let target: Vec<char> = BEGIN.chars().collect();
+    let distance = |a: &[char]| {
+        let mut row: Vec<usize> = (0..=target.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, cb) in target.iter().enumerate() {
+                let cur = row[j + 1];
+                row[j + 1] = (prev + usize::from(ca != cb)).min(row[j] + 1).min(cur + 1);
+                prev = cur;
+            }
+        }
+        row[target.len()]
+    };
+    let close = |a: &[char]| (13..=35).contains(&a.len()) && distance(a) < 11;
+    close(&text) || text.strip_prefix(&['#']).is_some_and(close)
+}
+
+/// A header comment of a PowerShell script that shows `text` after `label`.
+/// When PowerShell would read that comment as the start of a signature block
+/// and refuse to run the script, the text is kept after a longer fixed
+/// prefix, which takes the line out of the marker's reach (the tokenizer
+/// matches a comment of at most 34 characters); only if that still read as
+/// one would the comment name the metadata line instead.
+fn pwsh_header_comment(label: &str, text: &str) -> String {
+    let shown = script_comment_text(text);
+    let line = format!("# {label}: {shown}");
+    if !pwsh_reads_as_signature_start(&line) {
+        return format!("{line}\n");
+    }
+    let kept = format!("# {label} (shown as written): {shown}");
+    if !pwsh_reads_as_signature_start(&kept) {
+        return format!("{kept}\n");
+    }
+    format!("# {label}: (see the AEROFTP-META line)\n")
 }
 
 fn direction_cli_value(direction: CompareDirection) -> &'static str {
@@ -7455,6 +9482,26 @@ pub fn export_sync_script(opts: SyncScriptExportOptions<'_>) -> Result<String, S
         format,
     } = opts;
     let (max_retries, retries_sleep) = retry_overrides(&profile.retry_policy);
+    // A command line is a C string: a NUL ends the argument there, so the CLI
+    // would get the text before it, another folder, in either shell.
+    let arguments = [
+        ("profile name", profile_display_name),
+        ("local folder", local_path),
+        ("remote folder", remote_path),
+    ]
+    .into_iter()
+    .chain(
+        exclude_patterns
+            .iter()
+            .map(|p| ("exclude pattern", p.as_str())),
+    );
+    for (what, value) in arguments {
+        if value.contains('\0') {
+            return Err(format!(
+                "the {what} holds a NUL character, which no command line can carry, so the script would pass only the text before it; change it"
+            ));
+        }
+    }
 
     let meta = SyncScriptMeta {
         schema: SYNC_SCRIPT_SCHEMA,
@@ -7471,7 +9518,14 @@ pub fn export_sync_script(opts: SyncScriptExportOptions<'_>) -> Result<String, S
         retries_sleep: retries_sleep.clone(),
         backup_dir: backup_dir.map(str::to_string),
     };
-    let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
+    // The metadata line is a comment too. JSON escapes CR and LF in a
+    // string, but leaves NEL and the line and paragraph separators as they
+    // are: they are escaped here, which still reads back as the same string.
+    let meta_json = serde_json::to_string(&meta)
+        .map_err(|e| e.to_string())?
+        .replace('\u{0085}', "\\u0085")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
 
     let generated_at = Utc::now().to_rfc3339();
     let direction = direction_cli_value(profile.direction);
@@ -7485,18 +9539,18 @@ pub fn export_sync_script(opts: SyncScriptExportOptions<'_>) -> Result<String, S
             if !template_name.is_empty() {
                 out.push_str(&format!(
                     "# Template: {}\n",
-                    template_name.replace('\n', " ")
+                    script_comment_text(template_name)
                 ));
             }
             if !template_description.is_empty() {
                 out.push_str(&format!(
                     "# Description: {}\n",
-                    template_description.replace('\n', " ")
+                    script_comment_text(template_description)
                 ));
             }
             out.push_str(&format!(
                 "# Profile: {}\n",
-                profile_display_name.replace('\n', " ")
+                script_comment_text(profile_display_name)
             ));
             out.push_str("# Re-import via AeroSync > Templates > Import.\n");
             out.push_str(&format!("# {}{}\n", SYNC_SCRIPT_META_PREFIX, meta_json));
@@ -7541,65 +9595,110 @@ pub fn export_sync_script(opts: SyncScriptExportOptions<'_>) -> Result<String, S
             }
         }
         SyncScriptFormat::PowerShell => {
+            // Windows PowerShell 5.1 passes native arguments the legacy way:
+            // it drops a `"` inside a value (the CLI gets `/reports/Q1` for
+            // `/reports/"Q1"`), drops an empty value (the next argument takes
+            // its place), and wraps a value holding a space in `"` without
+            // doubling a trailing `\`, which then escapes the closing quote.
+            // PowerShell 7.3 and later pass each of them as written with
+            // `$PSNativeCommandArgumentPassing = 'Standard'`, so a script
+            // with such a value sets it and stops on an older PowerShell
+            // before it runs anything.
+            let native = [
+                ("profile name", profile_display_name),
+                ("local folder", local_path),
+                ("remote folder", remote_path),
+            ]
+            .into_iter()
+            .chain(
+                exclude_patterns
+                    .iter()
+                    .map(|p| ("exclude pattern", p.as_str())),
+            );
+            let mut legacy_drops = None;
+            for (what, value) in native {
+                // `--%` is the stop-parsing marker to the native binder of
+                // PowerShell 7.4 and later even when quoted, so the CLI never
+                // gets it, whatever the argument passing.
+                if value == "--%" {
+                    return Err(format!(
+                        "the {what} is `--%`, which PowerShell does not pass to aeroftp-cli as an argument, so the script would read the next argument in its place; export it as a shell script or change it"
+                    ));
+                }
+                let drops = if value.contains('"') {
+                    Some("holds a double quote")
+                } else if value.is_empty() {
+                    Some("is empty")
+                } else if value.ends_with('\\') && value.chars().any(char::is_whitespace) {
+                    Some("holds a space and ends with a backslash")
+                } else {
+                    None
+                };
+                if let Some(how) = drops {
+                    legacy_drops.get_or_insert(format!("the {what} {how}"));
+                }
+            }
             out.push_str("#!/usr/bin/env pwsh\n");
             out.push_str("# AeroFTP sync script (auto-generated)\n");
             out.push_str(&format!("# Generated: {}\n", generated_at));
             if !template_name.is_empty() {
-                out.push_str(&format!(
-                    "# Template: {}\n",
-                    template_name.replace('\n', " ")
-                ));
+                out.push_str(&pwsh_header_comment("Template", template_name));
             }
             if !template_description.is_empty() {
-                out.push_str(&format!(
-                    "# Description: {}\n",
-                    template_description.replace('\n', " ")
-                ));
+                out.push_str(&pwsh_header_comment("Description", template_description));
             }
-            out.push_str(&format!(
-                "# Profile: {}\n",
-                profile_display_name.replace('\n', " ")
-            ));
+            out.push_str(&pwsh_header_comment("Profile", profile_display_name));
             out.push_str("# Re-import via AeroSync > Templates > Import.\n");
             out.push_str(&format!("# {}{}\n", SYNC_SCRIPT_META_PREFIX, meta_json));
             out.push_str("$ErrorActionPreference = 'Stop'\n\n");
+            if let Some(why) = legacy_drops {
+                out.push_str(&pwsh_header_comment(
+                    "Needs PowerShell 7.3 or later",
+                    &format!("{why}, which Windows PowerShell 5.1 does not pass to aeroftp-cli as written"),
+                ));
+                out.push_str(PWSH_STANDARD_ARGUMENT_PASSING);
+            }
             out.push_str(&format!(
                 "$Profile = {}\n",
                 shell_quote_pwsh(profile_display_name)
             ));
             out.push_str(&format!("$Local   = {}\n", shell_quote_pwsh(local_path)));
-            out.push_str(&format!("$Remote  = {}\n\n", shell_quote_pwsh(remote_path)));
-            out.push_str("aeroftp-cli sync `\n");
-            out.push_str("  --profile $Profile `\n");
-            out.push_str("  $Local `\n");
-            out.push_str("  $Remote `\n");
-            out.push_str(&format!("  --direction {} `\n", direction));
+            out.push_str(&format!("$Remote  = {}\n", shell_quote_pwsh(remote_path)));
+            // Every argument is a quoted string: see `pwsh_native_arg`.
+            let mut assignments = String::new();
+            let mut cmd = String::from("aeroftp-cli sync `\n");
+            cmd.push_str("  --profile \"$Profile\" `\n");
+            cmd.push_str("  \"$Local\" `\n");
+            cmd.push_str("  \"$Remote\" `\n");
+            cmd.push_str(&format!("  --direction {} `\n", direction));
             if profile.delete_orphans {
-                out.push_str("  --delete `\n");
-                out.push_str(&format!("  --max-delete {} `\n", UNATTENDED_MAX_DELETE));
+                cmd.push_str("  --delete `\n");
+                cmd.push_str(&format!("  --max-delete {} `\n", UNATTENDED_MAX_DELETE));
             }
             if profile.update_only && profile.direction != CompareDirection::Bidirectional {
-                out.push_str("  --update `\n");
+                cmd.push_str("  --update `\n");
                 if let Some(secs) = modify_window {
-                    out.push_str(&format!("  --modify-window {} `\n", secs));
+                    cmd.push_str(&format!("  --modify-window {} `\n", secs));
                 }
             }
-            for pattern in exclude_patterns {
-                out.push_str(&format!("  --exclude {} `\n", shell_quote_pwsh(pattern)));
+            for (n, pattern) in exclude_patterns.iter().enumerate() {
+                let arg = pwsh_native_arg(pattern, &format!("Exclude{}", n + 1), &mut assignments);
+                cmd.push_str(&format!("  --exclude {arg} `\n"));
             }
             if let Some(retries) = max_retries {
-                out.push_str(&format!("  --retries {} `\n", retries));
+                cmd.push_str(&format!("  --retries {} `\n", retries));
             }
             if let Some(sleep) = &retries_sleep {
-                out.push_str(&format!(
-                    "  --retries-sleep {} `\n",
-                    shell_quote_pwsh(sleep)
-                ));
+                let arg = pwsh_native_arg(sleep, "RetriesSleep", &mut assignments);
+                cmd.push_str(&format!("  --retries-sleep {arg} `\n"));
             }
-            if out.ends_with(" `\n") {
-                out.truncate(out.len() - 3);
-                out.push('\n');
+            if cmd.ends_with(" `\n") {
+                cmd.truncate(cmd.len() - 3);
+                cmd.push('\n');
             }
+            out.push_str(&assignments);
+            out.push('\n');
+            out.push_str(&cmd);
         }
     }
     Ok(out)
@@ -7827,6 +9926,992 @@ mod sync_script_tests {
     #[test]
     fn shell_quote_pwsh_doubles_apostrophe() {
         assert_eq!(shell_quote_pwsh("it's"), "'it''s'");
+    }
+
+    /// JSON leaves NEL, U+2028 and U+2029 raw in a string, and editors and
+    /// line-based tools may end a line at them: the metadata line of either
+    /// format carries them as JSON escapes, and the import reads the
+    /// original values back.
+    #[test]
+    fn the_metadata_line_escapes_every_line_end_and_reads_back_the_values() {
+        let profile = sample_profile();
+        let local = "C:\\proj\u{0085}a\u{2028}b\u{2029}c";
+        let remote = "/backups/\u{2028}x\u{0085}\u{2029}";
+        for format in [SyncScriptFormat::Bash, SyncScriptFormat::PowerShell] {
+            let script = export_sync_script(SyncScriptExportOptions {
+                profile: &profile,
+                profile_display_name: "My Server",
+                template_name: "t",
+                template_description: "",
+                local_path: local,
+                remote_path: remote,
+                exclude_patterns: &profile.exclude_patterns,
+                backup_dir: None,
+                modify_window: None,
+                format,
+            })
+            .unwrap();
+            let meta_line = script
+                .split('\n')
+                .find(|l| l.starts_with("# AEROFTP-META: "))
+                .expect("metadata line");
+            for (raw, escape) in [
+                ('\u{0085}', "\\u0085"),
+                ('\u{2028}', "\\u2028"),
+                ('\u{2029}', "\\u2029"),
+            ] {
+                assert!(!meta_line.contains(raw), "{format:?}: {meta_line:?}");
+                assert!(meta_line.contains(escape), "{format:?}: {meta_line:?}");
+            }
+            let meta = import_sync_script(&script).unwrap();
+            assert_eq!(meta.local_path, local, "{format:?}");
+            assert_eq!(meta.remote_path, remote, "{format:?}");
+        }
+    }
+
+    /// Every header field (template name, description, profile name) of
+    /// either format stays on its own comment line whatever line end or
+    /// separator it holds, and the script that follows is the one written.
+    #[test]
+    fn every_header_field_stays_one_comment_line_in_both_formats() {
+        let profile = sample_profile();
+        let breaks = ["\r", "\n", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"];
+        for format in [SyncScriptFormat::Bash, SyncScriptFormat::PowerShell] {
+            for field in 0..3 {
+                for brk in breaks {
+                    let text = format!("a{brk}echo pwned{brk}b");
+                    let pick = |n: usize, default: &'static str| {
+                        if n == field {
+                            text.clone()
+                        } else {
+                            default.to_string()
+                        }
+                    };
+                    let (template, description, name) =
+                        (pick(0, "t"), pick(1, "d"), pick(2, "My Server"));
+                    let script = export_sync_script(SyncScriptExportOptions {
+                        profile: &profile,
+                        profile_display_name: &name,
+                        template_name: &template,
+                        template_description: &description,
+                        local_path: "/l",
+                        remote_path: "/r",
+                        exclude_patterns: &[],
+                        backup_dir: None,
+                        modify_window: None,
+                        format,
+                    })
+                    .unwrap();
+                    // The header: every line up to the metadata line.
+                    let meta = script.find("# AEROFTP-META: ").expect("metadata line");
+                    let header = &script[..meta];
+                    assert!(
+                        !header.contains(['\r', '\u{0085}', '\u{2028}', '\u{2029}']),
+                        "{format:?} field {field} {brk:?}:\n{script}"
+                    );
+                    assert!(
+                        header.lines().all(|l| l.starts_with('#')),
+                        "{format:?} field {field} {brk:?}:\n{script}"
+                    );
+                    let label = ["# Template: ", "# Description: ", "# Profile: "][field];
+                    let shown = header
+                        .lines()
+                        .find(|l| l.starts_with(label))
+                        .unwrap_or_else(|| panic!("{format:?} {label}:\n{script}"));
+                    assert!(shown.contains("echo pwned"), "{shown:?}");
+                }
+            }
+        }
+    }
+
+    /// A header field that PowerShell's tokenizer would read as the start of
+    /// a signature block (it then refuses to run the script) is shown after a
+    /// longer prefix that the tokenizer does not match, so the template's
+    /// name and description stay visible in the script.
+    #[test]
+    fn a_header_field_never_reads_as_a_signature_block() {
+        assert!(pwsh_reads_as_signature_start(
+            "# SIG # Begin signature block"
+        ));
+        assert!(pwsh_reads_as_signature_start(
+            "# Profile: SIG # Begin signature block"
+        ));
+        assert!(pwsh_reads_as_signature_start(
+            "# Profile: S\u{130}G # Beg\u{130}n signature block"
+        ));
+        assert!(!pwsh_reads_as_signature_start("# Profile: My Server"));
+        assert!(!pwsh_reads_as_signature_start(
+            "# Profile: (see the AEROFTP-META line)"
+        ));
+        let profile = sample_profile();
+        for name in [
+            "SIG # Begin signature block",
+            "sig#beginsignatureblock",
+            "SIG # Begin signatur\u{7}e block",
+            "SIG # Begin signature",
+            "S\u{130}G # Beg\u{130}n signature block",
+        ] {
+            let script = export_sync_script(SyncScriptExportOptions {
+                profile: &profile,
+                profile_display_name: name,
+                template_name: name,
+                template_description: name,
+                local_path: "/l",
+                remote_path: "/r",
+                exclude_patterns: &[],
+                backup_dir: None,
+                modify_window: None,
+                format: SyncScriptFormat::PowerShell,
+            })
+            .unwrap();
+            for line in script.lines().filter(|l| l.starts_with('#')) {
+                if line.starts_with("# AEROFTP-META: ") {
+                    continue;
+                }
+                assert!(!pwsh_reads_as_signature_start(line), "{line:?}");
+            }
+            // Each field keeps its text, plainly or after the longer prefix.
+            for label in ["Template", "Description", "Profile"] {
+                let text = script_comment_text(name);
+                let shown = [
+                    format!("# {label}: {text}"),
+                    format!("# {label} (shown as written): {text}"),
+                ];
+                assert!(
+                    script.lines().any(|l| shown.iter().any(|s| s == l)),
+                    "{label} {name:?}:\n{script}"
+                );
+            }
+            // The full marker itself goes the longer way, still shown.
+            if name == "SIG # Begin signature block" {
+                assert!(
+                    script.contains("# Template (shown as written): SIG # Begin signature block\n"),
+                    "{script}"
+                );
+            }
+            assert_eq!(import_sync_script(&script).unwrap().profile_name, name);
+            // Each PowerShell here runs the script to its command: one that
+            // read a header line as a signature block would stop before it.
+            for shell in powershells() {
+                let (args, _) = run_pwsh_script(shell, &script);
+                assert_eq!(
+                    args.first().map(String::as_str),
+                    Some("sync"),
+                    "{shell} {name:?}"
+                );
+            }
+        }
+    }
+
+    /// Windows PowerShell 5.1 drops a `"` inside a native argument and an
+    /// empty one, and lets the trailing `\` of a spaced value escape its
+    /// closing quote: a script holding such a value stops on a PowerShell
+    /// older than 7.3 and has the newer ones pass it as written, whichever
+    /// field carries it. `--%` has no PowerShell form at all.
+    #[test]
+    fn a_value_windows_powershell_drops_needs_powershell_7_3() {
+        let profile = sample_profile();
+        let export = |name: &str, local: &str, remote: &str, exclude: &[String], format| {
+            export_sync_script(SyncScriptExportOptions {
+                profile: &profile,
+                profile_display_name: name,
+                template_name: "",
+                template_description: "",
+                local_path: local,
+                remote_path: remote,
+                exclude_patterns: exclude,
+                backup_dir: None,
+                modify_window: None,
+                format,
+            })
+        };
+        let quoted = ["*.\"tmp\"".to_string()];
+        let spaced = ["My Docs\\".to_string()];
+        let empty = [String::new()];
+        for (name, local, remote, exclude, why) in [
+            (
+                "p\"x",
+                "/l",
+                "/r",
+                &[][..],
+                "the profile name holds a double quote",
+            ),
+            (
+                "p",
+                "/l/\"a\"",
+                "/r",
+                &[][..],
+                "the local folder holds a double quote",
+            ),
+            (
+                "p",
+                "/l",
+                "/reports/\"Q1\"",
+                &[][..],
+                "the remote folder holds a double quote",
+            ),
+            (
+                "p",
+                "/l",
+                "/r",
+                &quoted[..],
+                "the exclude pattern holds a double quote",
+            ),
+            (
+                "p",
+                "C:\\My Docs\\",
+                "/r",
+                &[][..],
+                "the local folder holds a space and ends with a backslash",
+            ),
+            (
+                "p",
+                "/l",
+                "/my docs\\",
+                &[][..],
+                "the remote folder holds a space and ends with a backslash",
+            ),
+            (
+                "my p\\",
+                "/l",
+                "/r",
+                &[][..],
+                "the profile name holds a space and ends with a backslash",
+            ),
+            (
+                "p",
+                "/l",
+                "/r",
+                &spaced[..],
+                "the exclude pattern holds a space and ends with a backslash",
+            ),
+            ("p", "/l", "/r", &empty[..], "the exclude pattern is empty"),
+            ("p", "/l", "", &[][..], "the remote folder is empty"),
+            ("", "/l", "/r", &[][..], "the profile name is empty"),
+        ] {
+            let script =
+                export(name, local, remote, exclude, SyncScriptFormat::PowerShell).unwrap();
+            assert!(
+                script.contains(&format!(
+                    "# Needs PowerShell 7.3 or later: {why}, which Windows PowerShell 5.1 does not pass to aeroftp-cli as written\n{PWSH_STANDARD_ARGUMENT_PASSING}"
+                )),
+                "{why}:\n{script}"
+            );
+            // The gate comes before the first value is bound or passed.
+            assert!(
+                script.find(PWSH_STANDARD_ARGUMENT_PASSING) < script.find("$Profile = "),
+                "{script}"
+            );
+            let meta = import_sync_script(&script).unwrap();
+            assert_eq!(
+                (
+                    meta.profile_name.as_str(),
+                    meta.local_path.as_str(),
+                    meta.remote_path.as_str(),
+                    &meta.exclude_patterns[..]
+                ),
+                (name, local, remote, exclude)
+            );
+        }
+        let marker = ["--%".to_string()];
+        for (name, local, remote, exclude, what) in [
+            ("p", "/l", "/r", &marker[..], "exclude pattern"),
+            ("--%", "/l", "/r", &[][..], "profile name"),
+            ("p", "--%", "/r", &[][..], "local folder"),
+        ] {
+            let err =
+                export(name, local, remote, exclude, SyncScriptFormat::PowerShell).unwrap_err();
+            assert!(err.starts_with(&format!("the {what} is `--%`")), "{err}");
+        }
+        // Any other value runs on every PowerShell, with no gate.
+        let ordinary = ["*.tmp".to_string(), "--x".to_string()];
+        for local in ["/l", "C:\\", "C:\\Docs\\", "C:\\My Docs"] {
+            let script = export("p", local, "/", &ordinary, SyncScriptFormat::PowerShell).unwrap();
+            assert!(
+                !script.contains("PSNativeCommandArgumentPassing"),
+                "{local}"
+            );
+            assert!(!script.contains("Needs PowerShell"), "{local}");
+        }
+    }
+
+    /// A command line is a C string: a NUL would end the value there and the
+    /// CLI would get another folder. No script carries one, in either shell.
+    #[test]
+    fn a_nul_in_a_value_has_no_script() {
+        let profile = sample_profile();
+        let nul = ["*.t\0mp".to_string()];
+        for format in [SyncScriptFormat::Bash, SyncScriptFormat::PowerShell] {
+            for (name, local, remote, exclude, what) in [
+                ("p\0x", "/l", "/r", &[][..], "profile name"),
+                ("p", "/l\0x", "/r", &[][..], "local folder"),
+                ("p", "/l", "/reports\0old", &[][..], "remote folder"),
+                ("p", "/l", "/r", &nul[..], "exclude pattern"),
+            ] {
+                let err = export_sync_script(SyncScriptExportOptions {
+                    profile: &profile,
+                    profile_display_name: name,
+                    template_name: "",
+                    template_description: "",
+                    local_path: local,
+                    remote_path: remote,
+                    exclude_patterns: exclude,
+                    backup_dir: None,
+                    modify_window: None,
+                    format,
+                })
+                .unwrap_err();
+                assert!(
+                    err.starts_with(&format!("the {what} holds a NUL character")),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    /// PowerShell on Unix expands a native argument that is not a quoted
+    /// string when it matches files: with `$Local` or an expression the
+    /// command got `proj1` for `proj?` and `café-one` for `café*`. Run from
+    /// a folder holding such files, the real `aeroftp-cli` (a native stub
+    /// here) gets every value as written.
+    #[cfg(unix)]
+    #[test]
+    fn a_wildcard_value_reaches_the_native_command_as_written() {
+        let Ok(run) = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+            .output()
+        else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "pwsh not found on the CI runner"
+            );
+            eprintln!("no pwsh here: the native-argument test did not run");
+            return;
+        };
+        assert!(run.status.success());
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for file in ["proj1", "rem-x", "caf\u{e9}-one", "a.log", "My-file"] {
+            std::fs::write(work.join(file), b"").unwrap();
+        }
+        crate::util::script_stub::install(
+            bin.join("aeroftp-cli"),
+            "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$AEROFTP_ARGS_OUT\"\n",
+        );
+        let mut profile = sample_profile();
+        profile.exclude_patterns = vec!["caf\u{e9}*".into(), "*.log".into()];
+        let script = export_sync_script(SyncScriptExportOptions {
+            profile: &profile,
+            profile_display_name: "My*",
+            template_name: "t",
+            template_description: "",
+            local_path: "proj?",
+            remote_path: "rem*",
+            exclude_patterns: &profile.exclude_patterns,
+            backup_dir: None,
+            modify_window: None,
+            format: SyncScriptFormat::PowerShell,
+        })
+        .unwrap();
+        let script_path = dir.path().join("sync.ps1");
+        std::fs::write(&script_path, script.as_bytes()).unwrap();
+        let out = dir.path().join("args.txt");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(&script_path)
+            .current_dir(&work)
+            .env("PATH", path)
+            .env("AEROFTP_ARGS_OUT", &out)
+            .output()
+            .unwrap();
+        let args = std::fs::read_to_string(&out).unwrap_or_else(|_| {
+            panic!(
+                "the script did not reach aeroftp-cli: {}",
+                String::from_utf8_lossy(&run.stderr)
+            )
+        });
+        let args: Vec<&str> = args.lines().collect();
+        let direction = direction_cli_value(profile.direction);
+        let max_delete = UNATTENDED_MAX_DELETE.to_string();
+        let expected = [
+            "sync",
+            "--profile",
+            "My*",
+            "proj?",
+            "rem*",
+            "--direction",
+            direction,
+            "--delete",
+            "--max-delete",
+            &max_delete,
+            "--exclude",
+            "caf\u{e9}*",
+            "--exclude",
+            "*.log",
+            "--retries",
+            "5",
+            "--retries-sleep",
+            "2s",
+        ];
+        assert_eq!(args, expected, "{script}");
+    }
+
+    /// The PowerShell script of `local` as the local folder, `template` as
+    /// the template name: the one place both a value and a comment go.
+    fn pwsh_script_of(local: &str, template: &str) -> String {
+        let profile = sample_profile();
+        export_sync_script(SyncScriptExportOptions {
+            profile: &profile,
+            profile_display_name: "My Server",
+            template_name: template,
+            template_description: "",
+            local_path: local,
+            remote_path: "/backups/proj",
+            exclude_patterns: &profile.exclude_patterns,
+            backup_dir: None,
+            modify_window: None,
+            format: SyncScriptFormat::PowerShell,
+        })
+        .unwrap()
+    }
+
+    /// Strings a script must carry unchanged: typographic quotes, letters
+    /// whose UTF-8 holds a byte Windows-1252 reads as a quote (`ё` is
+    /// `D1 91`), a character outside the BMP, an apostrophe, a bare CR.
+    const PWSH_VALUES: [&str; 6] = [
+        "C:\\Users\\Me\\proj",
+        "it's ‘mine’ ‚or‛ yours",
+        "Документы\\ёлка",
+        "😀 emoji",
+        "a\rb",
+        "’; New-Item -ItemType File -Path $env:AEROFTP_PWSH_MARKER #",
+    ];
+
+    /// For an ASCII value the script is what it always was: one
+    /// single-quoted literal, the ASCII apostrophe doubled.
+    #[test]
+    fn a_printable_ascii_value_is_the_same_single_quoted_literal_as_before() {
+        let script = pwsh_script_of("C:\\Users\\Me\\it's", "Nightly");
+        let lines: Vec<&str> = script
+            .lines()
+            .filter(|l| !l.starts_with("# Generated: ") && !l.starts_with("# AEROFTP-META: "))
+            .collect();
+        assert_eq!(
+            lines[..8],
+            [
+                "#!/usr/bin/env pwsh",
+                "# AeroFTP sync script (auto-generated)",
+                "# Template: Nightly",
+                "# Profile: My Server",
+                "# Re-import via AeroSync > Templates > Import.",
+                "$ErrorActionPreference = 'Stop'",
+                "",
+                "$Profile = 'My Server'",
+            ]
+        );
+        assert!(
+            script.contains("\n$Local   = 'C:\\Users\\Me\\it''s'\n$Remote  = '/backups/proj'\n"),
+            "{script}"
+        );
+    }
+
+    /// Evaluate the expression `shell_quote_pwsh` writes, by the language's
+    /// documented rules: a literal opens and closes on any of the five single
+    /// quotes (U+0027, U+2018 to U+201B), and inside it two quotes in a row
+    /// stand for the second. A value must come back whole, with nothing left
+    /// after it: anything left would be code.
+    fn eval_pwsh_expression(text: &str) -> Option<(String, &str)> {
+        const QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+        fn literal(text: &str) -> Option<(String, &str)> {
+            let mut chars = text.char_indices().peekable();
+            let (_, open) = chars.next()?;
+            if !QUOTES.contains(&open) {
+                return None;
+            }
+            let mut value = String::new();
+            while let Some((i, c)) = chars.next() {
+                if !QUOTES.contains(&c) {
+                    value.push(c);
+                    continue;
+                }
+                match chars.peek() {
+                    Some(&(_, next)) if QUOTES.contains(&next) => {
+                        value.push(next);
+                        chars.next();
+                    }
+                    _ => return Some((value, &text[i + c.len_utf8()..])),
+                }
+            }
+            None
+        }
+        fn part(text: &str) -> Option<(String, &str)> {
+            if let Some(rest) = text.strip_prefix("[char]::ConvertFromUtf32(0x") {
+                let end = rest.find(')')?;
+                let c = char::from_u32(u32::from_str_radix(&rest[..end], 16).ok()?)?;
+                return Some((c.to_string(), &rest[end + 1..]));
+            }
+            literal(text)
+        }
+        let Some(mut rest) = text.strip_prefix('(') else {
+            return literal(text);
+        };
+        let mut value = String::new();
+        loop {
+            let (piece, after) = part(rest)?;
+            value.push_str(&piece);
+            if let Some(after) = after.strip_prefix(" + ") {
+                rest = after;
+            } else {
+                return Some((value, after.strip_prefix(')')?));
+            }
+        }
+    }
+
+    /// #56's sibling (PowerShell): every value comes back whole from the
+    /// expression written for it, the script is printable ASCII but for its
+    /// line ends and its comments, and a CR in a name stays in its comment.
+    /// Today's quoting fails the first: a typographic quote closed the
+    /// literal, and the rest of the value was left as code.
+    #[test]
+    fn every_value_reads_back_whole_and_nothing_follows_it() {
+        for value in PWSH_VALUES {
+            let quoted = shell_quote_pwsh(value);
+            assert_eq!(
+                eval_pwsh_expression(&quoted),
+                Some((value.to_string(), "")),
+                "{quoted}"
+            );
+            let script = pwsh_script_of(value, "t\r$(New-Item -ItemType File -Path x)\u{2028}y");
+            for line in script.split(['\r', '\n']) {
+                if !line.starts_with('#') {
+                    assert!(line.chars().all(|c| (' '..='~').contains(&c)), "{line:?}");
+                    assert!(
+                        !line.contains("New-Item") || line.starts_with("$Local   = "),
+                        "{line:?}"
+                    );
+                }
+            }
+            let local = script
+                .lines()
+                .find_map(|l| l.strip_prefix("$Local   = "))
+                .unwrap();
+            assert_eq!(eval_pwsh_expression(local), Some((value.to_string(), "")));
+            assert_eq!(import_sync_script(&script).unwrap().local_path, value);
+        }
+        // The old quoting, for the record: the literal closes early.
+        let old = format!("'{}'", PWSH_VALUES[5].replace('\'', "''"));
+        assert_ne!(eval_pwsh_expression(&old).unwrap().1, "");
+    }
+
+    /// The PowerShells on this machine (on Windows, Windows PowerShell 5.1 is
+    /// always there; `pwsh` is on the CI runners).
+    fn powershells() -> Vec<&'static str> {
+        let found: Vec<&str> = ["pwsh", "powershell"]
+            .into_iter()
+            .filter(|exe| {
+                std::process::Command::new(exe)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+            .collect();
+        if cfg!(windows) {
+            assert!(
+                found.contains(&"powershell"),
+                "Windows PowerShell 5.1 not found"
+            );
+        }
+        // The GitHub runners that run this test (Linux and Windows) ship
+        // `pwsh`: there a pass means it ran, not that it found nothing.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            assert!(found.contains(&"pwsh"), "pwsh not found on the CI runner");
+        }
+        found
+    }
+
+    /// Run `script` (written as the app writes it: UTF-8, no byte order
+    /// mark) in `shell`, with `aeroftp-cli` replaced by a function that
+    /// records its arguments as the text a native command receives (a
+    /// function gets the `50` of `--max-delete 50` as a number). The
+    /// arguments, and whether the marker file a value's code would create
+    /// exists.
+    fn run_pwsh_script(shell: &str, script: &str) -> (Vec<String>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = dir.path().join("sync.ps1");
+        std::fs::write(&script_path, script.as_bytes()).unwrap();
+        let probe = dir.path().join("probe.ps1");
+        std::fs::write(
+            &probe,
+            "param($Script, $Out)\n\
+             function aeroftp-cli { ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) -Compress | Set-Content -LiteralPath $Out -Encoding UTF8 }\n\
+             . $Script\n",
+        )
+        .unwrap();
+        let out = dir.path().join("args.json");
+        let marker = dir.path().join("marker");
+        let run = std::process::Command::new(shell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&probe)
+            .arg(&script_path)
+            .arg(&out)
+            .env("AEROFTP_PWSH_MARKER", &marker)
+            .output()
+            .unwrap();
+        let recorded = std::fs::read_to_string(&out);
+        let args = recorded
+            .as_ref()
+            .ok()
+            .and_then(|json| serde_json::from_str(json.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "{shell} did not run the script ({}): recorded {recorded:?}\nstdout: {}\nstderr: {}",
+                    run.status,
+                    String::from_utf8_lossy(&run.stdout),
+                    String::from_utf8_lossy(&run.stderr)
+                )
+            });
+        (args, marker.exists())
+    }
+
+    /// Whether PowerShell ends a single-quoted literal on one of `chars`.
+    fn closes_a_single_quote(chars: &[char]) -> bool {
+        chars
+            .iter()
+            .any(|c| matches!(c, '\'' | '\u{2018}'..='\u{201B}'))
+    }
+
+    /// How `shell` reads a script with no byte order mark: the characters it
+    /// sees for the UTF-8 bytes of `ё` and of `’`, each probed on its own (in
+    /// a double-byte code page such as 932 a trailing byte of one can pair
+    /// with the next byte). `pwsh` reads UTF-8; Windows PowerShell 5.1 reads
+    /// the active ANSI code page, Windows-1252 on the runners, or UTF-8.
+    fn pwsh_source_decoding(shell: &str) -> (Vec<char>, Vec<char>) {
+        (pwsh_decodes(shell, "ё"), pwsh_decodes(shell, "’"))
+    }
+
+    /// The characters `shell` reads for the UTF-8 bytes of `text` in a
+    /// script with no byte order mark.
+    fn pwsh_decodes(shell: &str, text: &str) -> Vec<char> {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("decoding.ps1");
+        // A double-quoted string, closed by an ASCII space first: none of
+        // these bytes reads as a double quote under UTF-8 or Windows-1252.
+        std::fs::write(
+            &probe,
+            format!(
+                "Set-Content -LiteralPath $args[0] -Encoding ASCII -Value ((\"{text} \".ToCharArray() | ForEach-Object {{ [int]$_ }}) -join ',')\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.path().join("decoding.txt");
+        let run = std::process::Command::new(shell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&probe)
+            .arg(&out)
+            .output()
+            .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap_or_else(|_| {
+            panic!(
+                "{shell} did not run the decoding probe: {}",
+                String::from_utf8_lossy(&run.stderr)
+            )
+        });
+        let mut chars: Vec<char> = text
+            .trim()
+            .split(',')
+            .map(|n| char::from_u32(n.parse().unwrap()).unwrap())
+            .collect();
+        // The space that closes the probe's text, which a lead byte may
+        // have taken with it.
+        if chars.last() == Some(&' ') {
+            chars.pop();
+        }
+        chars
+    }
+
+    /// The hole of the old quoting follows the source decoding: under UTF-8
+    /// it is the typographic quote, under Windows-1252 the `0x91` inside the
+    /// UTF-8 of `ё` (only the five bytes involved are mapped here).
+    #[test]
+    fn the_old_quoting_hole_follows_the_source_decoding() {
+        let utf8 = |s: &str| s.chars().collect::<Vec<_>>();
+        let cp1252 = |s: &str| {
+            s.bytes()
+                .map(|b| match b {
+                    0x80 => '\u{20AC}',
+                    0x91 => '\u{2018}',
+                    0x99 => '\u{2122}',
+                    b => char::from(b),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!closes_a_single_quote(&utf8("ё")));
+        assert!(closes_a_single_quote(&utf8("’")));
+        assert_eq!(cp1252("ё"), ['\u{d1}', '\u{2018}']);
+        assert!(closes_a_single_quote(&cp1252("ё")));
+        assert_eq!(cp1252("’"), ['\u{e2}', '\u{20AC}', '\u{2122}']);
+        assert!(!closes_a_single_quote(&cp1252("’")));
+    }
+
+    /// The same on the real thing: every PowerShell on the machine runs the
+    /// script with each value as one argument, and runs no code of it. With
+    /// today's quoting it ran the code after a character the shell reads as a
+    /// single quote: the typographic quote in `pwsh`, which reads the script
+    /// as UTF-8, and the `0x91` of `ё` in Windows PowerShell 5.1 under
+    /// Windows-1252. The test measures each shell's decoding, shows the hole
+    /// it leaves, then the fix.
+    #[test]
+    fn every_powershell_runs_the_script_with_the_values_it_was_given() {
+        let shells = powershells();
+        if shells.is_empty() {
+            eprintln!("no PowerShell here: only the tokenizer test ran");
+            return;
+        }
+        let attack = "; New-Item -ItemType File -Path $env:AEROFTP_PWSH_MARKER #";
+        for shell in shells {
+            for value in PWSH_VALUES {
+                let script = pwsh_script_of(
+                    value,
+                    "t\rNew-Item -ItemType File -Path $env:AEROFTP_PWSH_MARKER",
+                );
+                let (args, ran) = run_pwsh_script(shell, &script);
+                assert!(!ran, "{shell}: a value or a comment ran as code: {value:?}");
+                assert_eq!(
+                    args.iter().filter(|a| *a == value).count(),
+                    1,
+                    "{shell}: {value:?} -> {args:?}"
+                );
+            }
+            // Today's quoting, on the same shell: the hole it leaves.
+            let old = |value: &str| {
+                format!(
+                    "$ErrorActionPreference = 'Stop'\n$Local = '{}'\naeroftp-cli $Local\n",
+                    value.replace('\'', "''")
+                )
+            };
+            // What the shell reads for those bytes decides where the old
+            // literal closes; `pwsh` always reads UTF-8, so it shows the hole.
+            let (yo, quote) = pwsh_source_decoding(shell);
+            if shell == "pwsh" {
+                assert_eq!(quote, ['’'], "pwsh reads a script as UTF-8");
+            }
+            let (_, ran) = run_pwsh_script(shell, &old(&format!("’{attack}")));
+            assert_eq!(
+                ran,
+                closes_a_single_quote(&quote),
+                "{shell}: a typographic quote read as {quote:?}"
+            );
+            let (_, ran) = run_pwsh_script(shell, &old(&format!("ё{attack}")));
+            assert_eq!(
+                ran,
+                closes_a_single_quote(&yo),
+                "{shell}: `ё` read as {yo:?}"
+            );
+        }
+    }
+
+    /// Run `script` in `shell` with `aeroftp-cli` a native command that
+    /// records the arguments it receives across the process boundary, where
+    /// Windows PowerShell 5.1 applies its legacy argument passing: on Unix
+    /// a command on `PATH`, on Windows Python (`aeroftp-cli` a function
+    /// handing its arguments on to it, since a test cannot build an `.exe`).
+    /// `None` when this machine has no native probe; otherwise the process's
+    /// result and the arguments, `None` when the command was not reached.
+    fn run_pwsh_with_native_probe(
+        shell: &str,
+        script: &str,
+    ) -> Option<(std::process::Output, Option<Vec<String>>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = dir.path().join("sync.ps1");
+        std::fs::write(&script_path, script.as_bytes()).unwrap();
+        let out = dir.path().join("argv");
+        let mut run = std::process::Command::new(shell);
+        run.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .env("AEROFTP_ARGS_OUT", &out);
+        if cfg!(windows) {
+            let python = std::process::Command::new("python")
+                .args(["-c", "pass"])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !python {
+                assert!(
+                    std::env::var_os("GITHUB_ACTIONS").is_none(),
+                    "python not found on the Windows runner"
+                );
+                return None;
+            }
+            let probe_py = dir.path().join("argv.py");
+            std::fs::write(
+                &probe_py,
+                "import json, os, sys\nopen(os.environ['AEROFTP_ARGS_OUT'], 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))\n",
+            )
+            .unwrap();
+            let probe = dir.path().join("probe.ps1");
+            std::fs::write(
+                &probe,
+                "param($Script)\nfunction aeroftp-cli { & python $env:AEROFTP_ARGV_PY @args }\n. $Script\n",
+            )
+            .unwrap();
+            run.arg(&probe)
+                .arg(&script_path)
+                .env("AEROFTP_ARGV_PY", &probe_py);
+        } else {
+            #[cfg(unix)]
+            {
+                let bin = dir.path().join("bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                crate::util::script_stub::install(
+                    bin.join("aeroftp-cli"),
+                    "for a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$AEROFTP_ARGS_OUT\"\n",
+                );
+                let path = format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                );
+                run.arg(&script_path).env("PATH", path);
+            }
+        }
+        let output = run.output().unwrap();
+        let args = std::fs::read_to_string(&out).ok().map(|recorded| {
+            if cfg!(windows) {
+                serde_json::from_str(&recorded).unwrap()
+            } else {
+                recorded
+                    .strip_suffix('\0')
+                    .map(|r| r.split('\0').map(str::to_string).collect())
+                    .unwrap_or_default()
+            }
+        });
+        Some((output, args))
+    }
+
+    /// Every PowerShell here hands the values to a native `aeroftp-cli` as
+    /// written, in order; a value Windows PowerShell 5.1 does not pass as
+    /// written reaches the command on PowerShell 7.3 and later, and on 5.1
+    /// the script stops before it.
+    #[test]
+    fn every_powershell_hands_a_native_command_the_values_as_written() {
+        let shells = powershells();
+        if shells.is_empty() {
+            eprintln!("no PowerShell here: the native-argument test did not run");
+            return;
+        }
+        let mut profile = sample_profile();
+        profile.delete_orphans = false;
+        // The CLI's own retry defaults: no retry argument.
+        profile.retry_policy.max_retries = 3;
+        profile.retry_policy.base_delay_ms = 1000;
+        let direction = direction_cli_value(profile.direction);
+        let spaced_local = if cfg!(windows) {
+            "C:\\My Docs\\"
+        } else {
+            "/tmp/my docs\\"
+        };
+        let cases: [(&str, &str, &str, Vec<String>, bool); 4] = [
+            (
+                "My Server",
+                "C:\\My Docs\\a b",
+                "/a b/$x `y 'z' caf\u{e9}",
+                vec!["*.tmp".into(), "a b\\c".into()],
+                false,
+            ),
+            ("p", "/l", "/reports/\"Q1\"", vec!["*.\"x\" y".into()], true),
+            ("p", spaced_local, "/r", vec![], true),
+            ("p", "/l", "/r", vec![String::new(), "*.log".into()], true),
+        ];
+        for shell in shells {
+            let modern = std::process::Command::new(shell)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "if ($PSVersionTable.PSVersion.Major -gt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) { exit 0 } else { exit 1 }",
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success();
+            for (name, local, remote, exclude, gated) in &cases {
+                let script = export_sync_script(SyncScriptExportOptions {
+                    profile: &profile,
+                    profile_display_name: name,
+                    template_name: "",
+                    template_description: "",
+                    local_path: local,
+                    remote_path: remote,
+                    exclude_patterns: exclude,
+                    backup_dir: None,
+                    modify_window: None,
+                    format: SyncScriptFormat::PowerShell,
+                })
+                .unwrap();
+                let mut expected: Vec<&str> = vec![
+                    "sync",
+                    "--profile",
+                    name,
+                    local,
+                    remote,
+                    "--direction",
+                    direction,
+                ];
+                for pattern in exclude {
+                    expected.extend(["--exclude", pattern.as_str()]);
+                }
+                let Some((output, args)) = run_pwsh_with_native_probe(shell, &script) else {
+                    return;
+                };
+                if *gated && !modern {
+                    // The script stops before the command, says why, and
+                    // fails.
+                    assert!(
+                        args.is_none(),
+                        "{shell} below 7.3 ran a gated script: {args:?}"
+                    );
+                    assert!(!output.status.success(), "{shell}: {output:?}");
+                    let said = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    // The console may wrap the message: read it without
+                    // whitespace.
+                    let said: String = said.split_whitespace().collect();
+                    assert!(said.contains("PowerShell7.3orlater"), "{shell}: {said}");
+                } else {
+                    let args: Option<Vec<&str>> = args
+                        .as_ref()
+                        .map(|a| a.iter().map(String::as_str).collect());
+                    assert_eq!(args, Some(expected), "{shell}\n{script}\n{output:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -8293,6 +11378,36 @@ mod narrow_tests {
         assert_eq!(compared.len(), 2);
     }
 
+    /// Requested 275: the report names what the scans left out, but not what
+    /// the user's own settings leave out, whichever type a link stands for.
+    #[test]
+    fn a_report_names_what_was_left_out_except_what_the_settings_exclude() {
+        let options = CompareOptions {
+            exclude_patterns: vec!["cache".into(), "*.log".into()],
+            backup_dir: Some("backup".into()),
+            ..CompareOptions::default()
+        };
+        let left_out = [
+            ("photos", None),
+            ("cache", None),
+            ("debug.log", None),
+            ("backup", Some(true)),
+            ("album/link", Some(false)),
+        ]
+        .map(|(path, is_dir)| (path.to_string(), is_dir));
+        let report = classify_with_summary(HashMap::new(), HashMap::new(), &options, None)
+            .with_left_out(left_out, &options);
+        assert_eq!(report.left_out, ["album/link", "photos"]);
+        assert!(report.differences.is_empty(), "never a difference");
+        let sent = serde_json::to_value(&report).unwrap();
+        assert_eq!(sent["left_out"][0], "album/link");
+        let clean = classify_with_summary(HashMap::new(), HashMap::new(), &options, None);
+        assert!(serde_json::to_value(&clean)
+            .unwrap()
+            .get("left_out")
+            .is_none());
+    }
+
     #[test]
     fn narrowing_reads_both_spellings_and_refuses_a_bad_pattern() {
         let options = CompareOptions {
@@ -8394,6 +11509,7 @@ mod tests {
     #[test]
     fn a_full_save_refuses_to_overwrite_an_unreadable_multi_path_file() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the read, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the read, skipping");
             return;
@@ -8426,6 +11542,7 @@ mod tests {
     #[test]
     fn an_unreadable_multi_path_dir_is_an_error_not_a_default() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the read, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the read, skipping");
             return;
@@ -9298,11 +12415,21 @@ mod tests {
 
         // The run uploads x (a new entry) and leaves y as it was loaded.
         let mut page = legacy.clone();
-        page.files.insert("x.txt".into(), entry(8));
+        let uploaded_at = Some(Utc::now());
+        page.files.insert(
+            "x.txt".into(),
+            SyncIndexEntry {
+                uploaded_at,
+                ..entry(7)
+            },
+        );
         save_index_with_trust_in(&mut conn, &path, &page, &[], Some("target-a")).unwrap();
         let after = read_sync_index_file(&path).unwrap().unwrap();
         assert_eq!(after.target_identity.as_deref(), Some("target-a"));
-        assert_eq!(after.files["x.txt"].size, 8, "re-established, kept");
+        assert_eq!(
+            after.files["x.txt"].uploaded_at, uploaded_at,
+            "re-established, kept"
+        );
         assert!(
             !after.files.contains_key("y.txt"),
             "carried over unproven, dropped"
@@ -9698,12 +12825,12 @@ mod tests {
         }
     }
 
-    fn downloaded_with_delta(bytes_sent: u64, total: u64, speedup: f64) -> FileOutcome {
+    fn downloaded_with_delta(bytes_received: u64, total: u64, speedup: f64) -> FileOutcome {
         FileOutcome::Downloaded {
             bytes: total,
             delta_stats: Some(DeltaTransferStats {
-                bytes_sent,
-                bytes_received: 0,
+                bytes_sent: 0,
+                bytes_received,
                 total_size: total,
                 speedup,
             }),
@@ -10087,6 +13214,31 @@ mod tests {
         assert_eq!(entry.bytes_sent, 42);
         assert_eq!(entry.total_size, 10_000);
         assert!((entry.speedup - 238.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn delta_report_counts_the_wire_both_ways() {
+        let mut report = SyncReport::default();
+        let mut outcome = downloaded_with_delta(900, 10_000, 10.0);
+        if let FileOutcome::Downloaded {
+            delta_stats: Some(stats),
+            ..
+        } = &mut outcome
+        {
+            stats.bytes_sent = 100;
+        }
+        apply_sync_tree_outcome(
+            &mut report,
+            "big.bin",
+            "download",
+            outcome,
+            DeltaPolicy::default(),
+            &mut NoopProgressSink,
+        );
+        assert_eq!(report.delta_files[0].bytes_sent, 1_000);
+        let savings = report.delta_savings.expect("one file used the delta path");
+        assert_eq!(savings.total_bytes_sent, 1_000);
+        assert_eq!(savings.average_speedup, Some(10.0));
     }
 
     #[test]
@@ -10699,7 +13851,11 @@ mod tests {
                 | PE::Unknown(_) => true,
                 // Renders the payload with no label; the leading-status check
                 // in `mentions_ftp_status` is what recognises this one.
-                PE::Other(_) | PE::ParallelRefused(_) | PE::PinRefused(_) => true,
+                PE::Other(_)
+                | PE::ParallelRefused(_)
+                | PE::PinRefused(_)
+                | PE::PartialCopy(_)
+                | PE::CopyRefused(_) => true,
                 PE::NotConnected | PE::TargetChanged | PE::Cancelled | PE::Timeout => false,
                 // The status alone, typed: no reply text behind it.
                 PE::FtpRefused { .. } => false,
@@ -10729,6 +13885,7 @@ mod tests {
             PE::TransferFailed(reply.clone()),
             PE::ParallelRefused(reply.clone()),
             PE::PinRefused(reply.clone()),
+            PE::CopyRefused(reply.clone()),
             PE::Timeout,
             PE::NetworkError(reply.clone()),
             PE::ParseError(reply.clone()),
@@ -10745,7 +13902,7 @@ mod tests {
         ];
         assert_eq!(
             every_variant.len(),
-            27,
+            28,
             "the list stopped covering every variant; the match above is what fails the build, this only says how many were meant"
         );
 
@@ -11368,6 +14525,7 @@ mod tests {
         journal.local_dirs = Some(vec!["local-empty".into()]);
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             baseline_key: None,
             source_path: None,
             relative_path: "one".into(),
@@ -11387,6 +14545,7 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         let mut value = serde_json::to_value(&journal).unwrap();
         assert_eq!(value["resume_safe"], false);
@@ -11412,6 +14571,115 @@ mod tests {
         assert_eq!(legacy.resume_safe, None);
     }
 
+    /// What the comparison left out comes back from the disk, and a journal
+    /// signed before that field stays as it was: read, checked and written
+    /// again, it carries no trace of it and its signature holds.
+    #[test]
+    fn a_journal_keeps_what_was_left_out_and_an_older_signature_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let holds = || {
+            let key = journal_signing_key_in(dir.path(), "/local", "/remote").unwrap();
+            verify_journal_signature_in(dir.path(), "/local", "/remote", &key).unwrap()
+        };
+        let load = || {
+            load_sync_journal_in(dir.path(), "/local", "/remote")
+                .unwrap()
+                .unwrap()
+        };
+        let path = dir.path().join(journal_filename("/local", "/remote"));
+        let mut older = serde_json::to_value(SyncJournal::new(
+            "/local".into(),
+            "/remote".into(),
+            CompareDirection::Bidirectional,
+            RetryPolicy::default(),
+            VerifyPolicy::default(),
+        ))
+        .unwrap();
+        assert!(older.as_object_mut().unwrap().remove("left_out").is_none());
+        save_sync_journal_in(dir.path(), &serde_json::from_value(older).unwrap()).unwrap();
+        for written in ["once", "again"] {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("left_out"), "{written}: {text}");
+            assert_eq!(serde_json::to_string(&load()).unwrap(), text, "{written}");
+            assert!(holds(), "{written}");
+            assert_eq!(load().left_out, None, "{written}");
+            save_sync_journal_in(dir.path(), &load()).unwrap();
+        }
+
+        let mut journal = load();
+        journal.left_out = Some(vec!["album/link".into(), "photos".into()]);
+        for _ in 0..2 {
+            save_sync_journal_in(dir.path(), &journal).unwrap();
+            assert!(holds());
+            journal = load();
+            assert_eq!(
+                journal.left_out.as_deref().unwrap(),
+                ["album/link", "photos"]
+            );
+        }
+    }
+
+    /// The journal keeps what the comparison saw as the page sends it, "no
+    /// file" apart from "not known". One written before that field reads, has
+    /// entries to resume, and is written back, so signed, as it was.
+    #[test]
+    fn a_journal_keeps_what_the_comparison_saw_and_an_older_one_still_reads() {
+        use crate::providers::seen_local::{Compared, SeenLocal};
+        let mut journal = SyncJournal::new(
+            "/local".into(),
+            "/remote".into(),
+            CompareDirection::Bidirectional,
+            RetryPolicy::default(),
+            VerifyPolicy::default(),
+        );
+        let entry = serde_json::json!({
+            "relative_path": "a.txt", "action": "download", "status": "pending", "attempts": 0,
+            "last_error": null, "verified": null, "bytes_transferred": 0,
+        });
+        let mut with_file = entry.clone();
+        with_file["seen_destination"] =
+            serde_json::json!({ "size": 3, "modifiedMs": 1500, "serverNewer": true });
+        let mut respelled = with_file.clone();
+        respelled["seen_destination"]["foundAs"] = "A.txt".into();
+        let mut with_none = entry.clone();
+        with_none["seen_destination"] = serde_json::json!({ "size": null, "modifiedMs": null });
+        for value in [&with_file, &with_none, &entry, &respelled] {
+            journal
+                .entries
+                .push(serde_json::from_value(value.clone()).unwrap());
+        }
+        let text = serde_json::to_string(&journal).unwrap();
+        let read: SyncJournal = serde_json::from_str(&text).unwrap();
+        let seen: Vec<Option<Compared>> = read
+            .entries
+            .iter()
+            .map(|entry| entry.seen_destination.clone().map(Compared::from))
+            .collect();
+        let file = SeenLocal::File {
+            size: 3,
+            modified_ms: Some(1500),
+        };
+        let expected: [Option<Compared>; 3] = [
+            Some(Compared::from(file).taken_as_newer(true)),
+            Some(SeenLocal::Absent.into()),
+            None,
+        ];
+        assert_eq!(seen[..3], expected, "{text}");
+        assert_eq!(serde_json::to_value(&read.entries[0]).unwrap(), with_file);
+        assert_eq!(serde_json::to_value(&read.entries[3]).unwrap(), respelled);
+
+        journal.entries.pop();
+        journal.entries.drain(..2);
+        let older = serde_json::to_string(&journal).unwrap();
+        assert!(!older.contains("seen_destination"), "{older}");
+        let read: SyncJournal = serde_json::from_str(&older).unwrap();
+        assert!(read.has_resumable_entries());
+        assert_eq!(
+            sign_journal(&read, b"test-secret").unwrap(),
+            sign_journal(&journal, b"test-secret").unwrap()
+        );
+    }
+
     #[test]
     fn test_journal_has_resumable() {
         let mut journal = SyncJournal::new(
@@ -11423,6 +14691,7 @@ mod tests {
         );
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             overwrites_existing: None,
             archive_state: None,
             archive_receipt: None,
@@ -11442,6 +14711,7 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         assert!(journal.has_resumable_entries());
         let old_wire = serde_json::to_string(&journal).unwrap();
@@ -11481,6 +14751,7 @@ mod tests {
         );
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             overwrites_existing: None,
             archive_state: None,
             archive_receipt: None,
@@ -11500,9 +14771,11 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             overwrites_existing: None,
             archive_state: None,
             archive_receipt: None,
@@ -11522,6 +14795,7 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         assert_eq!(journal.count_by_status(&JournalEntryStatus::Completed), 1);
         assert_eq!(journal.count_by_status(&JournalEntryStatus::Failed), 1);
@@ -11594,9 +14868,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         index.files.insert(
             format!("sub{}b.txt", std::path::MAIN_SEPARATOR),
@@ -11637,9 +14916,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         // Sizes differ so "which one survived" is observable.
         index.files.insert(
@@ -11754,9 +15038,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         index.files.insert(
             "sub\\b.txt".to_string(),
@@ -11837,9 +15126,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         index.files.insert(
             "sub\\b.txt".to_string(),
@@ -11883,9 +15177,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         index.files.insert(
             format!("sub{}b.txt", std::path::MAIN_SEPARATOR),
@@ -12017,9 +15316,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         // A key that a rewrite would change, so "untouched" is observable.
         index.files.insert(
@@ -12054,9 +15358,14 @@ mod tests {
             cloud_remote_metadata: Default::default(),
             unverified_keys: Default::default(),
             pending_recovery_keys: Default::default(),
+            pending_recovery_tokens: Default::default(),
             target_identity: None,
+            dav_folder: None,
+            setup_id: None,
+            withheld_keys: Default::default(),
             history_only_keys: Default::default(),
             read_seq: None,
+            stored_date: None,
         };
         index.files.insert(
             "file.txt".to_string(),
@@ -13676,6 +16985,106 @@ mod tests {
         );
     }
 
+    /// Of the files equal on both sides the baseline learns only those in a
+    /// version it does not have. An upload that never settled is not one of
+    /// them, however equal the two sides look.
+    #[test]
+    fn only_a_settled_new_version_is_left_for_the_baseline_to_learn() {
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let before = now - chrono::Duration::seconds(1000);
+        let file = HashMap::from([("a.txt".to_string(), mk_file_info("a.txt", 100, Some(now)))]);
+        for (modified, learned) in [(before, 1), (now, 0), (UNSETTLED_BASELINE, 0)] {
+            let mut idx = SyncIndex::new("/l".into(), "/r".into());
+            idx.files.insert(
+                "a.txt".to_string(),
+                SyncIndexEntry {
+                    size: 100,
+                    modified: Some(modified),
+                    is_dir: false,
+                    uploaded_at: None,
+                },
+            );
+            let options = CompareOptions {
+                compare_timestamp: true,
+                compare_size: true,
+                ..Default::default()
+            };
+            let report = classify_with_summary(file.clone(), file.clone(), &options, Some(&idx));
+            assert_eq!(report.mirrored.len(), learned, "{modified}");
+            let settled = modified != UNSETTLED_BASELINE;
+            assert_eq!(report.differences.is_empty(), settled, "{modified}");
+        }
+    }
+
+    /// What does not count as an edit of the only copy left: the date of a
+    /// folder, the size of an encrypted file, a listing without dates.
+    #[test]
+    fn an_unproven_edit_leaves_the_deletion_alone() {
+        let then = Utc::now();
+        let later = then + chrono::Duration::seconds(100);
+        let entry = |is_dir| SyncIndexEntry {
+            size: if is_dir { 0 } else { 100 },
+            modified: Some(then),
+            is_dir,
+            uploaded_at: None,
+        };
+        let mut idx = SyncIndex::new("/l".into(), "/r".into());
+        idx.files.insert("folder".to_string(), entry(true));
+        idx.files.insert("sealed.bin".to_string(), entry(false));
+        idx.files.insert("undated.txt".to_string(), entry(false));
+        let folder = FileInfo {
+            modified: Some(later),
+            ..mk_dir_info("folder")
+        };
+        for (left, compare_size, proven) in [
+            (folder, true, false),
+            (mk_file_info("sealed.bin", 164, Some(then)), false, false),
+            (mk_file_info("undated.txt", 100, None), true, false),
+            (mk_file_info("undated.txt", 101, None), true, true),
+            (mk_file_info("undated.txt", 100, Some(later)), true, true),
+        ] {
+            let options = CompareOptions {
+                compare_timestamp: true,
+                compare_size,
+                ..Default::default()
+            };
+            let only = HashMap::from([(left.name.clone(), left.clone())]);
+            for (local, remote) in [
+                (only.clone(), HashMap::new()),
+                (HashMap::new(), only.clone()),
+            ] {
+                let here = !local.is_empty();
+                let rows = build_comparison_results_with_index(local, remote, &options, Some(&idx));
+                assert_eq!(
+                    rows[0].previously_synced, !proven,
+                    "{} {}, here: {here}",
+                    left.name, left.size
+                );
+            }
+        }
+    }
+
+    /// Why no download may leave a truncated file in place: shorter than the
+    /// good copy and newer than it, it goes up over that copy when the two
+    /// have no history.
+    #[test]
+    fn a_truncated_download_left_in_place_would_go_up_over_the_good_copy() {
+        let good = Utc::now();
+        let truncated = good + chrono::Duration::seconds(100);
+        let one = |size, at| HashMap::from([("a".to_string(), mk_file_info("a", size, Some(at)))]);
+        let options = CompareOptions {
+            compare_timestamp: true,
+            compare_size: true,
+            ..Default::default()
+        };
+        let rows = build_comparison_results(one(10, truncated), one(100, good), &options);
+        let (row, both) = (&rows[0], CompareDirection::Bidirectional);
+        assert_eq!(
+            decide_sync_action(&row.status, &both, row.previously_synced, true),
+            SyncAction::Upload
+        );
+    }
+
     #[test]
     fn test_non_regression_bidir_newer_still_uploads() {
         // A changed file (LocalNewer) must still Upload even with index present
@@ -14188,6 +17597,69 @@ mod tests {
 mod profile_history_tests {
     use super::*;
 
+    /// The index and journal live under the data root, which reads
+    /// `XDG_CONFIG_HOME` in tests: another test setting it between a save and
+    /// a load here moved the files under this test. Holds the env lock and
+    /// pins the root to a folder of this test; on drop, a panic included,
+    /// the variable is put back as it was (set or absent) before the lock is
+    /// released (review on #1712, D6).
+    struct IsolatedDataRoot {
+        previous: Option<std::ffi::OsString>,
+        _root: tempfile::TempDir,
+        _env: Option<std::sync::MutexGuard<'static, ()>>,
+    }
+
+    impl Drop for IsolatedDataRoot {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+    }
+
+    fn isolated_data_root() -> IsolatedDataRoot {
+        pinned_data_root(Some(crate::test_env::lock()))
+    }
+
+    /// The data root pinned under `env`, the env lock (`None`: the caller
+    /// holds it).
+    fn pinned_data_root(env: Option<std::sync::MutexGuard<'static, ()>>) -> IsolatedDataRoot {
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        let root = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", root.path());
+        IsolatedDataRoot {
+            previous,
+            _root: root,
+            _env: env,
+        }
+    }
+
+    /// D6: the data root of a history test is put back as it was, set or
+    /// absent, when the test ends, a panic included.
+    #[test]
+    fn a_history_test_puts_the_data_root_back() {
+        let _env = crate::test_env::lock();
+        let before = std::env::var_os("XDG_CONFIG_HOME");
+        for previous in [None, Some(std::ffi::OsString::from("/aeroftp-test/kept"))] {
+            match &previous {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _root = pinned_data_root(None);
+                assert_ne!(std::env::var_os("XDG_CONFIG_HOME"), previous);
+                panic!("synthetic test failure");
+            }));
+            assert!(panicked.is_err());
+            assert_eq!(std::env::var_os("XDG_CONFIG_HOME"), previous);
+        }
+        match before {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+    }
+
     /// Requested 79, point e: two profiles that sync the same pair of
     /// folders on different servers share one index file. An index another
     /// profile wrote is no baseline: read as one, bisync takes a file only
@@ -14198,6 +17670,7 @@ mod profile_history_tests {
     /// is an interrupted sync to resolve, never `Identical`.
     #[test]
     fn another_profiles_index_keeps_the_pending_recovery_of_this_one() {
+        let _data_root = isolated_data_root();
         let local_root = format!("/aeroftp-test/{}", uuid::Uuid::new_v4());
         let mut index = SyncIndex::new(local_root.clone(), "/docs".to_string());
         index.profile_id = Some("p2".to_string());
@@ -14242,6 +17715,7 @@ mod profile_history_tests {
 
     #[test]
     fn an_index_of_another_profile_is_no_baseline_and_deletes_nothing() {
+        let _data_root = isolated_data_root();
         assert!(!history_serves(Some("p2"), Some("p1")));
         assert!(history_serves(Some("p1"), Some("p1")));
         // A history that records no profile serves as before; a caller that
@@ -14298,6 +17772,344 @@ mod profile_history_tests {
         // What the other profile's index would do, and what this one does.
         assert_eq!(decide(theirs.as_ref()), SyncAction::DeleteLocal);
         assert_eq!(decide(ours.as_ref()), SyncAction::Upload);
+    }
+
+    /// Review on #1712: a GUI sync save records the folder binding the
+    /// backend derived from the native connection (`save_sync_index_from_page`
+    /// stamps it over the page's index, which carries none), so the history
+    /// serves the same-folder AeroCloud run that follows and a both-sides
+    /// change is still a Conflict, not a silent RemoteNewer.
+    #[test]
+    fn a_gui_index_save_records_the_dav_folder_binding() {
+        let _data_root = isolated_data_root();
+        if !crate::provider_commands::isolated_account_fixture::in_isolated_child(
+            "sync::profile_history_tests::a_gui_index_save_records_the_dav_folder_binding",
+        ) {
+            return;
+        }
+        use crate::credential_store::CredentialStore;
+        let _guard = crate::user_partitions::test_lock();
+        CredentialStore::clear_cache();
+        CredentialStore::bootstrap_master_password("synthetic GUI sync fixture").unwrap();
+        CredentialStore::unlock_with_master("synthetic GUI sync fixture", None).unwrap();
+        let store = CredentialStore::from_cache().unwrap();
+        let host = "https://dav.jianguoyun.com/dav";
+        let profile = serde_json::json!({
+            "id": "p1", "name": "dav", "protocol": "webdav", "providerId": "jianguoyun",
+            "host": host, "username": "u", "initialPath": "/dav/", "jianguoyunDavFolder": "present",
+        });
+        store
+            .store(
+                "config_server_profiles",
+                &serde_json::json!([profile]).to_string(),
+            )
+            .unwrap();
+        let config = crate::providers::ProviderConfig {
+            provider_type: crate::providers::ProviderType::WebDav,
+            name: "dav".into(),
+            host: host.into(),
+            port: Some(443),
+            username: Some("u".into()),
+            initial_path: Some("/dav/".into()),
+            password: None,
+            extra: HashMap::new(),
+        };
+        // The binding the GUI connection captured when it was installed.
+        let connection = crate::cloud_provider_factory::gui_dav_folder_at_connect(
+            Some(&config),
+            Some("p1"),
+            None,
+        );
+        // Another connection records absence while this GUI still serves
+        // /dav/, then an auto-lock empties the vault cache before the save.
+        assert_eq!(
+            crate::jianguoyun_dav_folder::record(&store, None, &profile, false),
+            Ok(crate::jianguoyun_dav_folder::Recorded::Written)
+        );
+        CredentialStore::clear_cache();
+        // Reread at save time, the profile no longer tells the folder: the
+        // connection's own binding does.
+        assert_eq!(
+            crate::cloud_provider_factory::gui_dav_folder_at_connect(
+                Some(&config),
+                Some("p1"),
+                None
+            ),
+            crate::cloud_provider_factory::GuiDavFolder::Unknown
+        );
+        let binding = connection.recorded().unwrap();
+        assert_eq!(binding.as_deref(), Some("/dav/"));
+        let local_root = format!("/aeroftp-test/{}", uuid::Uuid::new_v4());
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-09-25T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // The index as the page sends it: no `dav_folder` at all.
+        let mut page_index = SyncIndex::new(local_root.clone(), "/docs".to_string());
+        page_index.profile_id = Some("p1".to_string());
+        page_index.files.insert(
+            "f.txt".to_string(),
+            serde_json::from_value(serde_json::json!({
+                "size": 10,
+                "modified": "2026-09-25T12:00:00Z",
+                "is_dir": false
+            }))
+            .unwrap(),
+        );
+        assert_eq!(page_index.dav_folder, None);
+        save_sync_index_from_page(
+            &page_index,
+            &[],
+            &[],
+            "target-v1:gui-test",
+            binding.as_deref(),
+        )
+        .unwrap();
+        let loaded = load_sync_index_for_profile(&local_root, "/docs", Some("p1"))
+            .unwrap()
+            .expect("the GUI save");
+        remove_sync_index(&local_root, "/docs");
+
+        assert_eq!(loaded.dav_folder.as_deref(), Some("/dav/"));
+        assert!(loaded.files.contains_key("f.txt"));
+
+        assert!(!history_serves_dav_folder(
+            loaded.dav_folder.as_deref(),
+            Some(&DavFolderTarget {
+                opened: "/".into(),
+                before_probe: "/".into()
+            })
+        ));
+        // The AeroCloud run opening the same folder accepts the history...
+        let current = DavFolderTarget {
+            opened: "/dav/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let bound = bind_index_to_dav_folder(Some(loaded), Some(&current))
+            .expect("the same-folder history serves");
+        assert!(bound.files.contains_key("f.txt"));
+
+        // ...and a change on both sides since that baseline is a Conflict.
+        let info = |size: u64, modified: chrono::DateTime<Utc>| FileInfo {
+            name: "f.txt".into(),
+            path: "f.txt".into(),
+            size,
+            modified: Some(modified),
+            is_dir: false,
+            checksum: None,
+            checksum_alg: None,
+        };
+        let rows = build_comparison_results_with_index(
+            HashMap::from([(
+                "f.txt".to_string(),
+                info(12, t0 + chrono::Duration::seconds(3600)),
+            )]),
+            HashMap::from([(
+                "f.txt".to_string(),
+                info(11, t0 + chrono::Duration::seconds(60)),
+            )]),
+            &CompareOptions::default(),
+            Some(&bound),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].status,
+            SyncStatus::Conflict,
+            "both sides changed since the GUI baseline"
+        );
+    }
+    /// Review on #1712 (O1): an AeroCloud history of `/dav/` records no
+    /// target, so binding it to the GUI target alone keeps it when the GUI
+    /// reopens the account root. Used as the baseline of `/`, it turns a
+    /// local change into a remote one: local and baseline 10 bytes at t0,
+    /// the root's remote file 11 bytes at t0 - 60 s compares RemoteNewer,
+    /// where with no foreign history it is LocalNewer. The GUI reader binds
+    /// the history to the folder the connection opened too, and keeps the
+    /// read point and the recovery fence of the discarded history.
+    #[test]
+    fn an_aerocloud_dav_history_never_turns_a_gui_root_compare_around() {
+        let _data_root = isolated_data_root();
+        let local_root = format!("/aeroftp-test/{}", uuid::Uuid::new_v4());
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // What an AeroCloud run of `/dav/` publishes: its folder, no target.
+        let mut aerocloud = SyncIndex::new(local_root.clone(), "/docs".to_string());
+        aerocloud.profile_id = Some("p1".to_string());
+        aerocloud.dav_folder = Some("/dav/".to_string());
+        aerocloud.files.insert(
+            "f.txt".to_string(),
+            SyncIndexEntry {
+                size: 10,
+                modified: Some(t0),
+                is_dir: false,
+                uploaded_at: None,
+            },
+        );
+        save_sync_index(&aerocloud).unwrap();
+        // An interrupted transfer of this pair, still fenced.
+        let tokens =
+            begin_sync_intents(&local_root, "/docs", &["pending.txt".to_string()]).unwrap();
+        let target = "target-v1:gui-root";
+        let root = DavFolderTarget {
+            opened: "/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let same = DavFolderTarget {
+            opened: "/dav/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let by_target = load_sync_index_for_target(&local_root, "/docs", Some("p1"), target);
+        let at_root = load_gui_sync_index(&local_root, "/docs", Some("p1"), target, Some(&root));
+        let at_dav = load_gui_sync_index(&local_root, "/docs", Some("p1"), target, Some(&same));
+        let local_pair = load_gui_sync_index(&local_root, "/docs", Some("p1"), target, None);
+        let raw = load_sync_index_for_profile(&local_root, "/docs", Some("p1")).unwrap();
+        save_sync_index_with_intents(&aerocloud, &tokens).unwrap();
+        remove_sync_index(&local_root, "/docs");
+        let (by_target, at_root, at_dav, local_pair, raw) = (
+            by_target.unwrap().unwrap(),
+            at_root.unwrap().unwrap(),
+            at_dav.unwrap().unwrap(),
+            local_pair.unwrap().unwrap(),
+            raw.unwrap(),
+        );
+
+        let info = |size: u64, modified: chrono::DateTime<Utc>| FileInfo {
+            name: "f.txt".into(),
+            path: "f.txt".into(),
+            size,
+            modified: Some(modified),
+            is_dir: false,
+            checksum: None,
+            checksum_alg: None,
+        };
+        let status = |baseline: Option<&SyncIndex>| {
+            let rows = build_comparison_results_with_index(
+                HashMap::from([("f.txt".to_string(), info(10, t0))]),
+                HashMap::from([(
+                    "f.txt".to_string(),
+                    info(11, t0 - chrono::Duration::seconds(60)),
+                )]),
+                &CompareOptions::default(),
+                baseline,
+            );
+            assert_eq!(rows.len(), 1);
+            rows[0].status.clone()
+        };
+        // The oracle: with no foreign history, the local file is newer.
+        assert_eq!(status(None), SyncStatus::LocalNewer);
+        // The fixture reaches the defect: bound to the target only, the
+        // `/dav/` history keeps its file and turns the comparison around.
+        assert!(by_target.files.contains_key("f.txt"));
+        assert_eq!(status(Some(&by_target)), SyncStatus::RemoteNewer);
+
+        // The GUI reader at the account root: no baseline of `/dav/`.
+        assert!(at_root.files.is_empty());
+        assert_eq!(status(Some(&at_root)), SyncStatus::LocalNewer);
+        // Its read point and the fence of the interrupted transfer stay.
+        assert_eq!(at_root.read_seq, raw.read_seq);
+        assert!(at_root.read_seq.is_some());
+        assert!(at_root.pending_recovery_keys.contains("pending.txt"));
+        assert_eq!(at_root.profile_id.as_deref(), Some("p1"));
+
+        // Control: the same folder keeps its history, untrusted for deletion
+        // as any history with no target.
+        assert!(at_dav.files.contains_key("f.txt"));
+        assert!(at_dav.history_only_keys.contains("f.txt"));
+        assert_eq!(status(Some(&at_dav)), SyncStatus::RemoteNewer);
+        // Control: a connection with no binding never serves a probed history.
+        assert!(local_pair.files.is_empty());
+        assert!(local_pair.pending_recovery_keys.contains("pending.txt"));
+    }
+
+    /// Review on #1712 (O1, inverse): a history made before the folder was
+    /// recorded serves the GUI only when the connection opened the folder
+    /// the profile opened before the probe; a history recorded at the root
+    /// never serves `/dav/`.
+    #[test]
+    fn an_unbound_or_root_history_serves_only_its_folder_in_the_gui() {
+        let _data_root = isolated_data_root();
+        let local_root = format!("/aeroftp-test/{}", uuid::Uuid::new_v4());
+        let mut legacy = SyncIndex::new(local_root.clone(), "/docs".to_string());
+        legacy.profile_id = Some("p1".to_string());
+        legacy.files.insert(
+            "f.txt".to_string(),
+            SyncIndexEntry {
+                size: 1,
+                modified: None,
+                is_dir: false,
+                uploaded_at: None,
+            },
+        );
+        save_sync_index(&legacy).unwrap();
+        let root = DavFolderTarget {
+            opened: "/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let dav = DavFolderTarget {
+            opened: "/dav/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let legacy_at_root =
+            load_gui_sync_index(&local_root, "/docs", Some("p1"), "t", Some(&root));
+        let legacy_at_dav = load_gui_sync_index(&local_root, "/docs", Some("p1"), "t", Some(&dav));
+        let mut at_root = legacy.clone();
+        at_root.dav_folder = Some("/".to_string());
+        save_sync_index(&at_root).unwrap();
+        let root_at_dav = load_gui_sync_index(&local_root, "/docs", Some("p1"), "t", Some(&dav));
+        let root_at_root = load_gui_sync_index(&local_root, "/docs", Some("p1"), "t", Some(&root));
+        remove_sync_index(&local_root, "/docs");
+        assert!(legacy_at_root.unwrap().unwrap().files.contains_key("f.txt"));
+        assert!(legacy_at_dav.unwrap().is_none_or(|i| i.files.is_empty()));
+        assert!(root_at_dav.unwrap().is_none_or(|i| i.files.is_empty()));
+        assert!(root_at_root.unwrap().unwrap().files.contains_key("f.txt"));
+    }
+    /// Review on #1712 (M18): a history refused for its Jianguoyun folder or
+    /// for its target is logged, and the line reaches the webview through
+    /// the log bridge, so it names neither path of the pair: a configured
+    /// folder can carry a token. The diagnostic itself stays.
+    #[test]
+    fn a_refused_history_is_logged_without_its_paths() {
+        let _data_root = isolated_data_root();
+        #[derive(Clone)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Sink(buffer.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let local = "/home/u/access_token=local-secret-4711";
+        let remote = "/backup/access_token=remote-secret-4712";
+        let mut index = SyncIndex::new(local.to_string(), remote.to_string());
+        index.dav_folder = Some("/dav/".to_string());
+        index.target_identity = Some("target-a".to_string());
+        let root = DavFolderTarget {
+            opened: "/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        crate::log_capture::with_default(subscriber, || {
+            assert!(bind_index_to_dav_folder(Some(index.clone()), Some(&root)).is_none());
+            assert!(bind_index_to_target(Some(index), "target-b").is_none());
+        });
+        let logged = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        assert!(
+            logged.contains("made in another Jianguoyun folder"),
+            "{logged}"
+        );
+        assert!(logged.contains("written for another target"), "{logged}");
+        for secret in ["local-secret-4711", "remote-secret-4712", "access_token"] {
+            assert!(!logged.contains(secret), "{secret} in {logged}");
+        }
     }
 }
 
@@ -14695,6 +18507,214 @@ mod sync_intent_tests {
         assert!(!stored.files.contains_key("y"));
     }
 
+    /// CodeRabbit #1685 (7AOzFo): the stored-key exemption in
+    /// `refuse_a_stale_publication` uses exact spellings, so a surviving NFD
+    /// twin does not vouch for a retired NFC entry, while a publication whose
+    /// exact NFC entry is still stored still succeeds.
+    #[test]
+    fn a_retired_nfc_entry_is_refused_by_exact_spelling_but_a_stored_twin_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let mut conn = intent_connection_in(&dir.path().join("intents.db")).unwrap();
+        let entry = SyncIndexEntry {
+            size: 4,
+            modified: None,
+            is_dir: false,
+            uploaded_at: None,
+        };
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        let pair = index_filename("/local", "/remote");
+
+        // The stored index keeps both spellings as independent exact entries.
+        let mut both = SyncIndex::new("/local".into(), "/remote".into());
+        both.files.insert(nfc.clone(), entry.clone());
+        both.files.insert(nfd.clone(), entry.clone());
+        save_index_with_intents_in(&mut conn, &path, &both, &[]).unwrap();
+
+        // The stale publisher reads its snapshot through the indexed loader
+        // BEFORE the retirement, so `read_seq` is set and the retirement is
+        // later than its read point.
+        let stale = load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+            .unwrap()
+            .unwrap();
+        assert!(stale.read_seq.is_some());
+
+        // KeepBoth retires only the NFC baseline: a publisher completes the
+        // NFC path, so `intent_retired` holds exactly the NFC spelling.
+        let kb_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfc)).unwrap();
+        let mut without_nfc = SyncIndex::new("/local".into(), "/remote".into());
+        without_nfc.files.insert(nfd.clone(), entry.clone());
+        save_index_with_intents_in(&mut conn, &path, &without_nfc, &kb_tokens).unwrap();
+
+        // The stale save carries only an UNRELATED path's token, so
+        // `completed` exempts neither spelling and the stored-key exemption
+        // (exact) is the only thing that can vouch for a key: the NFD twin no
+        // longer counts as the retired NFC entry, and the retirement query
+        // (NFC) still finds the retired row.
+        let unrelated = begin_intents_in(&mut conn, &pair, &["z".into()]).unwrap();
+        let refused = save_index_with_intents_in(&mut conn, &path, &stale, &unrelated);
+        assert!(
+            matches!(&refused, Err(message) if message.contains("compare again")),
+            "the retired NFC entry must be refused: {refused:?}"
+        );
+
+        // Positive control (7AOzFo + 7AUFne): capture a snapshot BEFORE the
+        // retirement so `retired > read_seq`, record a retirement for `nfc`
+        // that leaves the exact `nfc` entry stored on disk, and publish with
+        // an unrelated token. Neither `completed` nor `retired <= earliest`
+        // exempts `nfc`; only the exact `stored_keys.contains(key)` check lets
+        // the publication succeed.
+        save_index_with_intents_in(&mut conn, &path, &both, &[]).unwrap();
+        let pre_retire =
+            load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+                .unwrap()
+                .unwrap();
+        let pre_seq = pre_retire.read_seq.expect("indexed loader sets read_seq");
+        let kb_keep_tokens =
+            begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfc)).unwrap();
+        save_index_with_intents_in(&mut conn, &path, &both, &kb_keep_tokens).unwrap();
+        let retired_seq: i64 = conn
+            .query_row(
+                "SELECT seq FROM intent_retired WHERE pair=?1 AND path=?2",
+                rusqlite::params![&pair, &nfc],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            retired_seq > pre_seq,
+            "retirement ({retired_seq}) must be newer than the control read point ({pre_seq})"
+        );
+        let unrelated2 = begin_intents_in(&mut conn, &pair, &["z2".into()]).unwrap();
+        save_index_with_intents_in(&mut conn, &path, &pre_retire, &unrelated2).unwrap();
+    }
+
+    /// Review on #1712: a baseline discarded because its Jianguoyun folder
+    /// does not serve the current run keeps no files and no pending recovery
+    /// keys, but it must keep the read point it was loaded at: a path a
+    /// concurrent KeepBoth run retires after that load must still refuse
+    /// the stale publication rebuilt from the discarded baseline, while a
+    /// same-folder history is returned unchanged.
+    #[test]
+    fn a_discarded_foreign_folder_baseline_keeps_its_read_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let mut conn = intent_connection_in(&dir.path().join("intents.db")).unwrap();
+        let entry = SyncIndexEntry {
+            size: 4,
+            modified: None,
+            is_dir: false,
+            uploaded_at: None,
+        };
+        let pair = index_filename("/local", "/remote");
+
+        let mut stored = SyncIndex::new("/local".into(), "/remote".into());
+        stored.dav_folder = Some("/dav/".to_string());
+        stored.files.insert("f.txt".to_string(), entry.clone());
+        save_index_with_intents_in(&mut conn, &path, &stored, &[]).unwrap();
+
+        let loaded = load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+            .unwrap()
+            .unwrap();
+        let read_seq = loaded.read_seq.expect("the indexed loader sets read_seq");
+        assert!(loaded.pending_recovery_keys.is_empty());
+
+        // Control: the folder the history was made in serves it unchanged.
+        let serving = DavFolderTarget {
+            opened: "/dav/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let kept = bind_index_to_dav_folder(Some(loaded.clone()), Some(&serving))
+            .expect("a same-folder history");
+        assert!(kept.files.contains_key("f.txt"));
+        assert_eq!(kept.read_seq, Some(read_seq));
+
+        // The current run opens the account root: the `/dav/` history is
+        // discarded, but its read point is preserved into the rebuilt view.
+        let at_root = DavFolderTarget {
+            opened: "/".to_string(),
+            before_probe: "/".to_string(),
+        };
+        let rebuilt = bind_index_to_dav_folder(Some(loaded), Some(&at_root))
+            .expect("the rebuilt view keeps the read point");
+        assert!(rebuilt.files.is_empty(), "comparison history is cleared");
+        assert_eq!(rebuilt.read_seq, Some(read_seq));
+        assert_eq!(rebuilt.stored_date, Some(stored.last_sync));
+
+        // A concurrent KeepBoth run retires `f.txt` after the load.
+        let kb_tokens = begin_intents_in(&mut conn, &pair, &["f.txt".to_string()]).unwrap();
+        let without = SyncIndex::new("/local".into(), "/remote".into());
+        save_index_with_intents_in(&mut conn, &path, &without, &kb_tokens).unwrap();
+
+        // This run transfers `f.txt` and publishes its rebuilt index with
+        // the path back in it: the stale publication is refused.
+        let mut stale = rebuilt;
+        stale.files.insert("f.txt".to_string(), entry);
+        let refused = save_index_with_intents_in(&mut conn, &path, &stale, &[]);
+        assert!(
+            matches!(&refused, Err(message) if message.contains("compare again")),
+            "the stale publication must be refused: {refused:?}"
+        );
+        let stored_now = read_sync_index_file(&path).unwrap().unwrap();
+        assert!(
+            !stored_now.files.contains_key("f.txt"),
+            "the retirement stands"
+        );
+    }
+
+    /// CodeRabbit #1685 (7AUFnb): isolate an NFD stale key with NO NFC key in
+    /// the stale snapshot and NO matching stored key on disk, proving that the
+    /// `intent_retired` lookup normalizes the candidate key with `nfc_path`.
+    #[test]
+    fn a_stale_nfd_key_with_no_stored_twin_is_refused_by_nfc_retirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let mut conn = intent_connection_in(&dir.path().join("intents.db")).unwrap();
+        let entry = SyncIndexEntry {
+            size: 4,
+            modified: None,
+            is_dir: false,
+            uploaded_at: None,
+        };
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        let pair = index_filename("/local", "/remote");
+
+        // Stored index holds ONLY the NFD spelling (no NFC key at all).
+        let mut only_nfd = SyncIndex::new("/local".into(), "/remote".into());
+        only_nfd.files.insert(nfd.clone(), entry.clone());
+        save_index_with_intents_in(&mut conn, &path, &only_nfd, &[]).unwrap();
+
+        // Stale publisher loads BEFORE retirement: snapshot contains ONLY NFD.
+        let stale_nfd =
+            load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+                .unwrap()
+                .unwrap();
+        assert_eq!(stale_nfd.files.len(), 1);
+        assert!(stale_nfd.files.contains_key(&nfd));
+        assert!(!stale_nfd.files.contains_key(&nfc));
+
+        // KeepBoth retires the path (`begin_intents_in` stores the NFC form in
+        // `intent_retired`) and removes it from the stored index (no twin left).
+        let kb_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        let empty = SyncIndex::new("/local".into(), "/remote".into());
+        save_index_with_intents_in(&mut conn, &path, &empty, &kb_tokens).unwrap();
+
+        // Both tokenless and unrelated-token stale saves of the isolated NFD
+        // key must be refused via NFC-normalized retirement lookup.
+        let tokenless = save_index_with_intents_in(&mut conn, &path, &stale_nfd, &[]);
+        assert!(
+            matches!(&tokenless, Err(message) if message.contains("compare again")),
+            "tokenless stale NFD key must be refused: {tokenless:?}"
+        );
+        let unrelated = begin_intents_in(&mut conn, &pair, &["other.txt".into()]).unwrap();
+        let with_unrelated = save_index_with_intents_in(&mut conn, &path, &stale_nfd, &unrelated);
+        assert!(
+            matches!(&with_unrelated, Err(message) if message.contains("compare again")),
+            "stale NFD key with unrelated token must be refused: {with_unrelated:?}"
+        );
+    }
+
     /// CodeRabbit on #1561: a save already accepted keeps its check. A
     /// publishes `x` from a snapshot that still holds `y`; B then deletes `y`
     /// and publishes; A repeating its accepted save is refused, so `y` is not
@@ -14879,5 +18899,1250 @@ mod sync_intent_tests {
             )
             .unwrap();
         assert_eq!(token, b[0]);
+    }
+
+    /// CodeRabbit #1685 (7AWzYV): a valid intent token for an independent NFD
+    /// twin must not exempt a stale NFC entry that another writer retired after
+    /// the publisher read its snapshot. Control: once the stale NFC entry is
+    /// omitted, the same NFD token saves cleanly.
+    #[test]
+    fn nfd_token_does_not_exempt_stale_retired_nfc_twin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        assert_ne!(nfc, nfd);
+
+        let entry = SyncIndexEntry {
+            size: 10,
+            modified: Some(Utc::now()),
+            is_dir: false,
+            uploaded_at: None,
+        };
+        let mut initial = SyncIndex::new("/local".into(), "/remote".into());
+        initial.files.insert(nfc.clone(), entry.clone());
+        initial.files.insert(nfd.clone(), entry.clone());
+        let pair = index_filename(&initial.local_path, &initial.remote_path);
+        let mut conn = intent_connection_in(&dir.path().join("intents.db")).unwrap();
+        save_index_with_intents_in(&mut conn, &path, &initial, &[]).unwrap();
+
+        // Run A reads its planning snapshot (both NFC and NFD present) before
+        // run B retires the NFC entry.
+        let mut run_a_stale =
+            load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+                .unwrap()
+                .unwrap();
+
+        // Run B retires NFC and publishes the index with only NFD remaining.
+        let b_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfc)).unwrap();
+        let mut after_b = initial.clone();
+        after_b.files.remove(&nfc);
+        save_index_with_intents_in(&mut conn, &path, &after_b, &b_tokens).unwrap();
+
+        // Run A now completes KeepBoth for the independent NFD twin and tries
+        // to publish its stale snapshot that still carries the retired NFC key.
+        let a_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        let mut updated_nfd = entry.clone();
+        updated_nfd.size = 24;
+        run_a_stale.files.insert(nfd.clone(), updated_nfd.clone());
+
+        let err = save_index_with_intents_in(&mut conn, &path, &run_a_stale, &a_tokens)
+            .expect_err("NFD token must not exempt retired NFC twin");
+        assert!(
+            err.contains("compare again"),
+            "expected stale-publication refusal, got: {err}"
+        );
+        let on_disk = read_sync_index_file(&path).unwrap().unwrap();
+        assert!(
+            !on_disk.files.contains_key(&nfc),
+            "refused save must not resurrect retired NFC baseline"
+        );
+
+        // Control: dropping the stale NFC entry lets the NFD token publish.
+        let mut run_a_clean = run_a_stale.clone();
+        run_a_clean.files.remove(&nfc);
+        save_index_with_intents_in(&mut conn, &path, &run_a_clean, &a_tokens)
+            .expect("exact NFD token should publish when stale NFC twin is absent");
+        let committed = read_sync_index_file(&path).unwrap().unwrap();
+        assert!(!committed.files.contains_key(&nfc));
+        assert_eq!(committed.files.get(&nfd).map(|e| e.size), Some(24));
+    }
+
+    /// 7AaEWS: starting an intent for an independent NFC Unicode twin must not
+    /// replace or retire an active recovery fence owned by the NFD twin.
+    #[test]
+    fn independent_unicode_twin_intent_does_not_replace_failed_nfd_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        let pair = index_filename("/local", "/remote");
+        let mut conn = intent_connection_in(&dir.path().join("intents.db")).unwrap();
+
+        let entry = SyncIndexEntry {
+            size: 10,
+            modified: Some(Utc::now()),
+            is_dir: false,
+            uploaded_at: None,
+        };
+        let mut idx = SyncIndex::new("/local".into(), "/remote".into());
+        idx.files.insert(nfc.clone(), entry.clone());
+        save_index_with_intents_in(&mut conn, &path, &idx, &[]).unwrap();
+
+        // NFD KeepBoth fails rename, leaving its active fence in SQLite.
+        let _nfd_fence = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+
+        // Independent NFC KeepBoth starts and completes cleanly.
+        let nfc_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfc)).unwrap();
+        save_index_with_intents_in(&mut conn, &path, &idx, &nfc_tokens).unwrap();
+
+        // Reloading the index must still fence NFD (and NOT NFC).
+        let reloaded =
+            load_index_with_intents_in(&mut conn, &path, "/local", "/remote", || Ok(None))
+                .unwrap()
+                .unwrap();
+        assert!(
+            reloaded.pending_recovery_keys.contains(&nfd),
+            "NFD active fence must survive independent NFC completion: {:?}",
+            reloaded.pending_recovery_keys
+        );
+        assert!(
+            !reloaded.pending_recovery_keys.contains(&nfc),
+            "completed NFC twin must not be fenced: {:?}",
+            reloaded.pending_recovery_keys
+        );
+    }
+
+    /// 7AaEWq (part 1) + Minor (sync.rs:5206) + 7AaEWr:
+    /// 1) A stale `remote_spellings` entry (`NFD -> NFC`) must not extend an
+    ///    exact NFC recovery fence onto an unchanged independent NFD pair when
+    ///    both spellings exist on both sides.
+    /// 2) Control (genuine alias): when only one pair exists (`local NFD` <->
+    ///    `remote NFC`, or both now NFC while fence is NFD), the classifier
+    ///    marks it `Conflict` AND carries the exact matched recovery fence key
+    ///    into `FileComparison.recovery_fence_keys`.
+    #[test]
+    fn stale_remote_mapping_does_not_fence_independent_twin_while_alias_carries_fence_key() {
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        let t = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let mk_info = |p: &str| FileInfo {
+            name: p.to_string(),
+            path: p.to_string(),
+            size: 10,
+            modified: Some(t),
+            is_dir: false,
+            checksum: None,
+            checksum_alg: None,
+        };
+        let entry = SyncIndexEntry {
+            size: 10,
+            modified: Some(t),
+            is_dir: false,
+            uploaded_at: None,
+        };
+
+        // Case 1: Both NFC and NFD exist as independent exact pairs, with a
+        // stale `remote_spellings["NFD"] = "NFC"` from earlier history.
+        let mut idx = SyncIndex::new("/local".into(), "/remote".into());
+        idx.files.insert(nfc.clone(), entry.clone());
+        idx.files.insert(nfd.clone(), entry.clone());
+        idx.remote_spellings.insert(nfd.clone(), nfc.clone());
+
+        let pending = HashMap::from([(nfc.clone(), "tok-nfc".to_string())]);
+        let exact = HashMap::from([(nfc.clone(), vec![nfc.clone()])]);
+        fence_index_with_exact(&mut idx, &pending, &exact);
+        assert!(idx.pending_recovery_keys.contains(&nfc));
+        assert!(
+            !idx.pending_recovery_keys.contains(&nfd),
+            "fence_index_with_exact must not follow stale remote_spellings onto NFD"
+        );
+
+        let locals = HashMap::from([(nfc.clone(), mk_info(&nfc)), (nfd.clone(), mk_info(&nfd))]);
+        let remotes = HashMap::from([(nfc.clone(), mk_info(&nfc)), (nfd.clone(), mk_info(&nfd))]);
+        let rows = classify_with_summary(locals, remotes, &CompareOptions::default(), Some(&idx))
+            .differences;
+        assert!(
+            rows.iter()
+                .any(|r| r.relative_path == nfc && r.status == SyncStatus::Conflict),
+            "fenced NFC pair must stay Conflict: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| r.relative_path != nfd),
+            "independent unchanged NFD pair must stay Identical (not fenced via stale mapping): {rows:?}"
+        );
+
+        // Case 2 (7AaEWr control): Genuine alias where fence names NFD and both
+        // sides now hold only NFC -> Conflict with `recovery_fence_keys = [NFD]`
+        // and `recovery_fence_tokens = ["tok-nfd"]`.
+        let mut idx_alias = SyncIndex::new("/local".into(), "/remote".into());
+        idx_alias.pending_recovery_keys.insert(nfd.clone());
+        idx_alias
+            .pending_recovery_tokens
+            .insert(nfd.clone(), "tok-nfd".to_string());
+        idx_alias.unverified_keys.insert(nfd.clone());
+        let locals_alias = HashMap::from([(nfc.clone(), mk_info(&nfc))]);
+        let remotes_alias = HashMap::from([(nfc.clone(), mk_info(&nfc))]);
+        let rows_alias = classify_with_summary(
+            locals_alias,
+            remotes_alias,
+            &CompareOptions::default(),
+            Some(&idx_alias),
+        )
+        .differences;
+        let row = rows_alias
+            .iter()
+            .find(|r| r.relative_path == nfc)
+            .expect("genuine alias must surface as Conflict");
+        assert_eq!(row.status, SyncStatus::Conflict);
+        assert_eq!(
+            row.recovery_fence_keys,
+            vec![nfd.clone()],
+            "classifier must carry matched NFD fence key into writeback"
+        );
+        assert_eq!(
+            row.recovery_fence_tokens,
+            vec!["tok-nfd".to_string()],
+            "classifier must carry observed fence token generation into writeback"
+        );
+    }
+
+    /// 7Aa1Qx (Major): an archived NFD upload that already recorded its exact
+    /// `intent_token` must NOT synthesize a second NFC fence on reload, leaving
+    /// an independent NFC twin completely untouched; legacy journals without
+    /// `intent_token` still keep the NFC fallback.
+    #[test]
+    fn archived_nfd_upload_does_not_create_nfc_fence_and_preserves_nfc_twin() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("intents.sqlite3");
+        let idx_path = dir.path().join("pair.json");
+        let mut conn = intent_connection_in(&db).unwrap();
+        let pair = index_filename("/local", "/remote");
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+
+        // Modern journal: begin exact NFD intent, archive destination, then fail.
+        let nfd_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        let mut journal = SyncJournal::new(
+            "/local".into(),
+            "/remote".into(),
+            CompareDirection::Bidirectional,
+            RetryPolicy::default(),
+            VerifyPolicy::default(),
+        );
+        journal.entries.push(SyncJournalEntry {
+            intent_token: Some(nfd_tokens[0].clone()),
+            recovery_fence_tokens: Vec::new(),
+            baseline_key: Some(nfd.clone()),
+            source_path: None,
+            relative_path: nfd.clone(),
+            overwrites_existing: Some(true),
+            archive_state: Some("archived".into()),
+            archive_receipt: Some("bak/nfd".into()),
+            source_size: Some(10),
+            source_mtime: None,
+            source_sha256: None,
+            action: "upload".into(),
+            status: JournalEntryStatus::Failed,
+            attempts: 1,
+            last_error: None,
+            verified: None,
+            bytes_transferred: 0,
+            ec_status: None,
+            local_size: None,
+            local_modified: None,
+            uploaded_at: None,
+            seen_destination: None,
+        });
+
+        let mut base = SyncIndex::new("/local".into(), "/remote".into());
+        let t = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let entry = SyncIndexEntry {
+            size: 10,
+            modified: Some(t),
+            is_dir: false,
+            uploaded_at: None,
+        };
+        base.files.insert(nfc.clone(), entry.clone());
+        base.files.insert(nfd.clone(), entry.clone());
+        atomic_write(&idx_path, &serde_json::to_vec(&base).unwrap()).unwrap();
+
+        let loaded = load_index_with_intents_in(&mut conn, &idx_path, "/local", "/remote", || {
+            Ok(Some(journal.clone()))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(loaded.pending_recovery_keys.contains(&nfd));
+        assert!(
+            !loaded.pending_recovery_keys.contains(&nfc),
+            "importing modern archived NFD journal must not create an NFC fence: {:?}",
+            loaded.pending_recovery_keys
+        );
+
+        // 7Abf1R: If an NFD retry mints successor token B and stops BEFORE
+        // saving its journal (so the stale journal still holds token A),
+        // reloading the stale journal MUST see the successor at exact path NFD
+        // and MUST NOT synthesize an extra NFC fence!
+        let retry_tokens = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        let after_retry_crash =
+            load_index_with_intents_in(&mut conn, &idx_path, "/local", "/remote", || {
+                Ok(Some(journal.clone()))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(after_retry_crash.pending_recovery_keys.contains(&nfd));
+        assert!(
+            !after_retry_crash.pending_recovery_keys.contains(&nfc),
+            "stale journal after NFD successor token must NOT synthesize an NFC fence: {:?}",
+            after_retry_crash.pending_recovery_keys
+        );
+
+        // NFD resumes and publishes -> NFD fence clears cleanly, NFC twin unaffected.
+        save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &base,
+            &retry_tokens,
+            &[],
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let after =
+            load_index_with_intents_in(&mut conn, &idx_path, "/local", "/remote", || Ok(None))
+                .unwrap()
+                .unwrap();
+        assert!(
+            after.pending_recovery_keys.is_empty(),
+            "resumed NFD publish must leave zero fences behind: {:?}",
+            after.pending_recovery_keys
+        );
+
+        // Control: legacy journal WITHOUT intent_token still imports NFC fallback fence.
+        let mut legacy_journal = journal;
+        legacy_journal.entries[0].intent_token = None;
+        let legacy_loaded =
+            load_index_with_intents_in(&mut conn, &idx_path, "/local", "/remote", || {
+                Ok(Some(legacy_journal))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            legacy_loaded.pending_recovery_keys.contains(&nfc),
+            "legacy journal without intent_token must keep NFC fallback fencing: {:?}",
+            legacy_loaded.pending_recovery_keys
+        );
+    }
+
+    /// 7Aa1Qx (Minor) & 7Aa1QT & 7Aa1RE: conditional_retire_tokens retires a
+    /// matched legacy NFC fence (or alias fence) when its token is still
+    /// current, while NEVER retiring an independent exact NFC intent or a newer
+    /// replacement fence.
+    #[test]
+    fn conditional_retire_tokens_retires_legacy_or_alias_fence_without_touching_independent_or_newer_fence(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("intents.sqlite3");
+        let idx_path = dir.path().join("pair.json");
+        let mut conn = intent_connection_in(&db).unwrap();
+        let pair = index_filename("/local", "/remote");
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+
+        // Control A: legacy NFC row (no intent_exact row) matched by NFD retry.
+        conn.execute(
+            "INSERT INTO intents(pair,path,token,active) VALUES(?1,?2,?3,1)",
+            rusqlite::params![pair, nfc, "legacy-nfc-tok"],
+        )
+        .unwrap();
+        let retry_nfd = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        let idx = SyncIndex::new("/local".into(), "/remote".into());
+        save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &idx,
+            &retry_nfd,
+            &["legacy-nfc-tok".to_string()],
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let pending = pending_intents_in(&conn, &pair).unwrap();
+        assert!(
+            pending.is_empty(),
+            "exact NFD retry carrying matched legacy NFC token must retire both: {pending:?}"
+        );
+
+        // Control B: independent exact NFC intent (different token) MUST stay active
+        // even if an NFD save passes an older/stale token in conditional_retire_tokens.
+        let independent_nfc =
+            begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfc)).unwrap();
+        let nfd_run = begin_intents_in(&mut conn, &pair, std::slice::from_ref(&nfd)).unwrap();
+        save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &idx,
+            &nfd_run,
+            &["legacy-nfc-tok".to_string()],
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let pending_after = pending_intents_in(&conn, &pair).unwrap();
+        assert_eq!(
+            pending_after.get(&nfc),
+            Some(&independent_nfc[0]),
+            "independent exact NFC intent must remain active: {pending_after:?}"
+        );
+        assert!(
+            !pending_after.contains_key(&nfd),
+            "completed NFD intent must retire cleanly"
+        );
+    }
+
+    /// 7Aa1Qz: if `pre_commit_check` passes before `atomic_write` but fails
+    /// right after `atomic_write` (root swapped during the rename), the prior
+    /// index file is restored under the SQLite IMMEDIATE lock and all active
+    /// fences remain intact.
+    #[test]
+    fn post_write_check_failure_restores_prior_index_and_preserves_active_fences() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("intents.sqlite3");
+        let idx_path = dir.path().join("pair.json");
+        let mut conn = intent_connection_in(&db).unwrap();
+        let pair = index_filename("/local", "/remote");
+
+        let mut prior = SyncIndex::new("/local".into(), "/remote".into());
+        prior.files.insert(
+            "existing.txt".into(),
+            SyncIndexEntry {
+                size: 5,
+                modified: Some(DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap()),
+                is_dir: false,
+                uploaded_at: None,
+            },
+        );
+        save_index_with_intents_in(&mut conn, &idx_path, &prior, &[]).unwrap();
+        let prior_bytes = std::fs::read(&idx_path).unwrap();
+
+        let tokens = begin_intents_in(&mut conn, &pair, &["kb.txt".into()]).unwrap();
+        let mut next = prior.clone();
+        next.files.insert(
+            "kb.txt".into(),
+            SyncIndexEntry {
+                size: 99,
+                modified: Some(DateTime::<Utc>::from_timestamp(1_700_000_100, 0).unwrap()),
+                is_dir: false,
+                uploaded_at: None,
+            },
+        );
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let check = || -> Result<(), String> {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err("Local root changed before index commit".to_string())
+            }
+        };
+        let err = save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &next,
+            &tokens,
+            &[],
+            None,
+            false,
+            Some(&check),
+        )
+        .expect_err("post-write root change must fail commit");
+        assert!(err.contains("Local root changed"), "{err}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            std::fs::read(&idx_path).unwrap(),
+            prior_bytes,
+            "prior index file must be restored byte-for-byte on post-write failure"
+        );
+        let pending = pending_intents_in(&conn, &pair).unwrap();
+        assert_eq!(
+            pending.get("kb.txt"),
+            Some(&tokens[0]),
+            "active fence must remain intact when post-write check aborts commit"
+        );
+
+        // 7Abf1Z Part 1: Failure AFTER rename (sync_parent_dir failure) on the
+        // checked path must roll back the replaced index file AND keep fences active.
+        FAIL_NEXT_DIR_SYNC.with(|flag| flag.set(true));
+        let always_ok = || Ok::<(), String>(());
+        let dir_err = save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &next,
+            &tokens,
+            &[],
+            None,
+            false,
+            Some(&always_ok),
+        )
+        .expect_err("sync_parent_dir failure after rename must fail save");
+        assert!(dir_err.to_lowercase().contains("sync"), "{dir_err}");
+        assert_eq!(
+            std::fs::read(&idx_path).unwrap(),
+            prior_bytes,
+            "checked save must restore prior index when sync_parent_dir fails after rename"
+        );
+        assert_eq!(
+            pending_intents_in(&conn, &pair).unwrap().get("kb.txt"),
+            Some(&tokens[0]),
+            "active fence must remain intact after sync_parent_dir failure"
+        );
+
+        // 7Abf1Z Part 2: Root swap during the final SQL updates (3rd check right
+        // before tx.commit) must ALSO restore prior index and leave fences active.
+        let calls3 = std::sync::atomic::AtomicUsize::new(0);
+        let check3 = || -> Result<(), String> {
+            if calls3.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                Ok(())
+            } else {
+                Err("Local root changed before tx commit".to_string())
+            }
+        };
+        let err3 = save_index_with_trust_and_fence_in(
+            &mut conn,
+            &idx_path,
+            &next,
+            &tokens,
+            &[],
+            None,
+            false,
+            Some(&check3),
+        )
+        .expect_err("pre-tx-commit root change must fail commit");
+        assert!(err3.contains("before tx commit"), "{err3}");
+        assert_eq!(calls3.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(std::fs::read(&idx_path).unwrap(), prior_bytes);
+        assert_eq!(
+            pending_intents_in(&conn, &pair).unwrap().get("kb.txt"),
+            Some(&tokens[0]),
+            "active fence must remain intact when pre-tx-commit check aborts"
+        );
+    }
+
+    /// 7Abf1T & 7Abf1X:
+    /// 1) A matched recovery fence on a one-sided alias row MUST withhold
+    ///    `previously_synced` (preventing delete propagation), while an unfenced
+    ///    verified one-sided row keeps `previously_synced = true`.
+    /// 2) A legacy NFC fence while independent NFC & NFD files both exist MUST
+    ///    NOT authorize the NFD row to retire the NFC fence token.
+    #[test]
+    fn recovery_fence_withholds_one_sided_delete_and_legacy_fallback_cannot_retire_nfc_twin() {
+        let nfc = "caf\u{00e9}.txt".to_string();
+        let nfd = "cafe\u{0301}.txt".to_string();
+        let t = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let mk_info = |p: &str| FileInfo {
+            name: p.to_string(),
+            path: p.to_string(),
+            size: 10,
+            modified: Some(t),
+            is_dir: false,
+            checksum: None,
+            checksum_alg: None,
+        };
+        let entry = SyncIndexEntry {
+            size: 10,
+            modified: Some(t),
+            is_dir: false,
+            uploaded_at: None,
+        };
+
+        // --- 7Abf1T: NFD baseline -> remote NFC spelling + active exact NFC fence
+        // + remote-only NFC file (local vanished/archived) -> previously_synced
+        // MUST be false so bidirectional sync downloads instead of deleting! ---
+        let mut idx1 = SyncIndex::new("/local".into(), "/remote".into());
+        idx1.files.insert(nfd.clone(), entry.clone());
+        idx1.remote_spellings.insert(nfd.clone(), nfc.clone());
+        idx1.files.insert("clean.txt".into(), entry.clone());
+        let pending1 = HashMap::from([(nfc.clone(), "tok-nfc-exact".to_string())]);
+        let exact1 = HashMap::from([(nfc.clone(), vec![nfc.clone()])]);
+        fence_index_with_exact(&mut idx1, &pending1, &exact1);
+
+        let locals1 = HashMap::new();
+        let remotes1 = HashMap::from([
+            (nfc.clone(), mk_info(&nfc)),
+            ("clean.txt".into(), mk_info("clean.txt")),
+        ]);
+        let rows1 =
+            classify_with_summary(locals1, remotes1, &CompareOptions::default(), Some(&idx1))
+                .differences;
+        let fenced_remote = rows1
+            .iter()
+            .find(|r| r.relative_path == nfc)
+            .expect("fenced remote-only row present");
+        assert_eq!(fenced_remote.status, SyncStatus::RemoteOnly);
+        assert!(
+            !fenced_remote.previously_synced,
+            "matched recovery fence on one-sided alias row must withhold delete authority: {fenced_remote:?}"
+        );
+        let clean_remote = rows1
+            .iter()
+            .find(|r| r.relative_path == "clean.txt")
+            .expect("unfenced verified remote-only row present");
+        assert_eq!(clean_remote.status, SyncStatus::RemoteOnly);
+        assert!(
+            clean_remote.previously_synced,
+            "unfenced verified row must keep deletion authority"
+        );
+
+        // --- 7Abf1X: Legacy NFC fence (no intent_exact) + independent NFC & NFD
+        // files -> NFD row MUST NOT receive the NFC token, so completing NFD
+        // leaves the equal NFC pair as Conflict. ---
+        let mut idx2 = SyncIndex::new("/local".into(), "/remote".into());
+        idx2.files.insert(nfc.clone(), entry.clone());
+        idx2.files.insert(nfd.clone(), entry.clone());
+        let pending2 = HashMap::from([(nfc.clone(), "legacy-nfc-tok".to_string())]);
+        fence_index_with_exact(&mut idx2, &pending2, &HashMap::new());
+        let locals2 = HashMap::from([
+            (nfc.clone(), mk_info(&nfc)),
+            (
+                nfd.clone(),
+                FileInfo {
+                    size: 20,
+                    ..mk_info(&nfd)
+                },
+            ),
+        ]);
+        let remotes2 = HashMap::from([(nfc.clone(), mk_info(&nfc)), (nfd.clone(), mk_info(&nfd))]);
+        let rows2 =
+            classify_with_summary(locals2, remotes2, &CompareOptions::default(), Some(&idx2))
+                .differences;
+        let nfd_row = rows2
+            .iter()
+            .find(|r| r.relative_path == nfd)
+            .expect("modified NFD row present");
+        assert!(
+            nfd_row.recovery_fence_tokens.is_empty(),
+            "NFD twin must NOT receive legacy NFC fence token when NFC twin exists: {nfd_row:?}"
+        );
+        let nfc_row = rows2
+            .iter()
+            .find(|r| r.relative_path == nfc)
+            .expect("equal NFC pair must surface as Conflict");
+        assert_eq!(nfc_row.status, SyncStatus::Conflict);
+        assert_eq!(
+            nfc_row.recovery_fence_tokens,
+            vec!["legacy-nfc-tok".to_string()]
+        );
+
+        // Control: unambiguous alias (only NFD exists, no NFC owner) DOES get
+        // the legacy NFC token so recovery can retire it.
+        let locals_alias = HashMap::from([(nfd.clone(), mk_info(&nfd))]);
+        let remotes_alias = HashMap::from([(nfd.clone(), mk_info(&nfd))]);
+        let rows_alias = classify_with_summary(
+            locals_alias,
+            remotes_alias,
+            &CompareOptions::default(),
+            Some(&idx2),
+        )
+        .differences;
+        let alias_row = rows_alias
+            .iter()
+            .find(|r| r.relative_path == nfd)
+            .expect("unambiguous alias row present");
+        assert_eq!(alias_row.status, SyncStatus::Conflict);
+        assert_eq!(
+            alias_row.recovery_fence_tokens,
+            vec!["legacy-nfc-tok".to_string()]
+        );
+    }
+
+    #[test]
+    fn intent_backup_legacy_schema_migrates_preserving_rows_and_inherits_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("intents.sqlite");
+
+        // 1. Seed a DB with the LEGACY 2-column primary key `PRIMARY KEY(token, pair)`
+        //    (as created by earlier local build 88f2f27b0) plus an active intent row.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE intents(pair TEXT NOT NULL, path TEXT NOT NULL,
+                    token TEXT NOT NULL, active INTEGER NOT NULL, PRIMARY KEY(pair,path));
+                 CREATE TABLE intent_clock(id INTEGER PRIMARY KEY CHECK(id=0), seq INTEGER NOT NULL);
+                 CREATE TABLE intent_begun(token TEXT PRIMARY KEY, pair TEXT NOT NULL, seq INTEGER NOT NULL);
+                 CREATE TABLE intent_exact(token TEXT NOT NULL, pair TEXT NOT NULL,
+                    exact_path TEXT NOT NULL, PRIMARY KEY(token, exact_path));
+                 CREATE TABLE intent_backup(token TEXT NOT NULL, pair TEXT NOT NULL,
+                    backup_path TEXT NOT NULL, PRIMARY KEY(token, pair));
+                 CREATE TABLE intent_retired(pair TEXT NOT NULL, path TEXT NOT NULL,
+                    seq INTEGER NOT NULL, PRIMARY KEY(pair,path));
+                 INSERT INTO intents(pair, path, token, active)
+                    VALUES('pair-a', 'report.txt', 'tok-1', 1);
+                 INSERT INTO intent_backup(token, pair, backup_path)
+                    VALUES('tok-1', 'pair-a', '/cloud/.aeroftp_bak_1.aerotmp');",
+            )
+            .unwrap();
+        }
+
+        // 2. Opening via `intent_connection_in` migrates `intent_backup`
+        //    transactionally to `PRIMARY KEY(token, pair, backup_path)` while
+        //    preserving the existing row.
+        let mut conn = intent_connection_in(&db_path).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO intent_backup(token, pair, backup_path)
+             VALUES('tok-1', 'pair-a', '/cloud/.aeroftp_bak_2.aerotmp')",
+            [],
+        )
+        .unwrap();
+        let read_backups = |c: &rusqlite::Connection, tok: &str| -> Vec<String> {
+            let mut stmt = c
+                .prepare("SELECT backup_path FROM intent_backup WHERE pair='pair-a' AND token=?1 ORDER BY backup_path")
+                .unwrap();
+            stmt.query_map([tok], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            read_backups(&conn, "tok-1"),
+            vec![
+                "/cloud/.aeroftp_bak_1.aerotmp".to_string(),
+                "/cloud/.aeroftp_bak_2.aerotmp".to_string(),
+            ],
+            "migrated schema must retain the pre-existing row AND accept a second backup on the same token"
+        );
+
+        // 3. Atomic token replacement + backup inheritance + new backup insert
+        //    in a single IMMEDIATE transaction via `begin_intents_checked_in`.
+        let new_tokens = begin_intents_checked_in(
+            &mut conn,
+            "pair-a",
+            &["report.txt".to_string()],
+            None,
+            &[],
+            Some("/cloud/.aeroftp_bak_3.aerotmp"),
+        )
+        .unwrap();
+        assert_eq!(new_tokens.len(), 1);
+        assert_ne!(new_tokens[0], "tok-1");
+        assert_eq!(
+            read_backups(&conn, &new_tokens[0]),
+            vec![
+                "/cloud/.aeroftp_bak_1.aerotmp".to_string(),
+                "/cloud/.aeroftp_bak_2.aerotmp".to_string(),
+                "/cloud/.aeroftp_bak_3.aerotmp".to_string(),
+            ],
+            "replacement token must atomically inherit all prior backups and record the new backup"
+        );
+
+        // 4. Re-opening is idempotent and preserves all migrated rows.
+        drop(conn);
+        let conn2 = intent_connection_in(&db_path).unwrap();
+        assert_eq!(
+            read_backups(&conn2, &new_tokens[0]).len(),
+            3,
+            "re-running migration check must be a no-op preserving all rows"
+        );
+    }
+
+    #[test]
+    fn durable_recovery_notices_transfer_atomically_survive_crash_rollback_and_inaccessible_backup()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("intents.sqlite");
+        let idx_path = dir.path().join("index.json");
+        let mut conn = intent_connection_in(&db_path).unwrap();
+
+        // Real backup files on disk: one preserved, one already discarded (absent).
+        let bak_preserved = dir.path().join(".aeroftp_bak_preserved.aerotmp");
+        let bak_discarded = dir.path().join(".aeroftp_bak_discarded.aerotmp");
+        std::fs::write(&bak_preserved, b"original-bytes").unwrap();
+        let bak_preserved_s = bak_preserved.to_string_lossy().into_owned();
+        let bak_discarded_s = bak_discarded.to_string_lossy().into_owned();
+
+        // 1. Atomic transfer in `retire_sync_intent_tokens_in` + SQLite rollback check.
+        let tok_retire = begin_intents_checked_in(
+            &mut conn,
+            "pair-r4",
+            &["doc.txt".to_string()],
+            None,
+            &[],
+            Some(&bak_preserved_s),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO intent_backup(token, pair, backup_path) VALUES(?1, 'pair-r4', ?2)",
+            rusqlite::params![&tok_retire[0], &bak_discarded_s],
+        )
+        .unwrap();
+
+        // Inject a SQLite failure during `DELETE FROM intent_backup` to verify full rollback.
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_intent_backup_delete
+             BEFORE DELETE ON intent_backup
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected delete failure');
+             END;",
+        )
+        .unwrap();
+        let failed = retire_sync_intent_tokens_in(&mut conn, "pair-r4", &tok_retire);
+        assert!(
+            failed.is_err(),
+            "injected SQLite error must fail retirement"
+        );
+        assert!(
+            list_pending_recovery_backup_notices_in(&conn, Some("pair-r4"))
+                .unwrap()
+                .is_empty(),
+            "rolled-back retirement must not leave partial recovery_backup_notices"
+        );
+        let remaining_intent_backups: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM intent_backup WHERE pair='pair-r4' AND token=?1",
+                [&tok_retire[0]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining_intent_backups, 2,
+            "rolled-back retirement must preserve intent_backup rows"
+        );
+
+        // Remove trigger and retire cleanly: preserved backup transfers atomically,
+        // already-discarded (NotFound) backup does not create a spurious notice.
+        conn.execute_batch("DROP TRIGGER temp.fail_intent_backup_delete;")
+            .unwrap();
+        retire_sync_intent_tokens_in(&mut conn, "pair-r4", &tok_retire).unwrap();
+        assert_eq!(
+            list_pending_recovery_backup_notices_in(&conn, Some("pair-r4")).unwrap(),
+            vec![("doc.txt".to_string(), bak_preserved_s.clone())],
+            "retirement must atomically transfer preserved backup and skip confirmed-absent backup"
+        );
+
+        // 2. Reading notices (simulating crash/restart before UI ack) never deletes them,
+        //    and re-recording is persistently deduplicated.
+        record_recovery_backup_notices_in(
+            &mut conn,
+            "pair-r4",
+            &[("doc.txt".to_string(), bak_preserved_s.clone())],
+        )
+        .unwrap();
+        drop(conn);
+        let mut conn = intent_connection_in(&db_path).unwrap();
+        assert_eq!(
+            list_pending_recovery_backup_notices_in(&conn, None).unwrap(),
+            vec![("doc.txt".to_string(), bak_preserved_s.clone())],
+            "unacknowledged notice must survive restart without duplication"
+        );
+
+        // 3. Explicit UI ack deletes ONLY acknowledged notices.
+        let removed = ack_recovery_backup_notices_in(
+            &mut conn,
+            &[("doc.txt".to_string(), bak_preserved_s.clone())],
+        )
+        .unwrap();
+        assert_eq!(removed, 1);
+        assert!(
+            list_pending_recovery_backup_notices_in(&conn, Some("pair-r4"))
+                .unwrap()
+                .is_empty(),
+            "explicit UI ack must clear acknowledged notice"
+        );
+
+        // 4. `save_index_with_intents_in` transfers preserved backups atomically
+        //    before deleting `intent_backup`, including on orphan GC.
+        let bak_save = dir.path().join(".aeroftp_bak_save.aerotmp");
+        std::fs::write(&bak_save, b"save-orig").unwrap();
+        let bak_save_s = bak_save.to_string_lossy().into_owned();
+        let index = SyncIndex::new(dir.path().to_string_lossy().into_owned(), "/remote".into());
+        let pair_save = index_filename(&index.local_path, &index.remote_path);
+        let tok_save = begin_intents_checked_in(
+            &mut conn,
+            &pair_save,
+            &["report.txt".to_string()],
+            None,
+            &[],
+            Some(&bak_save_s),
+        )
+        .unwrap();
+        save_index_with_intents_in(&mut conn, &idx_path, &index, &tok_save).unwrap();
+        assert_eq!(
+            list_pending_recovery_backup_notices_in(&conn, Some(&pair_save)).unwrap(),
+            vec![("report.txt".to_string(), bak_save_s.clone())],
+            "save_index_with_intents_in must atomically preserve notice before deleting intent_backup"
+        );
+        let _ =
+            ack_recovery_backup_notices_in(&mut conn, &[("report.txt".to_string(), bak_save_s)]);
+
+        // 5. Temporarily inaccessible backup (PermissionDenied) must NOT be treated
+        //    as absent and must NOT cause notice deletion.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_dir = dir.path().join("locked_subdir");
+            std::fs::create_dir_all(&locked_dir).unwrap();
+            let locked_bak = locked_dir.join(".aeroftp_bak_locked.aerotmp");
+            std::fs::write(&locked_bak, b"locked-orig").unwrap();
+            let locked_bak_s = locked_bak.to_string_lossy().into_owned();
+
+            struct RestorePerms(std::path::PathBuf);
+            impl Drop for RestorePerms {
+                fn drop(&mut self) {
+                    let _ =
+                        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+            let _guard = RestorePerms(locked_dir.clone());
+            std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+            // Skip permission assertion only if running as root (CAP_DAC_OVERRIDE).
+            let probe = std::fs::metadata(&locked_bak);
+            if matches!(probe, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied) {
+                assert!(
+                    !backup_file_is_confirmed_absent(&locked_bak_s),
+                    "PermissionDenied must NEVER be treated as confirmed absent"
+                );
+                let tok_locked = begin_intents_checked_in(
+                    &mut conn,
+                    "pair-r4",
+                    &["locked.txt".to_string()],
+                    None,
+                    &[],
+                    Some(&locked_bak_s),
+                )
+                .unwrap();
+                retire_sync_intent_tokens_in(&mut conn, "pair-r4", &tok_locked).unwrap();
+                assert_eq!(
+                    list_pending_recovery_backup_notices_in(&conn, Some("pair-r4")).unwrap(),
+                    vec![("locked.txt".to_string(), locked_bak_s.clone())],
+                    "inaccessible backup must still transfer to durable notices and survive reads"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_notices_gc_skips_active_inherited_backup_and_deduplicates_after_ack_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("intents_gc_ack.sqlite");
+        let idx_path = dir.path().join("index_gc_ack.json");
+
+        // 1. Verify concurrent schema migration from pre-`acked` table succeeds
+        //    on two simultaneous connections without `duplicate column name: acked`
+        //    and preserves pending rows.
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE recovery_backup_notices(
+                    pair TEXT NOT NULL,
+                    original_path TEXT NOT NULL,
+                    backup_path TEXT NOT NULL,
+                    PRIMARY KEY(pair, original_path, backup_path)
+                );
+                INSERT INTO recovery_backup_notices(pair, original_path, backup_path)
+                VALUES('legacy-pair', 'legacy.txt', '/tmp/.aeroftp_bak_legacy.aerotmp');",
+            )
+            .unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let db1 = db_path.clone();
+        let db2 = db_path.clone();
+        let b1 = std::sync::Arc::clone(&barrier);
+        let b2 = std::sync::Arc::clone(&barrier);
+        let t_mig1 = std::thread::spawn(move || {
+            b1.wait();
+            intent_connection_in(&db1).map(|_| ())
+        });
+        let t_mig2 = std::thread::spawn(move || {
+            b2.wait();
+            intent_connection_in(&db2).map(|_| ())
+        });
+        t_mig1
+            .join()
+            .unwrap()
+            .expect("concurrent opener 1 must migrate cleanly");
+        t_mig2
+            .join()
+            .unwrap()
+            .expect("concurrent opener 2 must re-check schema inside IMMEDIATE tx without error");
+        // Also verify direct concurrent calls to `migrate_recovery_backup_notices_schema`
+        // on two already-open WAL connections racing past the outer PRAGMA check.
+        let db_direct = dir.path().join("intents_direct_race.sqlite");
+        {
+            let raw = rusqlite::Connection::open(&db_direct).unwrap();
+            raw.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                CREATE TABLE recovery_backup_notices(
+                    pair TEXT NOT NULL,
+                    original_path TEXT NOT NULL,
+                    backup_path TEXT NOT NULL,
+                    PRIMARY KEY(pair, original_path, backup_path)
+                );",
+            )
+            .unwrap();
+        }
+        let mut c1 = rusqlite::Connection::open(&db_direct).unwrap();
+        c1.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let mut c2 = rusqlite::Connection::open(&db_direct).unwrap();
+        c2.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let b_direct = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let bd1 = std::sync::Arc::clone(&b_direct);
+        let bd2 = std::sync::Arc::clone(&b_direct);
+        let td1 = std::thread::spawn(move || {
+            bd1.wait();
+            migrate_recovery_backup_notices_schema(&mut c1)
+        });
+        let td2 = std::thread::spawn(move || {
+            bd2.wait();
+            migrate_recovery_backup_notices_schema(&mut c2)
+        });
+        td1.join()
+            .unwrap()
+            .expect("direct concurrent migrator 1 must succeed");
+        td2.join()
+            .unwrap()
+            .expect("direct concurrent migrator 2 must succeed");
+
+        let mut conn = intent_connection_in(&db_path).unwrap();
+        assert_eq!(
+            list_pending_recovery_backup_notices_in(&conn, Some("legacy-pair")).unwrap(),
+            vec![(
+                "legacy.txt".to_string(),
+                "/tmp/.aeroftp_bak_legacy.aerotmp".to_string()
+            )],
+            "migration to `acked` column must retain existing pending notices"
+        );
+
+        // 2. Full sequence: replacement (T1 -> T2 inheriting B1) -> GC -> ACK ->
+        //    retirement of T2 -> restart.
+        let bak_b1 = dir.path().join(".aeroftp_bak_b1.aerotmp");
+        let bak_b2 = dir.path().join(".aeroftp_bak_b2.aerotmp");
+        std::fs::write(&bak_b1, b"copy-v1").unwrap();
+        std::fs::write(&bak_b2, b"copy-v2").unwrap();
+        let b1_s = bak_b1.to_string_lossy().into_owned();
+        let b2_s = bak_b2.to_string_lossy().into_owned();
+
+        let index = SyncIndex::new(dir.path().to_string_lossy().into_owned(), "/remote".into());
+        let pair_key = index_filename(&index.local_path, &index.remote_path);
+
+        let t1 = begin_intents_checked_in(
+            &mut conn,
+            &pair_key,
+            &["report.txt".to_string()],
+            None,
+            &[],
+            Some(&b1_s),
+        )
+        .unwrap();
+        // Replace T1 with T2, atomically inheriting B1 and attaching B2.
+        let t2 = begin_intents_checked_in(
+            &mut conn,
+            &pair_key,
+            &["report.txt".to_string()],
+            None,
+            &t1,
+            Some(&b2_s),
+        )
+        .unwrap();
+        assert_ne!(t1[0], t2[0]);
+
+        // Unrelated clean save runs orphan GC on T1 while T2 is still active.
+        save_index_with_intents_in(&mut conn, &idx_path, &index, &[]).unwrap();
+        assert!(
+            list_pending_recovery_backup_notices_in(&conn, Some(&pair_key))
+                .unwrap()
+                .is_empty(),
+            "GC must NOT emit a notice for B1 while active replacement token T2 still owns B1"
+        );
+
+        // Even if the UI has already seen and ACKed B1 early (e.g. via live event),
+        // retiring T2 later and restarting MUST NOT re-emit B1.
+        record_recovery_backup_notices_in(
+            &mut conn,
+            &pair_key,
+            &[("report.txt".to_string(), b1_s.clone())],
+        )
+        .unwrap();
+        assert_eq!(
+            ack_recovery_backup_notices_in(&mut conn, &[("report.txt".to_string(), b1_s.clone())])
+                .unwrap(),
+            1
+        );
+
+        // Now retire T2 (which owns both B1 and B2): only un-acked B2 becomes pending.
+        retire_sync_intent_tokens_in(&mut conn, &pair_key, &t2).unwrap();
+        assert_eq!(
+            list_pending_recovery_backup_notices_in(&conn, Some(&pair_key)).unwrap(),
+            vec![("report.txt".to_string(), b2_s.clone())],
+            "retiring T2 must NOT re-insert already-ACKed B1, while surfacing un-acked B2"
+        );
+
+        // ACK B2, simulate restart, and re-record both -> zero duplicates.
+        assert_eq!(
+            ack_recovery_backup_notices_in(&mut conn, &[("report.txt".to_string(), b2_s.clone())])
+                .unwrap(),
+            1
+        );
+        drop(conn);
+        let mut conn_restarted = intent_connection_in(&db_path).unwrap();
+        record_recovery_backup_notices_in(
+            &mut conn_restarted,
+            &pair_key,
+            &[
+                ("report.txt".to_string(), b1_s),
+                ("report.txt".to_string(), b2_s),
+            ],
+        )
+        .unwrap();
+        assert!(
+            list_pending_recovery_backup_notices_in(&conn_restarted, Some(&pair_key))
+                .unwrap()
+                .is_empty(),
+            "post-ACK notices must stay deduplicated across restarts and re-registration"
+        );
+    }
+
+    #[test]
+    fn round5_readonly_recovery_backup_notice_status_distinguishes_acked_pending_absent_and_errors()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("intents-ro.sqlite3");
+        let pair = "pair-ro";
+        let bak_acked = "/tmp/.aeroftp_bak_ro_acked.aerotmp";
+        let bak_pending = "/tmp/.aeroftp_bak_ro_pending.aerotmp";
+        let bak_absent = "/tmp/.aeroftp_bak_ro_absent.aerotmp";
+
+        // 1. Missing database file -> Absent (not an error, never creates file).
+        assert_eq!(
+            lookup_recovery_backup_notice_status_readonly_in(
+                &db_path,
+                pair,
+                "report.txt",
+                bak_absent
+            )
+            .unwrap(),
+            RecoveryBackupNoticeStatus::Absent
+        );
+        assert!(
+            !db_path.exists(),
+            "read-only lookup must never create the SQLite database file"
+        );
+
+        // 2. Populate Acked + Pending rows, close connection, then make DB read-only.
+        {
+            let mut conn = intent_connection_in(&db_path).unwrap();
+            record_recovery_backup_notices_in(
+                &mut conn,
+                pair,
+                &[
+                    ("report.txt".to_string(), bak_acked.to_string()),
+                    ("notes.txt".to_string(), bak_pending.to_string()),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                ack_recovery_backup_notices_in(
+                    &mut conn,
+                    &[("report.txt".to_string(), bak_acked.to_string())]
+                )
+                .unwrap(),
+                1
+            );
+            // Checkpoint WAL so the main DB file alone holds committed state in read-only mode.
+            let _ =
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+
+        assert_eq!(
+            lookup_recovery_backup_notice_status_readonly_in(
+                &db_path,
+                pair,
+                "report.txt",
+                bak_acked
+            )
+            .unwrap(),
+            RecoveryBackupNoticeStatus::Acked
+        );
+        assert_eq!(
+            lookup_recovery_backup_notice_status_readonly_in(
+                &db_path,
+                pair,
+                "notes.txt",
+                bak_pending
+            )
+            .unwrap(),
+            RecoveryBackupNoticeStatus::Pending
+        );
+        assert_eq!(
+            lookup_recovery_backup_notice_status_readonly_in(
+                &db_path,
+                pair,
+                "other.txt",
+                bak_absent
+            )
+            .unwrap(),
+            RecoveryBackupNoticeStatus::Absent
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644));
+        }
+
+        // 3. Corrupt / non-SQLite database file -> Err (caller retains fallback).
+        let corrupt_path = dir.path().join("corrupt.sqlite3");
+        std::fs::write(&corrupt_path, b"not a valid sqlite database header").unwrap();
+        assert!(
+            lookup_recovery_backup_notice_status_readonly_in(
+                &corrupt_path,
+                pair,
+                "report.txt",
+                bak_acked
+            )
+            .is_err(),
+            "corrupt/unreadable DB must return Err rather than falsely claiming Acked or Absent"
+        );
+
+        // 4. Confirmed ACK returns exact identities (newly acked + already acked=1)
+        //    and excludes absent/unpersisted fallback notices (partial batch included).
+        {
+            let mut conn = intent_connection_in(&db_path).unwrap();
+            let confirmed = ack_recovery_backup_notices_confirmed_in(
+                &mut conn,
+                &[
+                    ("report.txt".to_string(), bak_acked.to_string()),
+                    ("notes.txt".to_string(), bak_pending.to_string()),
+                    ("missing.txt".to_string(), bak_absent.to_string()),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                confirmed,
+                vec![
+                    ("report.txt".to_string(), bak_acked.to_string()),
+                    ("notes.txt".to_string(), bak_pending.to_string()),
+                ],
+                "confirmed ACK must include already-acked and newly-acked rows while excluding absent notices"
+            );
+            // Calling again for only an absent notice returns empty Vec.
+            let confirmed_absent = ack_recovery_backup_notices_confirmed_in(
+                &mut conn,
+                &[("missing.txt".to_string(), bak_absent.to_string())],
+            )
+            .unwrap();
+            assert!(
+                confirmed_absent.is_empty(),
+                "absent fallback notice must not be confirmed as ACKed"
+            );
+        }
     }
 }

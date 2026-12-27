@@ -10,8 +10,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-    X, Plus, Trash2, Folder, Globe, ToggleLeft, ToggleRight, Server, Edit2,
-    ArrowLeftRight, ArrowRight, ArrowLeft, Shield, Shrink
+    X, Plus, Trash2, Folder, Globe, ToggleLeft, ToggleRight, Server,
+    Shield, Shrink,
 } from 'lucide-react';
 import { CloudPathPair, CloudPairsConfig, CloudSyncDirection } from '../types';
 import { useTranslation } from '../i18n';
@@ -20,6 +20,7 @@ import { loadSavedServerProfiles } from '../utils/serverProfileStore';
 import { pickFile } from '../utils/pickPath';
 import { useGuardedClose } from '../hooks/useGuardedClose';
 import { useInFlight } from '../hooks/useInFlight';
+import { useTauriListener } from '../hooks/useTauriListener';
 import { GuardedCloseConfirm } from './GuardedCloseConfirm';
 
 const MAX_CLOUD_PAIRS = 32;
@@ -95,7 +96,7 @@ export function rebaseDraft(draft: CloudPathPair[], sent: CloudPathPair[], store
             const typed = (mine as unknown as Record<string, unknown>)[key];
             if (!same(typed, (asSent as unknown as Record<string, unknown>)[key])) merged[key] = typed;
         }
-        const target = (p: CloudPathPair) => [p.server_profile, p.local_path, p.protocol_type, p.connection_params];
+        const target = (p: CloudPathPair) => [p.server_profile, p.server_profile_id ?? null, p.local_path, p.protocol_type, p.connection_params];
         if (!same(target(mine), target(asSent))) merged.remote_path = mine.remote_path;
         return merged as unknown as CloudPathPair;
     });
@@ -117,7 +118,10 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
     const [saveError, setSaveError] = useState<string | null>(null);
     // A save already sent goes on after a close, and pair edits not yet saved would be lost by one: the backdrop
     // is inert in both cases and the X asks first (Discussion #1527).
-    const pairsChanged = !loading && JSON.stringify(pairs) !== JSON.stringify(persistedPairs);
+    // The date of the last sync is the backend's: a late reply can carry an
+    // older one, which is no edit.
+    const edited = (list: CloudPathPair[]) => JSON.stringify(list.map(pair => ({ ...pair, last_sync: null })));
+    const pairsChanged = !loading && edited(pairs) !== edited(persistedPairs);
     // Add, remove, toggle and the legacy import persist on their own, without
     // Save: they count as busy too, so a stray click cannot close the editor
     // before their result or error shows (Discussion #1527).
@@ -187,6 +191,19 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
         return () => { opening.current += 1; };
     }, [isOpen]);
 
+    // A sync that ends while the list is open dates its pair. Only the date is
+    // taken in, in the draft and in the list it was read as.
+    useTauriListener('cloud_sync_complete', async () => {
+        const asked = opening.current;
+        const stored = await invoke<CloudPairsConfig>('get_cloud_pairs_config').catch(() => null);
+        if (asked !== opening.current) return;
+        const dated = (list: CloudPathPair[]) => list.map(pair => ({
+            ...pair, last_sync: stored?.pairs.find(now => now.id === pair.id)?.last_sync ?? pair.last_sync,
+        }));
+        setPairs(dated);
+        setPersistedPairs(dated);
+    }, [], { enabled: isOpen });
+
     const handleAdd = async () => {
         // After a failed load an add that also failed would leave a local-only
         // pair that Save may not write: nothing is added until a load succeeds.
@@ -203,6 +220,7 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
             remote_path: base.remote_folder || '/cloud/',
             enabled: true,
             server_profile: base.server_profile || '',
+            server_profile_id: base.server_profile_id ?? null,
             protocol_type: base.protocol_type || 'ftp',
             connection_params: base.connection_params || {},
             sync_direction: (base.sync_direction as CloudSyncDirection) || 'bidirectional',
@@ -260,6 +278,7 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
             p.id === pairId ? { ...p, enabled: !p.enabled } : p
         );
         setPairs(updated);
+        setSaveError(null);
         const asked = opening.current;
         requests.begin(pairId);
         try {
@@ -278,6 +297,7 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
         } catch (e) {
             logger.error('[CloudPairsEditor] toggle save failed, rolling back:', e);
             if (asked !== opening.current) return;
+            setSaveError(String(e));
             // Only the toggle goes back: fields typed meanwhile stay.
             const toggled = updated.find(p => p.id === pairId)?.enabled;
             setPairs(current => current.map(p => p.id === pairId && p.enabled === toggled ? { ...p, enabled: !toggled } : p));
@@ -294,16 +314,26 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
         updatePairField(pairId, 'sync_direction', dir);
     };
 
-    const handleProfileChange = (pairId: string, profile: string) => {
-        updatePairField(pairId, 'server_profile', profile);
+    // The saved server is chosen by its id: two may have the same name.
+    const handleProfileChange = (pairId: string, serverId: string) => {
+        const server = savedServers.find((s: any) => s.id === serverId);
+        updatePairField(pairId, 'server_profile', server ? server.name || server.host : '');
+        updatePairField(pairId, 'server_profile_id', server?.id ?? null);
         // FIX-1: also capture the real protocol from the saved server so the
         // pair is persisted with correct protocol_type (not default 'ftp').
         // Worker will still defensively resolve, but this makes stored data correct.
-        const server = savedServers.find((s: any) => (s.name || s.host) === profile);
         if (server && server.protocol) {
             updatePairField(pairId, 'protocol_type', server.protocol);
         }
     };
+
+    // The saved server a pair shows as chosen. A pair with an id shows that
+    // one; one saved before ids were stored shows the server of its name, once
+    // its account is known. Any other shows its own name apart from the list,
+    // so that a server of the same name can still be chosen.
+    const chosenServer = (pair: CloudPathPair) => savedServers.find((s: any) => pair.server_profile_id
+        ? s.id === pair.server_profile_id
+        : Boolean(pair.account) && (s.name || s.host) === pair.server_profile);
 
     const handleVersioningChange = (pairId: string, val: VersioningSelectValue) => {
         const strat = fromVersioningSelectValue(val);
@@ -357,6 +387,7 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
             remote_path: legacyConfig.remote_folder || '/',
             enabled: true,
             server_profile: legacyConfig.server_profile || '',
+            server_profile_id: legacyConfig.server_profile_id ?? null,
             protocol_type: legacyConfig.protocol_type || 'ftp',
             connection_params: legacyConfig.connection_params || {},
             sync_direction: (legacyConfig.sync_direction as CloudSyncDirection) || 'bidirectional',
@@ -389,11 +420,6 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
     };
 
     if (!isOpen) return null;
-
-    const dirLabel = (d: CloudSyncDirection) =>
-        d === 'bidirectional' ? t('cloud.directionBidirectional') || 'Bidirectional' :
-        d === 'local_to_remote' ? t('cloud.directionSendOnly') || 'Send only' :
-        t('cloud.directionReceiveOnly') || 'Receive only';
 
     return (
         <div className="fixed inset-0 bg-black/60 z-[9999] flex items-center justify-center p-4" onClick={guarded.onBackdropClick} role="dialog" aria-modal="true" aria-label={t('cloud.pairsEditorLabel')}>
@@ -453,6 +479,7 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
                         pairs.map((pair, idx) => {
                             const vSel = toVersioningSelectValue(pair.versioning_strategy);
                             const excludeText = (pair.exclude_patterns || []).join('\n');
+                            const server = chosenServer(pair);
                             return (
                                 <div
                                     key={pair.id}
@@ -516,13 +543,16 @@ export const CloudPairsEditor: React.FC<CloudPairsEditorProps> = ({ isOpen, onCl
                                         <div>
                                             <label className="block text-[10px] text-gray-500 mb-0.5">{t('cloud.serverProfile') || 'Server Profile'}</label>
                                             <select
-                                                value={pair.server_profile}
+                                                value={server?.id ?? pair.server_profile}
                                                 onChange={e => handleProfileChange(pair.id, e.target.value)}
                                                 className="w-full text-xs bg-gray-100 dark:bg-gray-700 rounded px-2 py-1"
                                             >
                                                 <option value="">{t('cloud.selectServer') || 'Select saved server...'}</option>
+                                                {!server && pair.server_profile && (
+                                                    <option value={pair.server_profile}>{pair.server_profile}</option>
+                                                )}
                                                 {savedServers.map(s => (
-                                                    <option key={s.id || s.name} value={s.name || s.host}>{s.name || s.host}</option>
+                                                    <option key={s.id} value={s.id}>{s.name || s.host}</option>
                                                 ))}
                                             </select>
                                         </div>

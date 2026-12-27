@@ -56,6 +56,7 @@ Var AeroFTPHadDesktopShortcut
 ; docs/dev/aeroftp-windows-path-hook-bug-report-2026-04-25.md.
 !include "${__FILEDIR__}\association-choices.nsh"
 !include "${__FILEDIR__}\associations-generated.nsh"
+!include "${__FILEDIR__}\url-handlers-generated.nsh"
 
 !macro NSIS_HOOK_PREINSTALL
     StrCpy $AeroFTPWasInstalled "no"
@@ -172,6 +173,12 @@ Var AeroFTPHadDesktopShortcut
     ; Apply the same persisted choices on normal, silent and updater installs.
     !insertmacro AeroFTPApplyAssociationChoices
 
+    ; URL schemes are not part of the two file-format choices: AeroFTP is
+    ; registered as a candidate handler for every scheme even when both file
+    ; groups are disabled, so a profile link works on any install. Registration
+    ; is per-user, additive and default-free (see url-handlers-generated.nsh).
+    !insertmacro AeroFTPRegister_urls
+
     ; Flush Explorer's icon cache so the doc-style MIME icons are
     ; rendered immediately after install (otherwise users would have
     ; to log out / restart Explorer to see the change). The cache file
@@ -220,6 +227,9 @@ Var AeroFTPHadDesktopShortcut
         !insertmacro AeroFTPUnregister_owned
         !insertmacro AeroFTPUnregister_archives
         !insertmacro AeroFTPUnregister_common
+        ; URL handlers are always installed, so a full uninstall always removes
+        ; them. Upgrades skip this branch and the new installer re-registers.
+        !insertmacro AeroFTPUnregister_urls
         !insertmacro AeroFTPRemoveArchiveHistory
         System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0000, p 0, p 0)'
     _aeroftp_keep_associations:
@@ -321,7 +331,7 @@ Var AeroFTPHadDesktopShortcut
     ; cannot be rebuilt from anywhere, is worth a second question.
     RMDir /r "$APPDATA\${AEROFTP_APPID_CURRENT}"
     RMDir /r "$APPDATA\${AEROFTP_APPID_LEGACY}"
-    MessageBox MB_YESNO|MB_ICONQUESTION \
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
         "Remove saved servers, credentials, and vaults?$\n$\n\
 This deletes all connection profiles, stored passwords,$\n\
 and AeroVault containers.$\n$\n\
@@ -334,8 +344,10 @@ Select 'No' to keep them for a future reinstall." \
     ; Branch B: granular per-area prompts
     _aeroftp_post_granular:
 
+    ; No is the default answer wherever Yes deletes data that cannot be rebuilt
+    ; (everything under $APPDATA): Enter alone must not lose it.
     ; 1) Saved servers, credentials, and vaults (legacy $APPDATA\aeroftp)
-    MessageBox MB_YESNO|MB_ICONQUESTION \
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
         "Remove saved servers, credentials, and vaults?$\n$\n\
 This deletes all connection profiles, stored passwords,$\n\
 and AeroVault containers.$\n$\n\
@@ -371,7 +383,7 @@ Select 'No' to keep them for a future reinstall." \
     IfFileExists "$APPDATA\${AEROFTP_APPID_LEGACY}\*.*" _aeroftp_ai_prompt 0
     IfFileExists "$APPDATA\${AEROFTP_APPID_LEGACY}" 0 _skip_ai_prompt
     _aeroftp_ai_prompt:
-    MessageBox MB_YESNO|MB_ICONQUESTION \
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
         "Remove AI chat history and agent memory?$\n$\n\
 This deletes AeroAgent conversations, tool history,$\n\
 and learned context." \

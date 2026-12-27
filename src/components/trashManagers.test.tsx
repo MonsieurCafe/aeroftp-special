@@ -9,12 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }));
 vi.mock('../i18n', () => ({ useTranslation: () => (key: string) => key }));
+const humanLog = vi.hoisted(() => ({ logRaw: vi.fn((..._args: unknown[]) => 'log-1'), updateEntry: vi.fn() }));
 vi.mock('../hooks/useHumanizedLog', () => ({
-    useHumanizedLog: () => ({ logRaw: () => 'log-1', updateEntry: () => undefined }),
+    useHumanizedLog: () => humanLog,
 }));
 
 import { AzureTrashManager } from './AzureTrashManager';
 import { BoxTrashManager } from './BoxTrashManager';
+import { DosyaTrashManager } from './DosyaTrashManager';
 import { DropboxTrashManager } from './DropboxTrashManager';
 import { FileLuTrashManager } from './FileLuTrashManager';
 import { GoogleDriveTrashManager } from './GoogleDriveTrashManager';
@@ -79,6 +81,7 @@ const bulk = { selectAll: 'contextMenu.trashSelectAll', restoreButton: 'contextM
 const CASES: Case[] = [
     { name: 'Azure', Component: AzureTrashManager, restore: 'azure_undelete_blob', ...bulk },
     { name: 'Box', Component: BoxTrashManager, restore: 'box_restore_from_trash', ...bulk },
+    { name: 'Dosya', Component: withPath(DosyaTrashManager, { generation: 7 }), restore: 'dosya_restore_from_trash', ...bulk },
     { name: 'Dropbox', Component: withPath(DropboxTrashManager, { currentPath: '/' }), restore: 'dropbox_restore_from_trash', ...bulk },
     { name: 'FileLu', Component: FileLuTrashManager, restore: 'filelu_restore_file', selectAll: 'common.selectAll', restoreButton: 'filelu.restoreSelected', xOnly: true },
     { name: 'Google Drive', Component: GoogleDriveTrashManager, restore: 'google_drive_restore_from_trash', ...bulk },
@@ -191,6 +194,42 @@ describe.each(CASES)('the $name trash manager', ({ Component, restore, selectAll
     });
 });
 
+/** `aria-modal` does not hold the keyboard: Tab from the last control used to
+ *  walk into the file panel behind the window. */
+describe('the FileLu trash manager and the keyboard', () => {
+    it('takes focus, keeps Tab inside, and gives focus back on close', async () => {
+        tauri.invoke.mockImplementation((cmd: string) => Promise.resolve(cmd.includes('list') ? [ENTRY] : undefined));
+        const opener = document.body.appendChild(document.createElement('button'));
+        const host = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(host);
+        opener.focus();
+        await act(async () => { root.render(<FileLuTrashManager onClose={() => {}} />); });
+        const panel = host.querySelector('[role="dialog"]') as HTMLElement;
+        const inPanel = panel.contains(document.activeElement);
+        const controls = [...panel.querySelectorAll<HTMLElement>('button:not([disabled])')];
+        const [first, last] = [controls[0], controls[controls.length - 1]];
+        const tab = (shiftKey: boolean) => act(() => {
+            document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+        });
+        last.focus();
+        tab(false);
+        const afterTab = document.activeElement;
+        first.focus();
+        tab(true);
+        const afterShiftTab = document.activeElement;
+        act(() => root.unmount());
+        const afterClose = document.activeElement;
+        host.remove();
+        opener.remove();
+        vi.clearAllMocks();
+        expect(controls.length).toBeGreaterThan(1);
+        expect(inPanel).toBe(true);
+        expect(afterTab).toBe(first);
+        expect(afterShiftTab).toBe(last);
+        expect(afterClose).toBe(opener);
+    });
+});
+
 interface ConfirmCase {
     name: string;
     Component: React.ComponentType<Props>;
@@ -203,6 +242,8 @@ const del = { selectAll: 'contextMenu.trashSelectAll', opens: 'contextMenu.perma
 const empty = { opens: 'contextMenu.emptyTrash' };
 const CONFIRM_CASES: ConfirmCase[] = [
     { name: 'Box', Component: BoxTrashManager, ...del },
+    { name: 'Dosya (delete)', Component: withPath(DosyaTrashManager, { generation: 7 }), ...del },
+    { name: 'Dosya (empty)', Component: withPath(DosyaTrashManager, { generation: 7 }), ...empty },
     { name: 'Dropbox', Component: withPath(DropboxTrashManager, { currentPath: '/' }), ...del },
     { name: 'Google Drive', Component: GoogleDriveTrashManager, ...del },
     { name: 'Jottacloud', Component: JottacloudTrashManager, ...del },
@@ -333,6 +374,43 @@ describe('the Nextcloud trash manager commands', () => {
         expect(calls.find(([cmd]) => cmd === 'webdav_delete_trash')?.[1]).toEqual({ ids: [ENTRY.id], generation: 9 });
         expect(calls.find(([cmd]) => cmd === 'webdav_empty_trash')?.[1]).toEqual({ generation: 9 });
         for (const [, args] of calls) expect(args).toMatchObject({ generation: 9 });
+        act(() => root.unmount());
+        host.remove();
+        vi.clearAllMocks();
+    });
+});
+
+// The Activity Log names the preset the trash belongs to, as the dialog title
+// does: a Murena trash is not logged as "Nextcloud".
+describe('the Nextcloud trash manager log', () => {
+    it('names the preset on restore, delete and empty', async () => {
+        // Only this test's log calls are read below.
+        vi.clearAllMocks();
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        tauri.invoke.mockImplementation((cmd: string) => Promise.resolve(cmd.includes('list') ? [ENTRY] : undefined));
+        const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        const button = (label: string) => [...document.querySelectorAll('button')].filter(b => b.textContent?.includes(label));
+        const click = (el: HTMLElement) => act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+        act(() => root.render(<NextcloudTrashManager generation={3} providerName="Murena Workspace" onClose={() => undefined} />));
+        await flush();
+        click(button('contextMenu.trashSelectAll')[0]);
+        click(button('contextMenu.restoreFromTrash')[0]);
+        await flush();
+        click(button('contextMenu.trashSelectAll')[0]);
+        click(button('contextMenu.permanentDelete')[0]);
+        await flush();
+        click(button('contextMenu.emptyTrash')[0]);
+        await flush();
+        click(button('contextMenu.emptyTrash')[1]);
+        await flush();
+        const started = humanLog.logRaw.mock.calls.map(([key, , params]) => [key, (params as { provider?: string })?.provider]);
+        expect(started).toEqual([
+            ['activity.trash_restore_start', 'Murena Workspace'],
+            ['activity.trash_delete_start', 'Murena Workspace'],
+            ['activity.trash_empty_start', 'Murena Workspace'],
+        ]);
         act(() => root.unmount());
         host.remove();
         vi.clearAllMocks();

@@ -9,8 +9,8 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Cloud, MonitorCheck, CheckCircle2, AlertCircle, X, FolderSync,
-  Play, Pause, RotateCcw, Link2, Eye, EyeOff, Settings, Loader2,
+  Cloud, MonitorCheck, CheckCircle2, AlertCircle, X,
+  RotateCcw, Link2, Loader2,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Checkbox } from '../ui/Checkbox';
@@ -34,30 +34,43 @@ interface CloudConfig {
   public_url_base: string | null;
   protocol_type: string;
   last_sync: string | null;
+  /** The setup these folders belong to, set by the backend alone. It goes back
+   *  with every save: one from a setup replaced since is refused. */
+  setup_id?: string | null;
 }
 
 interface CloudSyncStatus {
-  state: string;
+  type: string;
   last_sync?: string;
   error?: string;
   files_synced?: number;
 }
 
 interface SettingsAeroCloudTabProps {
+  /** Paused or disabled, with the transfers of the running cycle still ending.
+   *  From the app, which listens all the time: this tab can open later. */
+  stopping: boolean;
+  /** Whether this is the Microsoft Store package: on Windows only there do the
+   *  files get a sync icon in Explorer. False also while it is not known yet. */
+  storePackage?: boolean;
   onClose: () => void;
   onOpenCloudPanel?: () => void;
 }
 
 export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
+  stopping,
+  storePackage = false,
   onClose,
   onOpenCloudPanel,
 }) => {
   const t = useTranslation();
+  const onWindows = navigator.platform.startsWith('Win');
   const [config, setConfig] = useState<CloudConfig | null>(null);
   // The configuration as the backend last returned it: a save is merged
   // over the file against it, so a folder placed elsewhere since is kept.
   const [readAs, setReadAs] = useState<CloudConfig | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // Why a save, a Pause or a Resume failed, with the name of what failed.
+  const [operationError, setOperationError] = useState<string | null>(null);
   // Bumped by every operation that installs a configuration (the load, a
   // save, Pause or Resume): a reply is applied only while its operation is
   // still the latest, so a slower one never puts back an older file.
@@ -84,7 +97,18 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [badgeFeedback, setBadgeFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [badgeFeedback, setBadgeFeedback] = useState<{ type: 'success' | 'error'; message: string; shownForMs?: number } | null>(null);
+  // Each message goes after its own time, and its timer goes with this tab.
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 2000);
+    return () => clearTimeout(timer);
+  }, [saved]);
+  useEffect(() => {
+    if (!badgeFeedback?.shownForMs) return;
+    const timer = setTimeout(() => setBadgeFeedback(null), badgeFeedback.shownForMs);
+    return () => clearTimeout(timer);
+  }, [badgeFeedback]);
   const [excludeText, setExcludeText] = useState('');
   const [syncing, setSyncing] = useState(false);
 
@@ -124,7 +148,7 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
     if (!config || !readAs) return;
     const asked = ++configOperation.current;
     setSaving(true);
-    setSaveError(null);
+    setOperationError(null);
     try {
       // Parse exclude patterns from textarea
       const patterns = excludeText.split('\n').map(l => l.trim()).filter(Boolean);
@@ -144,21 +168,23 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
       setConfig(updatedConfig);
       setReadAs(updatedConfig);
       setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
     } catch (e) {
       console.error('Failed to save AeroCloud settings:', e);
       if (asked !== configOperation.current) return;
-      setSaveError(String(e));
+      setOperationError(t('common.saveFailed', { error: String(e) }));
     } finally {
       setSaving(false);
     }
-  }), [config, readAs, excludeText, runAlone]);
+  }), [config, readAs, excludeText, runAlone, t]);
 
   const handleTriggerSync = useCallback(async () => {
     setSyncing(true);
     try {
       await invoke('trigger_cloud_sync');
+      const asked = configOperation.current;
       const st = await invoke<CloudSyncStatus>('get_cloud_status').catch(() => null);
+      // Paused or resumed meanwhile: the reply is of before.
+      if (asked !== configOperation.current) return;
       setStatus(st);
     } catch (e) {
       console.error('Sync trigger failed:', e);
@@ -171,16 +197,22 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
   // Disable button to fully remove the configuration.
   const handleTogglePaused = useCallback((running: boolean) => runAlone(async () => {
     const asked = ++configOperation.current;
+    setOperationError(null);
     try {
       const cmd = running ? 'resume_aerocloud' : 'pause_aerocloud';
       const result = await invoke<CloudConfig>(cmd);
       if (asked !== configOperation.current) return;
+      // A status read before the toggle, or while it was pending, is of
+      // before: `config.paused` now says it.
+      configOperation.current++;
+      setStatus(null);
       setConfig(result);
       setReadAs(result);
     } catch (e) {
       console.error('Failed to toggle AeroCloud pause:', e);
+      if (asked === configOperation.current) setOperationError(`${t(running ? 'cloud.resume' : 'cloud.pause')}: ${String(e)}`);
     }
-  }), [runAlone]);
+  }), [runAlone, t]);
 
   if (loading) {
     return (
@@ -224,14 +256,15 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
   }
 
   const isPaused = Boolean(config.paused);
-  const syncStateLabel = status?.state === 'syncing' ? t('cloud.syncing') || 'Syncing...'
-    : isPaused || status?.state === 'paused' ? t('cloud.paused') || 'Paused'
-    : status?.state === 'error' ? t('cloud.error') || 'Error'
+  const syncStateLabel = stopping ? t('aerosync.sync.stopping')
+    : status?.type === 'syncing' ? t('cloud.syncing') || 'Syncing...'
+    : isPaused || status?.type === 'paused' ? t('cloud.paused') || 'Paused'
+    : status?.type === 'error' ? t('cloud.error') || 'Error'
     : t('cloud.idle') || 'Idle';
 
-  const syncStateColor = status?.state === 'syncing' ? 'text-cyan-500'
-    : status?.state === 'error' ? 'text-red-500'
-    : isPaused || status?.state === 'paused' ? 'text-amber-500'
+  const syncStateColor = status?.type === 'syncing' ? 'text-cyan-500'
+    : status?.type === 'error' ? 'text-red-500'
+    : isPaused || status?.type === 'paused' ? 'text-amber-500'
     : 'text-green-500';
 
   const isHours = config.sync_interval_secs >= 3600;
@@ -245,7 +278,7 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
         <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">AeroCloud</h3>
         <div className="flex items-center gap-2">
           {/* Status badge */}
-          <span className={`text-xs font-medium ${syncStateColor}`}>{syncStateLabel}</span>
+          <span role="status" className={`text-xs font-medium ${syncStateColor}`}>{syncStateLabel}</span>
           {/* Pause / Resume toggle. ON = running, OFF = paused (config retained). */}
           <button
             onClick={() => handleTogglePaused(isPaused)}
@@ -430,92 +463,91 @@ export const SettingsAeroCloudTab: React.FC<SettingsAeroCloudTabProps> = ({
       </div>
 
       {/* File Manager Badge Integration */}
-      <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-sky-700 dark:text-sky-300">
-          <MonitorCheck size={14} />
-          {t('settings.fileManagerIntegration')}
-        </div>
-        {navigator.platform.startsWith('Win') ? (
-          <p className="text-xs text-gray-500 dark:text-gray-400">{t('settings.windowsBadgeDesc')}</p>
-        ) : (
-          <>
-            <p className="text-xs text-gray-500 dark:text-gray-400">{t('settings.linuxBadgeDesc')}</p>
-            <div className="flex gap-2">
-              <button
-                onClick={async () => {
-                  setBadgeFeedback(null);
-                  try {
-                    const result = await invoke<string>('install_shell_extension_cmd');
-                    setBadgeFeedback({ type: 'success', message: result });
-                  } catch (e) {
-                    setBadgeFeedback({ type: 'error', message: String(e) });
-                  }
-                  setTimeout(() => setBadgeFeedback(null), 8000);
-                }}
-                className="flex-1 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded text-xs font-medium transition-colors flex items-center justify-center gap-1"
-              >
-                <CheckCircle2 size={12} />
-                {t('settings.installBadges')}
-              </button>
-              <button
-                onClick={async () => {
-                  setBadgeFeedback(null);
-                  try {
-                    const result = await invoke<string>('uninstall_shell_extension_cmd');
-                    setBadgeFeedback({ type: 'success', message: result });
-                  } catch (e) {
-                    setBadgeFeedback({ type: 'error', message: String(e) });
-                  }
-                  setTimeout(() => setBadgeFeedback(null), 8000);
-                }}
-                className="py-1.5 px-3 bg-gray-200 hover:bg-gray-300 dark:bg-gray-600 dark:hover:bg-gray-500 text-gray-700 dark:text-gray-200 rounded text-xs font-medium transition-colors"
-              >
-                {t('settings.uninstallBadges')}
-              </button>
-            </div>
-            {badgeFeedback && (
-              <div className={`p-2.5 rounded-lg text-xs space-y-2 ${badgeFeedback.type === 'success'
-                ? 'bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                : 'bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 text-red-700 dark:text-red-300'
-              }`}>
-                <div className="flex items-start gap-2">
-                  {badgeFeedback.type === 'success'
-                    ? <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
-                    : <AlertCircle size={14} className="shrink-0 mt-0.5" />
-                  }
-                  <span className="leading-relaxed flex-1">{badgeFeedback.message}</span>
-                  <button onClick={() => setBadgeFeedback(null)} className="shrink-0 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition-colors">
-                    <X size={12} />
-                  </button>
-                </div>
-                {badgeFeedback.type === 'success' && (
-                  <button
-                    onClick={async () => {
-                      try {
-                        const result = await invoke<string>('restart_file_manager_cmd');
-                        setBadgeFeedback({ type: 'success', message: result });
-                        setTimeout(() => setBadgeFeedback(null), 5000);
-                      } catch (e) {
-                        setBadgeFeedback({ type: 'error', message: String(e) });
-                      }
-                    }}
-                    className="w-full py-1.5 bg-sky-500 hover:bg-sky-600 text-white rounded text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <MonitorCheck size={12} />
-                    {t('settings.restartFileManager')}
-                  </button>
-                )}
+      {(!onWindows || storePackage) && (
+        <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
+          <div className="flex items-center gap-2 text-sm font-medium text-sky-700 dark:text-sky-300">
+            <MonitorCheck size={14} />
+            {t('settings.fileManagerIntegration')}
+          </div>
+          {onWindows ? (
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('settings.windowsBadgeDesc')}</p>
+          ) : (
+            <>
+              <p className="text-xs text-gray-500 dark:text-gray-400">{t('settings.linuxBadgeDesc')}</p>
+              <div className="flex gap-2">
+                <button
+                  onClick={async () => {
+                    setBadgeFeedback(null);
+                    try {
+                      const result = await invoke<string>('install_shell_extension_cmd');
+                      setBadgeFeedback({ type: 'success', message: result, shownForMs: 8000 });
+                    } catch (e) {
+                      setBadgeFeedback({ type: 'error', message: String(e), shownForMs: 8000 });
+                    }
+                  }}
+                  className="flex-1 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded text-xs font-medium transition-colors flex items-center justify-center gap-1"
+                >
+                  <CheckCircle2 size={12} />
+                  {t('settings.installBadges')}
+                </button>
+                <button
+                  onClick={async () => {
+                    setBadgeFeedback(null);
+                    try {
+                      const result = await invoke<string>('uninstall_shell_extension_cmd');
+                      setBadgeFeedback({ type: 'success', message: result, shownForMs: 8000 });
+                    } catch (e) {
+                      setBadgeFeedback({ type: 'error', message: String(e), shownForMs: 8000 });
+                    }
+                  }}
+                  className="py-1.5 px-3 bg-gray-200 hover:bg-gray-300 dark:bg-gray-600 dark:hover:bg-gray-500 text-gray-700 dark:text-gray-200 rounded text-xs font-medium transition-colors"
+                >
+                  {t('settings.uninstallBadges')}
+                </button>
               </div>
-            )}
-          </>
-        )}
-      </div>
+              {badgeFeedback && (
+                <div className={`p-2.5 rounded-lg text-xs space-y-2 ${badgeFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-700 text-red-700 dark:text-red-300'
+                }`}>
+                  <div className="flex items-start gap-2">
+                    {badgeFeedback.type === 'success'
+                      ? <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
+                      : <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                    }
+                    <span className="leading-relaxed flex-1">{badgeFeedback.message}</span>
+                    <button onClick={() => setBadgeFeedback(null)} className="shrink-0 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition-colors">
+                      <X size={12} />
+                    </button>
+                  </div>
+                  {badgeFeedback.type === 'success' && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          const result = await invoke<string>('restart_file_manager_cmd');
+                          setBadgeFeedback({ type: 'success', message: result, shownForMs: 5000 });
+                        } catch (e) {
+                          setBadgeFeedback({ type: 'error', message: String(e) });
+                        }
+                      }}
+                      className="w-full py-1.5 bg-sky-500 hover:bg-sky-600 text-white rounded text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <MonitorCheck size={12} />
+                      {t('settings.restartFileManager')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Save Button */}
       <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
-        {saveError && (
+        {operationError && (
           <div role="alert" className="p-2 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 text-xs text-red-700 dark:text-red-300 break-words">
-            {t('common.saveFailed', { error: saveError })}
+            {operationError}
           </div>
         )}
         <button

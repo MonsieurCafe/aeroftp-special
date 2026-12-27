@@ -7,11 +7,15 @@
 // non-crypto hash, Rust uses SHA-256/12): only the aggregation result must
 // agree on the same input data.
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ServerProfile } from '../types';
+import { s3ProviderForEndpoint, s3ProviderForHost } from '../providers/s3HostMap';
+import { ServerProfile, telnyxProfileLabel } from '../types';
+import hostedNextcloudDedupCases from '../shared/hosted-nextcloud-dedup-cases.json';
 import {
     aggregateByDedupKey,
     getStorageDedupKey,
+    hostedNextcloudPresetForHost,
     normalizeHost,
     normalizeUser,
 } from './storageDedup';
@@ -26,6 +30,7 @@ interface MakeProfileOpts {
     username?: string;
     used?: number;
     total?: number;
+    options?: ServerProfile['options'];
 }
 
 const make = (opts: MakeProfileOpts): ServerProfile => ({
@@ -36,6 +41,7 @@ const make = (opts: MakeProfileOpts): ServerProfile => ({
     username: opts.username ?? '',
     protocol: opts.protocol,
     providerId: opts.providerId,
+    ...(opts.options ? { options: opts.options } : {}),
     lastQuota:
         typeof opts.used === 'number' && typeof opts.total === 'number'
             ? { used: opts.used, total: opts.total, fetched_at: '2026-05-03T00:00:00Z' }
@@ -74,6 +80,61 @@ describe('storageDedup', () => {
         expect(summary.dedupedQuotaCount).toBe(1);
         expect(getStorageDedupKey(profiles[0])).toBe('family:koofr:user@example.com');
         expect(getStorageDedupKey(profiles[0])).toBe(getStorageDedupKey(profiles[1]));
+    });
+
+    it('Dosya WebDAV and SFTP of one email are one drive, Dosya S3 stays apart', () => {
+        // Both sign in with the account email (SFTP reads its letter case,
+        // the key does not); S3 signs in with an access key (Rust twin
+        // `dosya_webdav_and_sftp_of_one_email_are_one_drive_and_s3_stays_apart`).
+        const dav = make({
+            id: 'dw', protocol: 'webdav', providerId: 'dosya-webdav',
+            host: 'https://api.dosya.dev/webdav/', port: 443, username: 'alice@example.com',
+            used: 1_000, total: 5_000,
+        });
+        const sftp = make({
+            id: 'ds', protocol: 'sftp', providerId: 'dosya-sftp',
+            host: 'sftp.dosya.dev', port: 2222, username: 'Alice@Example.com',
+            used: 1_000, total: 5_000,
+        });
+        const s3 = make({
+            id: 'd3', protocol: 's3', providerId: 'dosya-s3',
+            host: 'https://api.dosya.dev/s3', port: 443, username: 'DOSYAKEY0123456789',
+        });
+        const other = make({
+            id: 'ds2', protocol: 'sftp', providerId: 'dosya-sftp',
+            host: 'sftp.dosya.dev', port: 2222, username: 'bob@example.com',
+        });
+        expect(getStorageDedupKey(dav)).toBe('family:dosya:alice@example.com');
+        expect(getStorageDedupKey(sftp)).toBe(getStorageDedupKey(dav));
+        expect(getStorageDedupKey(s3)).toMatch(/^s3:dosya-s3:/);
+        expect(getStorageDedupKey(other)).not.toBe(getStorageDedupKey(sftp));
+        const summary = aggregateByDedupKey([dav, sftp]);
+        expect(summary.uniqueCount).toBe(1);
+        expect(summary.totalUsed).toBe(1_000);
+    });
+
+    // One Telnyx key is one storage, held as the key (a Custom S3 profile) or
+    // as its label (the form, an import). Rust twin
+    // `a_telnyx_key_and_its_label_are_one_storage`.
+    it('a Telnyx key and its label are one storage', async () => {
+        const label = await telnyxProfileLabel('KEY123');
+        const make1 = (username: string, providerId: string, host: string, options = {}) =>
+            make({ id: `${username}${host}`, protocol: 's3', providerId, host, port: 443, username, options, used: 1_000, total: 5_000 });
+        const preset = make1(label, 'telnyx', '');
+        const raw = make1(' KEY123 ', 'custom-s3', 'https://eu-central-1.telnyxcloudstorage.com');
+        const byOption = make1('KEY123', 'custom-s3', '', { endpoint: 'https://us-central-1.telnyxcloudstorage.com' });
+        expect(getStorageDedupKey(raw)).toBe(getStorageDedupKey(preset));
+        expect(getStorageDedupKey(byOption)).toBe(getStorageDedupKey(preset));
+        expect(getStorageDedupKey(preset)).not.toContain('KEY123');
+        const summary = aggregateByDedupKey([preset, raw, byOption]);
+        expect(summary.uniqueCount).toBe(1);
+        expect(summary.totalUsed).toBe(1_000);
+        // Another key, and another service with a key of that shape, stay apart.
+        expect(getStorageDedupKey(make1('KEY124', 'telnyx', ''))).not.toBe(getStorageDedupKey(preset));
+        expect(getStorageDedupKey(make1('KEY123', 'custom-s3', 'https://s3.example.com'))).not.toBe(getStorageDedupKey(preset));
+        // A key long enough for a second SHA-256 block reads the same label too.
+        const long = `KEY${'0123456789abcdef'.repeat(5)}`;
+        expect(getStorageDedupKey(make1(long, 'telnyx', ''))).toBe(getStorageDedupKey(make1(await telnyxProfileLabel(long), 'telnyx', '')));
     });
 
     it('Proton profiles of one account are one drive, in either mode', () => {
@@ -353,9 +414,435 @@ describe('storageDedup', () => {
         { "host": "webdavs://nas.example", "port": 0, "key": "webdav:nextcloud:nas.example:alice" },
         { "host": "nas.example", "port": 0, "key": "webdav:nextcloud:nas.example:alice" },
         { "host": "https://nas.example:80", "port": 0, "key": "webdav:nextcloud:nas.example:80:alice" },
-        { "host": "https://nas.example", "port": 8443, "key": "webdav:nextcloud:nas.example:8443:alice" }
+        { "host": "https://nas.example", "port": 8443, "key": "webdav:nextcloud:nas.example:alice" },
+        { "host": "http://nas.example", "port": 8443, "key": "webdav:nextcloud:nas.example:80:alice" },
+        { "host": "nas.example", "port": 8443, "key": "webdav:nextcloud:nas.example:8443:alice" },
+        { "host": "dav://nas.example", "port": 0, "key": "webdav:nextcloud:nas.example:80:alice" },
+        { "host": "davs://nas.example", "port": 8443, "key": "webdav:nextcloud:nas.example:alice" }
     ];
     /* dedup-port-cases:end */
+
+    // One table for both twins: the Rust test reads the JSON between the
+    // markers (`a_port_written_at_the_end_of_the_path_is_the_key_port`).
+    /* dedup-path-port-cases:begin */
+    const DEDUP_PATH_PORT_CASES: Array<{ host: string; port: number; key: string }> = [
+        { "host": "h.test/dav:123", "port": 443, "key": "webdav:nextcloud:h.test:123:alice" },
+        { "host": "h.test/dav:123", "port": 8443, "key": "webdav:nextcloud:h.test:123:alice" },
+        { "host": "h.test/dav:123", "port": 123, "key": "webdav:nextcloud:h.test:123:alice" },
+        { "host": " h.test/dav:123", "port": 8443, "key": "webdav:nextcloud:h.test:123:alice" },
+        { "host": " h.test/dav:123 ", "port": 8443, "key": "webdav:nextcloud:h.test:123:alice" },
+        { "host": "h.test/dav:443", "port": 443, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "h.test/dav:443", "port": 8443, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "h.test/dav:0", "port": 8443, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "h.test/dav:0", "port": 443, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "h.test/dav:+0", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test/dav", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test:8080/dav:123", "port": 443, "key": "webdav:nextcloud:h.test:8080:alice" },
+        { "host": "https://h.test/dav:123", "port": 0, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "h.test/dav?v=a:123", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test/dav#a:123", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test?v=a:123", "port": 8443, "key": "webdav:nextcloud:h.test:8443~8443~123~8443:alice" },
+        { "host": "h.test/dav:+123", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test/dav:99999", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test/dav:abc", "port": 8443, "key": "webdav:nextcloud:h.test:8443:alice" },
+        { "host": "h.test:", "port": 443, "key": "webdav:nextcloud:h.test:alice" },
+        { "host": "[fe80::1]/dav:123", "port": 8443, "key": "webdav:nextcloud:[fe80::1]:123:alice" },
+        { "host": "foo://h.test/dav:123", "port": 8443, "key": "webdav:nextcloud:foo:alice" }
+    ];
+    /* dedup-path-port-cases:end */
+
+    it('a WebDAV path that ends in a port keys with that port', () => {
+        // `h.test/dav:123` is the form CloudPanel saves and AeroCloud opens
+        // port 123 for it: keyed with the port field 443 it was one drive
+        // with `h.test:443`, and the quota of two servers was merged.
+        for (const c of DEDUP_PATH_PORT_CASES) {
+            const key = getStorageDedupKey(make({
+                id: 'n', protocol: 'webdav', providerId: 'nextcloud', host: c.host, port: c.port, username: 'alice',
+            }));
+            expect(key, `${c.host} port ${c.port}`).toBe(c.key);
+        }
+        const pathPort = make({ id: 'a', protocol: 'webdav', providerId: 'nextcloud', host: 'h.test/dav:123', port: 443, username: 'alice' });
+        const defaultPort = make({ id: 'b', protocol: 'webdav', providerId: 'nextcloud', host: 'h.test:443', port: 443, username: 'alice' });
+        expect(getStorageDedupKey(pathPort)).not.toBe(getStorageDedupKey(defaultPort));
+    });
+
+    it('profiles share a key exactly when every surface opens one port', () => {
+        // Before #1712 each review pair was two servers on one surface; since
+        // #1712 every reader reads the field by one rule (`readServerField`),
+        // so each pair opens one port everywhere and is one drive. The last
+        // pairs still differ on a surface. Held equal to the Rust test
+        // `profiles_share_a_key_exactly_when_every_surface_opens_one_port`.
+        const nextcloud = (id: string, host: string, port: number) => getStorageDedupKey(make({
+            id, protocol: 'webdav', providerId: 'nextcloud', host, port, username: 'alice',
+        }));
+        const pairs: Array<[[string, number], [string, number], boolean]> = [
+            // A trailing space: trimmed, the written port is read.
+            [[' h.test/dav:123 ', 443], ['h.test', 123], true],
+            // A `:digits` in a query is part of the query.
+            [['h.test/dav?v=a:123', 8443], ['h.test/dav:8443', 443], true],
+            // The port written after the path wins over the port field.
+            [['h.test/dav:123', 8443], ['h.test', 123], true],
+            // A URL keeps its port on every surface.
+            [['https://nas.home:8443', 443], ['nas.home', 8443], true],
+            // A port written after the host wins over the port field.
+            [['nas.home:8443', 443], ['nas.home', 8443], true],
+            [['nas.home/dav:8443', 443], ['https://nas.home:8443', 443], true],
+            // Another port: two servers.
+            [['h.test/dav:123', 8443], ['h.test', 8443], false],
+            // The GUI connect form still splits a bare `host:port` first.
+            [['h.test?v=a:123', 8443], ['h.test', 8443], false],
+        ];
+        for (const [[hostA, portA], [hostB, portB], shared] of pairs) {
+            expect(nextcloud('a', hostA, portA) === nextcloud('b', hostB, portB), `${hostA} vs ${hostB}`).toBe(shared);
+        }
+        const generic = (id: string, host: string, port: number) => getStorageDedupKey(make({
+            id, protocol: 'webdav', host, port, username: 'alice',
+        }));
+        // Every surface opens the port written after the path: the 5006 drive.
+        const pathPort = generic('a', 'nas.home/dav:5006', 443);
+        expect(pathPort).toBe(generic('b', 'nas.home', 5006));
+        expect(pathPort).not.toBe(generic('c', 'nas.home', 443));
+        expect(generic('f', 'https://nas.home:8443/dav', 443)).toBe(generic('e', 'nas.home', 8443));
+        expect(generic('h', 'nas.home:8443', 8443)).toBe(generic('e', 'nas.home', 8443));
+        // A `{username}` template opens what its expansion opens.
+        expect(generic('j', 'nas.home/dav/{username}:8443', 443)).toBe(generic('k', 'nas.home/dav/alice:8443', 443));
+        expect(generic('l', 'https://nas.home:8443/{username}', 443)).toBe(generic('e', 'nas.home', 8443));
+    });
+
+    it('a hosted Nextcloud key reads the port written in its field', () => {
+        // `/dav:443` on the port field 8443 opens 443 on every surface
+        // (`readServerField`, since #1712): the 443 drive. Held equal to the
+        // Rust test of the same name.
+        const felicloud = (host: string, port: number) => getStorageDedupKey(make({
+            id: 'f', protocol: 'webdav', providerId: 'felicloud', host, port, username: 'alice',
+        }));
+        expect(felicloud('cloud.felicloud.com/dav:443', 8443)).toBe('webdav:felicloud:alice');
+        expect(felicloud('cloud.felicloud.com/dav:443', 443)).toBe('webdav:felicloud:alice');
+        const tabdigital = (host: string, port: number) => getStorageDedupKey(make({
+            id: 't', protocol: 'webdav', providerId: 'tabdigital', host, port, username: 'alice',
+        }));
+        expect(tabdigital('fie.nl.tab.digital/dav:443', 8443)).toBe('webdav:tabdigital:fie.nl.tab.digital:alice');
+        expect(tabdigital('fie.nl.tab.digital/dav:8443', 443)).not.toBe(tabdigital('fie.nl.tab.digital/dav:443', 443));
+    });
+
+    // One table for both twins: the Rust test reads the JSON between the
+    // markers (`a_generic_webdav_key_carries_the_port_the_connection_opens`).
+    /* dedup-generic-webdav-cases:begin */
+    const DEDUP_GENERIC_WEBDAV_CASES: Array<{ host: string; port: number; key: string }> = [
+        { "host": "nas.home", "port": 5006, "key": "webdav-host:nas.home:5006:alice" },
+        { "host": "nas.home", "port": 443, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home", "port": 0, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home:443", "port": 443, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home:8443", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "http://nas.home", "port": 0, "key": "webdav-host:nas.home:80:alice" },
+        { "host": "https://nas.home", "port": 8443, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home/dav:5006", "port": 443, "key": "webdav-host:nas.home:5006:alice" },
+        { "host": "https://nas.home:8443", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "https://nas.home:8443/dav", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "nas.home:08443", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "[fe80::1]:5006/dav", "port": 443, "key": "webdav-host:[fe80::1]:5006:alice" },
+        { "host": "foo://nas.home:2121", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "nas.home:5006/dav:123", "port": 8443, "key": "webdav-host:nas.home:5006:alice" },
+        { "host": "nas.home:0/dav", "port": 443, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home/dav/{username}:8443", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "https://nas.home:8443/{username}", "port": 443, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "nas.home:8443", "port": 5006, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "nas.home/dav?next=https://other.example", "port": 8443, "key": "webdav-host:nas.home:alice" },
+        { "host": "nas.home/dav?next=https://other.example", "port": 443, "key": "webdav-host:nas.home:alice" },
+        { "host": "192.168.1.5/dav?next=https://other.example", "port": 8443, "key": "webdav-host:192.168.1.5:alice" },
+        { "host": "nas.local/dav?next=https://other.example", "port": 8443, "key": "webdav-host:nas.local:alice" },
+        { "host": "localhost/dav?next=https://other.example", "port": 80, "key": "webdav-host:localhost:443~80~80~80:alice" },
+        { "host": "foo://192.168.1.5:2121", "port": 8443, "key": "webdav-host:foo:80:alice" },
+        { "host": "foo://[::1]:2121", "port": 8443, "key": "webdav-host:foo:80:alice" },
+        { "host": "foo://local.webdav.filen.io", "port": 1900, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://10.example.com", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "https://nas.home:8443", "port": 65536, "key": "webdav-host:nas.home:8443:alice" },
+        { "host": "nas.home", "port": 74979, "key": "webdav-host:nas.home:9443:alice" },
+        { "host": "foo://10.1.2.3", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://172.16.0.1", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://172.31.255.1", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://172.32.0.1", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://172.15.0.1", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://169.254.1.1", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://127.0.0.1", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://x.localhost", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://local.s3.filen.io", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://NAS.LOCAL", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" },
+        { "host": "foo://010.0.0.1", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://256.1.1.1", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://[::2]", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://192.169.0.1", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://10.1.1.256", "port": 8443, "key": "webdav-host:foo:alice" },
+        { "host": "foo://localhost", "port": 8443, "key": "webdav-host:foo:443~80~80~80:alice" }
+    ];
+    /* dedup-generic-webdav-cases:end */
+
+    // The scheme each surface hands the connect moves the port where the URL
+    // reads none (a `://` in a path or a query, an unknown scheme): the GUI
+    // sends the saved `webdavScheme`, AeroCloud and MCP/CLI add a preset's
+    // default when the preset owns the address. One table for both twins: the
+    // Rust test reads the JSON between the markers
+    // (`the_webdav_scheme_moves_the_port_as_each_surface_reads_it`).
+    /* dedup-webdav-scheme-cases:begin */
+    const DEDUP_WEBDAV_SCHEME_CASES: Array<{
+        host: string; port: number; providerId?: string; options: Record<string, unknown>; key: string;
+    }> = [
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"webdavScheme":"http"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":80,"options":{},"key":"webdav-host:nas.home:443~80~80~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":80,"options":{"webdavScheme":"https"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"webdavScheme":"HTTP"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"tls_mode":"http"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"tlsMode":"http"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"webdavScheme":"auto"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":8443,"options":{"tls_mode":"http","webdavScheme":"https"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":8443,"options":{"webdavScheme":"http"},"key":"webdav-host:nas.home:8443:alice"},
+        {"host":"foo://nas.home","port":8443,"options":{"webdavScheme":"http"},"key":"webdav-host:foo:80:alice"},
+        {"host":"127.0.0.1/dav?next=https://x","port":8443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:127.0.0.1:alice"},
+        {"host":"remote.example/dav?next=https://x","port":8443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:remote.example:alice"},
+        {"host":"127.0.0.1/dav?next=https://x","port":8443,"providerId":"megacmd-webdav","options":{"endpoint":"https://remote.example"},"key":"webdav-host:127.0.0.1:alice"},
+        {"host":"127.0.0.1/dav?next=https://x","port":8443,"providerId":"megacmd-webdav","options":{"webdavScheme":"https"},"key":"webdav-host:127.0.0.1:alice"},
+        {"host":"local.webdav.filen.io/dav?next=https://x","port":8443,"providerId":"filen-desktop-webdav","options":{},"key":"webdav-host:local.webdav.filen.io:alice"},
+        {"host":"foo://0x7f.1","port":8443,"options":{},"key":"webdav-host:foo:alice"},
+        {"host":"foo://167772161","port":8443,"options":{},"key":"webdav-host:foo:alice"},
+        {"host":"foo://127.0.0.1","port":443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"foo://127.0.0.1\u0085","port":443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"foo://remote.example","port":443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:foo:alice"},
+        {"host":"foo://127.0.0.1","port":443,"providerId":"megacmd-webdav","options":{"endpoint":"https://remote.example"},"key":"webdav-host:foo:80~443~443~443:alice"},
+        {"host":"foo://127.0.0.1","port":443,"providerId":"megacmd-webdav","options":{"webdavScheme":"auto"},"key":"webdav-host:foo:80~443~443~443:alice"},
+        {"host":"foo://local.webdav.filen.io","port":443,"providerId":"filen-desktop-webdav","options":{},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"foo://127.0.0.1","port":443,"options":{},"key":"webdav-host:foo:alice"},
+        {"host":"127.0.0.1","port":0,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:127.0.0.1:4443:alice"},
+        {"host":"","port":0,"providerId":"megacmd-webdav","options":{},"key":"webdav-host::4443:alice"},
+        {"host":"","port":0,"providerId":"filen-desktop-webdav","options":{},"key":"webdav-host::1900:alice"},
+        {"host":"h.test/dav:123 ","port":443,"providerId":"quotaless-webdav","options":{},"key":"webdav-host:h.test:123:alice"},
+        {"host":"h.test/dav:123 ","port":0,"providerId":"quotaless-webdav","options":{},"key":"webdav-host:h.test:123:alice"},
+        {"host":"","port":0,"providerId":"tabdigital-webdav","options":{},"key":"webdav:tabdigital::alice"},
+        {"host":"","port":0,"providerId":"koofr","options":{},"key":"family:koofr:alice"},
+        {"host":"nas.home","port":0,"options":{},"key":"webdav-host:nas.home:alice"},
+        {"host":"","port":8443,"providerId":"filen-desktop-webdav","options":{},"key":"webdav-host::1900~-~-~8443:alice"},
+        {"host":":4443","port":0,"providerId":"megacmd-webdav","options":{},"key":"webdav-host::4443:4443:alice"},
+        {"host":"h.test/dav:123 ","port":443,"providerId":"filen-desktop-s3","options":{},"key":"webdav-host:h.test:123:alice"},
+        {"host":"foo://localhost","port":443,"providerId":"megacmd-webdav","options":{},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"tlsMode":"http","webdavScheme":""},"key":"webdav-host:nas.home:80~443~443~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"tls_mode":"http","webdavScheme":"  "},"key":"webdav-host:nas.home:80~443~443~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"ftpsMode":"http"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"ftpsMode":"http","tlsMode":"https"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"TlsMode":"http"},"key":"webdav-host:nas.home:80~443~443~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"tlsMode":true},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":8443},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":"8443"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"Port":8443},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":"+8443"},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":"8443 "},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":70000},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":8443.5},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":true},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home","port":443,"options":{"port":-1},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home:8443","port":443,"options":{"port":0},"key":"webdav-host:nas.home:8443:alice"},
+        {"host":"nas.home:8443","port":443,"options":{"port":"0"},"key":"webdav-host:nas.home:8443:alice"},
+        {"host":"nas.home","port":0,"providerId":"quotaless-webdav","options":{"port":"9000"},"key":"webdav-host:nas.home:8080:alice"},
+        {"host":"foo://127.0.0.1","port":443,"providerId":"megacmd-webdav","options":{"ftpsMode":"https"},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"foo://127.0.0.1","port":443,"providerId":"megacmd-webdav","options":{"tlsMode":""},"key":"webdav-host:foo:80~443~443~80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"tls_mode":"http","tlsMode":"https"},"key":"webdav-host:nas.home:80:alice"},
+        {"host":"nas.home/dav?next=https://other.example","port":443,"options":{"ftpsMode":"http","tlsMode":true},"key":"webdav-host:nas.home:alice"},
+        {"host":"nas.home:8443","port":443,"options":{"port":9000},"key":"webdav-host:nas.home:8443:alice"},
+        {"host":"https://nas.home:8443","port":8443,"options":{"port":"9000"},"key":"webdav-host:nas.home:8443:alice"}
+    ];
+    /* dedup-webdav-scheme-cases:end */
+
+    // Text the keys read as Rust reads it: `trim` strips U+0085 and keeps
+    // U+FEFF, lowercasing is ASCII only (`É` stays `É`), and a WebDAV key keeps
+    // a leading `www.` while every other protocol drops it. One table for both
+    // twins (`the_keys_read_text_as_rust_reads_it`).
+    /* dedup-text-normalization-cases:begin */
+    const DEDUP_TEXT_NORMALIZATION_CASES: Array<{
+        protocol: string; host: string; port: number; username: string;
+        providerId?: string; options?: Record<string, unknown>; key: string;
+    }> = [
+        {"protocol":"webdav","host":"www.example.com","port":443,"username":"alice","key":"webdav-host:www.example.com:alice"},
+        {"protocol":"webdav","host":"example.com","port":443,"username":"alice","key":"webdav-host:example.com:alice"},
+        {"protocol":"webdav","host":"https://{username}.example.com","port":443,"username":"www","key":"webdav-host:www.example.com:www"},
+        {"protocol":"webdav","host":"https://www.example.com","port":443,"username":"www","key":"webdav-host:www.example.com:www"},
+        {"protocol":"webdav","host":"https://WWW.Example.com:8443/dav","port":443,"username":"alice","key":"webdav-host:www.example.com:8443:alice"},
+        {"protocol":"webdav","host":"www.cloud.example","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:nextcloud:www.cloud.example:alice"},
+        {"protocol":"webdav","host":"cloud.example","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:nextcloud:cloud.example:alice"},
+        {"protocol":"webdav","host":"https://www.murena.io/remote.php/dav/files/alice","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:murena:alice"},
+        {"protocol":"webdav","host":"https://murena.io/remote.php/dav/files/alice","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:murena:alice"},
+        {"protocol":"sftp","host":"www.example.com","port":22,"username":"alice","key":"host:sftp:example.com:22:alice"},
+        {"protocol":"sftp","host":"example.com","port":22,"username":"alice","key":"host:sftp:example.com:22:alice"},
+        {"protocol":"webdav","host":"\u0085nas.home\u0085","port":8443,"username":"\u0085alice\u0085","key":"webdav-host:nas.home:8443:alice"},
+        {"protocol":"webdav","host":"\ufeffnas.home\ufeff","port":8443,"username":"\ufeffalice\ufeff","key":"webdav-host:\ufeffnas.home\ufeff:8443:\ufeffalice\ufeff"},
+        {"protocol":"sftp","host":"\u0085nas.home\u0085","port":22,"username":"\u0085alice\u0085","key":"host:sftp:nas.home:22:alice"},
+        {"protocol":"sftp","host":"\ufeffnas.home\ufeff","port":22,"username":"\ufeffalice\ufeff","key":"host:sftp:\ufeffnas.home\ufeff:22:\ufeffalice\ufeff"},
+        {"protocol":"webdav","host":"nas.home","port":443,"username":"\u00c9:alice","key":"webdav-host:nas.home:\u00c9%3Aalice"},
+        {"protocol":"webdav","host":"nas.home","port":443,"username":"\u00e9:alice","key":"webdav-host:nas.home:\u00e9%3Aalice"},
+        {"protocol":"sftp","host":"nas.home","port":22,"username":"\u00c9lise","key":"host:sftp:nas.home:22:\u00c9lise"},
+        {"protocol":"sftp","host":"nas.home","port":22,"username":"\u00e9lise","key":"host:sftp:nas.home:22:\u00e9lise"},
+        {"protocol":"webdav","host":"https://nas.home","port":443,"username":"alice","options":{"webdavScheme":"HTTP\u0085"},"key":"webdav-host:nas.home:alice"},
+        {"protocol":"webdav","host":"\u0085nas.home/dav?next=https://x\u0085","port":8443,"username":"alice","key":"webdav-host:nas.home:alice"}
+    ];
+    /* dedup-text-normalization-cases:end */
+
+    // A hosted Nextcloud preset is recognised on the host the template names,
+    // so a template keys as its literal host (`a_hosted_template_keys_as_its_literal_host`).
+    /* dedup-hosted-template-cases:begin */
+    const DEDUP_HOSTED_TEMPLATE_CASES: Array<{
+        protocol: string; host: string; port: number; username: string; providerId?: string; key: string;
+    }> = [
+        {"protocol":"webdav","host":"https://{username}.murena.io","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:murena:alice"},
+        {"protocol":"webdav","host":"https://alice.murena.io","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:murena:alice"},
+        {"protocol":"webdav","host":"https://{username}.felicloud.com/remote.php/dav/files/alice/","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:felicloud:alice"},
+        {"protocol":"webdav","host":"https://alice.felicloud.com/remote.php/dav/files/alice/","port":443,"username":"alice","providerId":"nextcloud","key":"webdav:felicloud:alice"},
+        {"protocol":"webdav","host":"https://{username}.tab.digital","port":443,"username":"fie","providerId":"nextcloud","key":"webdav:tabdigital:fie.tab.digital:fie"},
+        {"protocol":"webdav","host":"https://fie.tab.digital","port":443,"username":"fie","providerId":"nextcloud","key":"webdav:tabdigital:fie.tab.digital:fie"},
+        {"protocol":"webdav","host":"https://{username}.tab.digital","port":443,"username":"a..b","providerId":"nextcloud","key":"webdav:tabdigital:{username}.tab.digital:a..b"},
+        {"protocol":"webdav","host":"https://{username}/remote.php/dav/files/x/","port":443,"username":"murena.io","providerId":"nextcloud","key":"webdav:murena:murena.io"},
+        {"protocol":"webdav","host":"https://murena.io/remote.php/dav/files/x/","port":443,"username":"murena.io","providerId":"nextcloud","key":"webdav:murena:murena.io"},
+        {"protocol":"webdav","host":"https://cloud.{username}","port":443,"username":"felicloud.com","providerId":"nextcloud","key":"webdav:felicloud:felicloud.com"},
+        {"protocol":"webdav","host":"https://cloud.felicloud.com","port":443,"username":"felicloud.com","providerId":"nextcloud","key":"webdav:felicloud:felicloud.com"},
+        {"protocol":"webdav","host":"https://fie.{username}","port":443,"username":"tab.digital","providerId":"nextcloud","key":"webdav:tabdigital:fie.tab.digital:tab.digital"},
+        {"protocol":"webdav","host":"https://fie.tab.digital","port":443,"username":"tab.digital","providerId":"nextcloud","key":"webdav:tabdigital:fie.tab.digital:tab.digital"}
+    ];
+    /* dedup-hosted-template-cases:end */
+
+    const textKey = (c: { protocol: string; host: string; port: number; username: string; providerId?: string; options?: Record<string, unknown> }) =>
+        getStorageDedupKey(make({
+            id: 't', protocol: c.protocol as ServerProfile['protocol'], host: c.host, port: c.port, username: c.username,
+            providerId: c.providerId, options: c.options as ServerProfile['options'],
+        }));
+
+    it('the keys read text as Rust reads it', () => {
+        for (const c of DEDUP_TEXT_NORMALIZATION_CASES) {
+            expect(textKey(c), JSON.stringify(c)).toBe(c.key);
+        }
+        const [www, apex, wwwTemplate, wwwLiteral] = DEDUP_TEXT_NORMALIZATION_CASES.map(textKey);
+        expect(www).not.toBe(apex);
+        expect(wwwTemplate).toBe(wwwLiteral);
+        const rows = DEDUP_TEXT_NORMALIZATION_CASES.map(textKey);
+        expect(rows[5]).not.toBe(rows[6]);
+        expect(rows[7]).toBe(rows[8]);
+        expect(rows[9]).toBe(rows[10]);
+        expect(rows[15]).not.toBe(rows[16]);
+        expect(rows[17]).not.toBe(rows[18]);
+    });
+
+    it('a hosted template keys as its literal host', () => {
+        const keys = DEDUP_HOSTED_TEMPLATE_CASES.map((c) => {
+            const key = textKey(c);
+            expect(key, JSON.stringify(c)).toBe(c.key);
+            return key;
+        });
+        expect(keys[0]).toBe(keys[1]);
+        expect(keys[2]).toBe(keys[3]);
+        expect(keys[4]).toBe(keys[5]);
+        expect(keys[0].startsWith('webdav:murena:')).toBe(true);
+        expect(keys[2].startsWith('webdav:felicloud:')).toBe(true);
+        expect(keys[4].startsWith('webdav:tabdigital:')).toBe(true);
+        // The preset's domain written by the user name itself.
+        expect(keys[7]).toBe(keys[8]);
+        expect(keys[9]).toBe(keys[10]);
+        expect(keys[11]).toBe(keys[12]);
+        expect(keys[7].startsWith('webdav:murena:')).toBe(true);
+        expect(keys[9].startsWith('webdav:felicloud:')).toBe(true);
+        expect(keys[11].startsWith('webdav:tabdigital:')).toBe(true);
+    });
+
+    it('the WebDAV scheme moves the port as each surface reads it', () => {
+        for (const c of DEDUP_WEBDAV_SCHEME_CASES) {
+            const key = getStorageDedupKey(make({
+                id: 's', protocol: 'webdav', host: c.host, port: c.port, username: 'alice',
+                providerId: c.providerId, options: c.options as ServerProfile['options'],
+            }));
+            expect(key, `${c.host} port ${c.port} ${JSON.stringify(c.options)}`).toBe(c.key);
+        }
+        const key = (port: number, options: Record<string, unknown>) => getStorageDedupKey(make({
+            id: 's', protocol: 'webdav', host: 'nas.home/dav?next=https://other.example', port, username: 'alice',
+            options: options as ServerProfile['options'],
+        }));
+        // `http` on 8443 opens 80, `auto` on 443 opens 443: two servers.
+        expect(key(8443, { webdavScheme: 'http' })).not.toBe(key(443, {}));
+        // On `http` the URL opens 80 whatever the port field: one server.
+        // (`auto` on 80 is not it: AeroCloud reads the field's `:` as a port
+        // of its own and leaves the port field out, so it opens 443.)
+        expect(key(8443, { webdavScheme: 'http' })).toBe(key(443, { webdavScheme: 'http' }));
+    });
+
+    // A `{username}` placeholder is filled on every connect, so a template
+    // keys as what it opens for the profile's user name; a name the connect
+    // refuses builds no URL on any surface. One table for both twins: the
+    // Rust test reads the JSON between the markers
+    // (`a_username_template_keys_as_what_the_connect_opens`).
+    /* dedup-username-template-cases:begin */
+    const DEDUP_USERNAME_TEMPLATE_CASES: Array<{ host: string; port: number; username: string; key: string }> = [
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"alice","key":"webdav-host:nas.home:8443:alice"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"","key":"webdav-host:nas.home:id:u"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"  ","key":"webdav-host:nas.home:id:u"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"..","key":"webdav-host:nas.home:.."},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":".","key":"webdav-host:nas.home:."},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"a\\b","key":"webdav-host:nas.home:a\\b"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"a\u0001b","key":"webdav-host:nas.home:a\u0001b"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"ab","key":"webdav-host:nas.home:a\u0085b"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"x{username}","key":"webdav-host:nas.home:x{username}"},
+        {"host":"nas.home/dav/{username}:8443","port":443,"username":"a@b:1/c?d#e","key":"webdav-host:nas.home:8443:a@b%3A1/c?d#e"},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":"alice","key":"webdav-host:alice.dav.example:8443:alice"},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":"al-ice.b","key":"webdav-host:al-ice.b.dav.example:8443:al-ice.b"},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":"a_b","key":"webdav-host:{username}.dav.example:8443:a_b"},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":".a","key":"webdav-host:{username}.dav.example:8443:.a"},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":"a.","key":"webdav-host:{username}.dav.example:8443:a."},
+        {"host":"https://{username}.dav.example:8443","port":443,"username":"a..b","key":"webdav-host:{username}.dav.example:8443:a..b"},
+        {"host":"https://{username}@nas.home:8443/dav","port":443,"username":"a@b:1","key":"webdav-host:nas.home:8443:a@b%3A1"},
+        {"host":"https://{username}@nas.home:8443","port":443,"username":"a@b:1","key":"webdav-host:nas.home:8443:a@b%3A1"},
+        {"host":"https://{username}@nas.home:8443","port":443,"username":"x/y","key":"webdav-host:nas.home:8443:x/y"}
+    ];
+    /* dedup-username-template-cases:end */
+
+    it('a username template keys as what the connect opens', () => {
+        for (const c of DEDUP_USERNAME_TEMPLATE_CASES) {
+            const key = getStorageDedupKey(make({
+                id: 'u', protocol: 'webdav', host: c.host, port: c.port, username: c.username,
+            }));
+            expect(key, `${c.host} port ${c.port} user ${JSON.stringify(c.username)}`).toBe(c.key);
+            // A user name the host can take keys as the host it names.
+            if (/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/.test(c.username) && c.host.split('/')[2]?.includes('{username}')) {
+                const literal = getStorageDedupKey(make({
+                    id: 'l', protocol: 'webdav', host: c.host.split('{username}').join(c.username), port: c.port, username: c.username,
+                }));
+                expect(key, `${c.host} as its literal host`).toBe(literal);
+            }
+        }
+    });
+
+    it('round 5 pairs: the field port a reader opens, the user name apart from the port, a scheme in a query', () => {
+        const key = (host: string, port: number, username = 'alice') => getStorageDedupKey(make({
+            id: 'r', protocol: 'webdav', host, port, username,
+        }));
+        // MCP and the CLI cut a port field over 65535 to 16 bits and open the
+        // port written in the URL: not the 443 drive.
+        expect(key('https://nas.home:8443', 65536)).not.toBe(key('https://nas.home', 443));
+        expect(key('https://nas.home:8443', 65536)).toBe('webdav-host:nas.home:8443:alice');
+        // A `:` in the user name never reads as a port, and a `%3A` written in
+        // the name is not the `:` the key writes so.
+        expect(key('nas.home', 443, '8443:alice')).not.toBe(key('nas.home', 8443, 'alice'));
+        expect(key('nas.home', 443, '8443%3Aalice')).not.toBe(key('nas.home', 443, '8443:alice'));
+        // A `://` in a query is no scheme: the URL opens 443 for both field ports.
+        expect(key('nas.home/dav?next=https://other.example', 8443)).toBe(key('nas.home/dav?next=https://other.example', 443));
+    });
+
+    it('a generic WebDAV key carries the port the connection opens', () => {
+        // The key held the host alone, so `nas.home` on 5006 and on 443, two
+        // servers, were one drive and one quota went missing from the total.
+        for (const c of DEDUP_GENERIC_WEBDAV_CASES) {
+            const key = getStorageDedupKey(make({
+                id: 'g', protocol: 'webdav', host: c.host, port: c.port, username: 'alice',
+            }));
+            expect(key, `${c.host} port ${c.port}`).toBe(c.key);
+        }
+        const other = make({ id: 'a', protocol: 'webdav', host: 'nas.home', port: 5006, username: 'alice' });
+        const standard = make({ id: 'b', protocol: 'webdav', host: 'nas.home', port: 443, username: 'alice' });
+        expect(getStorageDedupKey(other)).not.toBe(getStorageDedupKey(standard));
+    });
 
     it('a user-hosted WebDAV host with no port keys with the port its scheme connects to', () => {
         // `http://nas.example` connects to port 80: keyed with 443 it was two
@@ -476,6 +963,85 @@ describe('storageDedup', () => {
         expect(getStorageDedupKey(ftp)).toBe(getStorageDedupKey(ftpPlain));
     });
 
+    it('case 4c8: Murena Workspace keys by preset id, matching the Rust dedup_key', () => {
+        const profile = make({
+            id: 'mu1', protocol: 'webdav', providerId: 'murena',
+            host: 'https://murena.io/remote.php/dav/files/alice/', port: 443,
+            username: 'alice',
+            used: 1_000_000, total: 1_000_000_000,
+        });
+        expect(getStorageDedupKey(profile)).toBe('webdav:murena:alice');
+    });
+
+    it('case 4c9: a Murena profile imported from rclone keys like the preset one', () => {
+        // The preset stores the server root as host; an rclone import stores the
+        // bare origin (its DAV root goes to the start folder). Both count one drive.
+        const preset = make({
+            id: 'mu2', protocol: 'webdav', providerId: 'murena',
+            host: 'https://murena.io/remote.php/dav/files/alice/', port: 443,
+            username: 'alice',
+        });
+        const imported = make({
+            id: 'mu3', protocol: 'webdav', providerId: 'murena',
+            host: 'https://murena.io', port: 443,
+            username: 'alice',
+        });
+        expect(getStorageDedupKey(imported)).toBe(getStorageDedupKey(preset));
+    });
+
+    it('case 4c10: an existing Nextcloud profile on murena.io and its Murena import count once', () => {
+        // The same account as rclone_import's
+        // an_existing_nextcloud_profile_and_its_murena_import_count_once: the
+        // import names it murena and stores the bare host.
+        for (const legacyHost of ['https://murena.io', 'https://murena.io/remote.php/dav/files/alice/', 'murena.io:443']) {
+            const profiles = [
+                make({
+                    id: 'existing', protocol: 'webdav', providerId: 'nextcloud',
+                    host: legacyHost, port: 443, username: 'alice',
+                    used: 3_000_000_000, total: 1_000_000_000_000,
+                }),
+                make({
+                    id: 'imported', protocol: 'webdav', providerId: 'murena',
+                    host: 'murena.io', port: 443, username: 'alice',
+                    used: 3_000_000_000, total: 1_000_000_000_000,
+                }),
+            ];
+            const summary = aggregateByDedupKey(profiles);
+            expect(summary.profiles, legacyHost).toBe(2);
+            expect(summary.uniqueCount, legacyHost).toBe(1);
+            expect(summary.totalUsed, legacyHost).toBe(3_000_000_000);
+            expect(summary.totalTotal, legacyHost).toBe(1_000_000_000_000);
+        }
+    });
+
+    it('case 4c11: one username on two tab.digital regional servers is two drives', () => {
+        // Mirrors storage_dedup's one_username_on_two_tabdigital_servers_is_two_drives:
+        // each tab.digital account lives on one regional server, so the same
+        // username on fie.nl and fie.de is two accounts whose quotas add up,
+        // while a generic Nextcloud profile on fie.nl stays fie.nl's drive.
+        const nl = make({
+            id: 'nl', protocol: 'webdav', providerId: 'tabdigital',
+            host: 'https://fie.nl.tab.digital/remote.php/dav/files/alice/', port: 443,
+            username: 'alice', used: 400, total: 1_000,
+        });
+        const de = make({
+            id: 'de', protocol: 'webdav', providerId: 'tabdigital',
+            host: 'https://fie.de.tab.digital/remote.php/dav/files/alice/', port: 443,
+            username: 'alice', used: 300, total: 1_000,
+        });
+        const nlGeneric = make({
+            id: 'nl-generic', protocol: 'webdav', providerId: 'nextcloud',
+            host: 'https://fie.nl.tab.digital', port: 443,
+            username: 'alice', used: 400, total: 1_000,
+        });
+        expect(getStorageDedupKey(nl)).not.toBe(getStorageDedupKey(de));
+        expect(getStorageDedupKey(nlGeneric)).toBe(getStorageDedupKey(nl));
+        const summary = aggregateByDedupKey([nl, de, nlGeneric]);
+        expect(summary.uniqueCount).toBe(2);
+        expect(summary.totalUsed).toBe(700);
+        expect(summary.totalTotal).toBe(2_000);
+    });
+
     it('case 4d: IBM COS same access key in two regions counts one drive', () => {
         // The frontend S3 mirror missed 'ibm-cos', so same-key profiles in
         // different regions keyed by host (two drives) while Rust keyed by
@@ -539,6 +1105,49 @@ describe('storageDedup', () => {
         ];
         expect(aggregateByDedupKey(profiles).uniqueCount).toBe(1);
         expect(getStorageDedupKey(profiles[0]).startsWith('s3:coritan:')).toBe(true);
+        expect(getStorageDedupKey(profiles[0])).toBe(getStorageDedupKey(profiles[1]));
+    });
+
+    it('case 4e3: STRG same access key in two regions counts one drive', () => {
+        // A STRG access key is account-wide; the region is only the host label.
+        const profiles = [
+            make({
+                id: 's1', protocol: 's3', providerId: 'strg',
+                host: 'https://s3.eu-central-1.strg.net', port: 443,
+                username: 'STRGEXAMPLEKEY',
+                used: 1_000_000_000, total: 10_000_000_000,
+            }),
+            make({
+                id: 's2', protocol: 's3', providerId: 'strg',
+                host: 'https://s3.us-east-1.strg.net', port: 443,
+                username: 'STRGEXAMPLEKEY',
+                used: 2_000_000_000, total: 10_000_000_000,
+            }),
+        ];
+        expect(aggregateByDedupKey(profiles).uniqueCount).toBe(1);
+        expect(getStorageDedupKey(profiles[0]).startsWith('s3:strg:')).toBe(true);
+        expect(getStorageDedupKey(profiles[0])).toBe(getStorageDedupKey(profiles[1]));
+    });
+
+    it('case 4e4: GMX WebDAV same email on two profiles counts one drive', () => {
+        // A GMX app password belongs to the mailbox, not to the profile: two
+        // profiles of the same account are one drive.
+        const profiles = [
+            make({
+                id: 'g1', protocol: 'webdav', providerId: 'gmx-webdav',
+                host: 'https://storage-file-eu.gmx.com', port: 443,
+                username: 'name@gmx.com',
+                used: 1_000_000_000, total: 2_000_000_000,
+            }),
+            make({
+                id: 'g2', protocol: 'webdav', providerId: 'gmx-webdav',
+                host: 'https://storage-file-eu.gmx.com', port: 443,
+                username: 'name@gmx.com',
+                used: 1_000_000_000, total: 2_000_000_000,
+            }),
+        ];
+        expect(aggregateByDedupKey(profiles).uniqueCount).toBe(1);
+        expect(getStorageDedupKey(profiles[0])).toBe('webdav:gmx-webdav:name@gmx.com');
         expect(getStorageDedupKey(profiles[0])).toBe(getStorageDedupKey(profiles[1]));
     });
 
@@ -719,5 +1328,188 @@ describe('storageDedup', () => {
         expect(getStorageDedupKey(opaqueA)).toBe('webdav:lifetimecloud:id:lc-tok-a');
         expect(getStorageDedupKey(opaqueB)).toBe('webdav:lifetimecloud:id:lc-tok-b');
         expect(aggregateByDedupKey([aliceTemplate, aliceExpanded, bobTemplate]).uniqueCount).toBe(2);
+    });
+});
+
+describe('a generic Nextcloud profile on a hosted preset domain', () => {
+    it.each([
+        ['murena', 'https://murena.io', 'https://murena.io/remote.php/dav/files/alice/'],
+        ['felicloud', 'https://cloud.felicloud.com', 'https://cloud.felicloud.com/remote.php/dav/files/alice/'],
+        ['tabdigital', 'https://fie.nl.tab.digital/remote.php/dav/files/alice/', 'https://fie.nl.tab.digital/remote.php/dav/files/alice/'],
+    ])('keys like the %s preset and counts one quota', (preset, genericHost, presetHost) => {
+        const legacy = make({ id: 'legacy', protocol: 'webdav', providerId: 'nextcloud', host: genericHost,
+            port: 443, username: 'alice', used: 400, total: 1000 });
+        const imported = make({ id: 'imported', protocol: 'webdav', providerId: preset, host: presetHost,
+            port: 443, username: 'alice', used: 400, total: 1000 });
+        expect(getStorageDedupKey(legacy)).toBe(getStorageDedupKey(imported));
+        const summary = aggregateByDedupKey([legacy, imported]);
+        expect(summary.uniqueCount).toBe(1);
+        expect(summary.totalUsed).toBe(400);
+        expect(summary.totalTotal).toBe(1000);
+    });
+
+    it('leaves a lookalike domain a Nextcloud host', () => {
+        expect(hostedNextcloudPresetForHost('https://murena.io.evil.example')).toBeUndefined();
+        expect(hostedNextcloudPresetForHost('https://notmurena.io')).toBeUndefined();
+        expect(getStorageDedupKey(make({ id: 'x', protocol: 'webdav', providerId: 'nextcloud',
+            host: 'https://murena.io.evil.example', port: 443, username: 'alice' })))
+            .toMatch(/^webdav:nextcloud:/);
+    });
+
+    // A host can come from an imported file: a long run of dots before another
+    // character took a time that grew with its square.
+    it('reads a host with many dots at once, and drops only the dots it ends in', () => {
+        const hostile = `${'.'.repeat(200_000)}x`;
+        const started = performance.now();
+        expect(s3ProviderForHost(hostile)).toBeUndefined();
+        expect(s3ProviderForEndpoint(hostile)).toBeUndefined();
+        expect(hostedNextcloudPresetForHost(hostile)).toBeUndefined();
+        expect(performance.now() - started).toBeLessThan(1000);
+
+        expect(s3ProviderForHost('us-central-1.telnyxcloudstorage.com..')).toBe('telnyx');
+        expect(s3ProviderForHost('..us-central-1.telnyxcloudstorage.com')).toBe('telnyx');
+        expect(s3ProviderForHost('us-central-1.telnyxcloudstorage.com.x')).toBeUndefined();
+        expect(s3ProviderForHost('...')).toBeUndefined();
+        expect(hostedNextcloudPresetForHost('https://murena.io../')).toBe('murena');
+    });
+
+    // The host a key names is the host the connection reaches: for each of
+    // these spellings normalizeHost gives the host the URL parser reads (as
+    // the Rust twin the_key_host_is_the_host_the_connection_reaches does with
+    // the url crate), `www.` and the port aside.
+    it('reads the host the connection reaches', () => {
+        for (const raw of [
+            'https://murena.io/?next=a@b.example',
+            'https://evil.example\\@murena.io/',
+            'https://evil.example\\@murena.io',
+            'https://murena.io@evil.example/',
+            'https://user:pw@murena.io/',
+            'https://evil.example#@murena.io',
+            'https://evil.example?@murena.io',
+            'https://evil.example;@murena.io/',
+            'https://murena.io.evil.example/',
+            'https://evil.example/@murena.io',
+            'https://murena.io\\remote.php\\dav',
+            'https://Cloud.Example.com:8443/remote.php/dav/files/alice/',
+        ]) {
+            const expected = new URL(raw).hostname.replace(/^www\./, '');
+            expect(normalizeHost(raw).split(':')[0], raw).toBe(expected);
+        }
+        expect(hostedNextcloudPresetForHost('https://evil.example\\@murena.io/')).toBeUndefined();
+    });
+
+    // The rclone import names a remote after its host with this table; the
+    // dedup must read the same one, or a re-import counts as a second drive.
+    it('uses the domain table of nextcloud_preset_for_host (HOSTED_NEXTCLOUD_DOMAINS)', () => {
+        const rust = readFileSync(new URL('../../src-tauri/src/bridge_shared.rs', import.meta.url), 'utf8');
+        const start = rust.indexOf('pub(crate) const HOSTED_NEXTCLOUD_DOMAINS');
+        const body = rust.slice(start, rust.indexOf('];', start));
+        const rustTable = [...body.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map(m => [m[1], m[2]]);
+        expect(rustTable.length).toBeGreaterThan(0);
+        for (const [domain, preset] of rustTable) {
+            expect(hostedNextcloudPresetForHost(`https://${domain}`), domain).toBe(preset);
+            expect(hostedNextcloudPresetForHost(`https://sub.${domain}:443/x`), domain).toBe(preset);
+        }
+        const ts = readFileSync(new URL('./storageDedup.ts', import.meta.url), 'utf8');
+        const tsStart = ts.indexOf('const HOSTED_NEXTCLOUD_PRESET_DOMAINS');
+        const tsBody = ts.slice(tsStart, ts.indexOf('];', tsStart));
+        const tsTable = [...tsBody.matchAll(/\['([^']+)', '([^']+)'\]/g)].map(m => [m[1], m[2]]);
+        expect(tsTable).toEqual(rustTable);
+    });
+});
+
+// One table with the Rust `dedup_key` (src/shared/hosted-nextcloud-dedup-cases.json):
+// a hosted Nextcloud account keys once whatever URL, port or query the profile
+// wrote, and a self-hosted one keeps its host and effective port.
+describe('hosted Nextcloud keys (src/shared/hosted-nextcloud-dedup-cases.json)', () => {
+    it('keys every profile as the shared table says', () => {
+        expect(hostedNextcloudDedupCases.cases.length).toBeGreaterThanOrEqual(10);
+        for (const c of hostedNextcloudDedupCases.cases) {
+            expect(getStorageDedupKey(make({ id: c.case, protocol: 'webdav', providerId: c.providerId,
+                host: c.host, port: c.port, username: c.username })), c.case).toBe(c.key);
+        }
+    });
+});
+
+// The footer read the cached total alone, while the row above it read the
+// manual one: a Swift server given an invented 40 GB counted them for ever.
+describe('the footer total', () => {
+    const GB = 1024 ** 3;
+    const swift = (extra: Partial<ServerProfile>): ServerProfile => ({
+        ...make({ id: 's', protocol: 'swift', host: 'https://keystone.example.com', used: GB, total: 40 * GB }), ...extra,
+    });
+    const sum = (server: ServerProfile) => {
+        const { totalUsed, totalTotal, dedupedQuotaCount } = aggregateByDedupKey([server]);
+        return [totalUsed, totalTotal, dedupedQuotaCount];
+    };
+    it('counts the manual total in place of the cached one', () => {
+        expect(sum(swift({ options: { manualTotalBytes: 100 * GB } }))).toEqual([GB, 100 * GB, 1]);
+    });
+    it('counts the manual total of a profile without a saved figure, as its row does', () => {
+        const options = { manualTotalBytes: 100 * GB };
+        for (const extra of [{}, { lastQuotaStatus: { state: 'unsupported' as const, checked_at: 'now' } }]) {
+            const server = swift({ lastQuota: undefined, options, ...extra });
+            expect(sum(server)).toEqual([0, 100 * GB, 1]);
+            expect(aggregateByDedupKey([server]).byProtocolClass).toMatchObject([{ used: 0, total: 100 * GB, quotaCount: 1 }]);
+        }
+        expect(sum(swift({ lastQuota: undefined }))).toEqual([0, 0, 0]);
+    });
+    it('drops a figure the server took back', () => {
+        expect(sum(swift({ lastQuotaStatus: { state: 'unsupported', checked_at: 'now' } }))).toEqual([0, 0, 0]);
+    });
+    it('leaves out used space without a limit', () => {
+        expect(sum(swift({ lastQuota: { used: GB, total: 0, fetched_at: 'now' } }))).toEqual([0, 0, 0]);
+    });
+    it('joins the used space one profile knows with the total another one has', () => {
+        const sftp = (id: string, extra: Partial<ServerProfile>): ServerProfile => ({
+            ...make({ id, protocol: 'sftp', host: 'nas.example.com', username: 'ada' }), ...extra,
+        });
+        const scanned = sftp('a', { lastQuota: { used: 700, total: 0, fetched_at: 'now', usedSource: 'scan' } });
+        const capped = sftp('b', { options: { manualTotalBytes: 1000 } });
+        for (const servers of [[scanned, capped], [capped, scanned]]) {
+            const summary = aggregateByDedupKey(servers);
+            expect(summary).toMatchObject({ uniqueCount: 1, totalUsed: 700, totalTotal: 1000, dedupedQuotaCount: 1 });
+            expect(summary.byProtocolClass).toMatchObject([{ used: 700, total: 1000, quotaCount: 1 }]);
+        }
+    });
+});
+
+// The same cases as `native_dosya_profiles_key_by_their_workspace` in Rust: two
+// keys of one workspace are one drive, wherever the profile keeps the
+// workspace, and a profile that names none joins no other.
+describe('native Dosya keys', () => {
+    it.each<[Record<string, string> | undefined, string]>([
+        [{ workspace_id: 'WS_1', bucket: 'ws_old' }, 'api:dosya:ws_1'],
+        [{ workspace: ' ws_1 ' }, 'api:dosya:ws_1'],
+        [{ bucket: 'ws_1' }, 'api:dosya:ws_1'],
+        [{ bucket: '\u0085ws_1\u0085' }, 'api:dosya:ws_1'],
+        [{ workspace_id: '\u0085WS_1\u0085' }, 'api:dosya:ws_1'],
+        [{ bucket: '\u0085' }, 'id:p1'],
+        [{ bucket: 'ws_2' }, 'api:dosya:ws_2'],
+        [{ bucket: '  ' }, 'id:p1'],
+        [undefined, 'id:p1'],
+    ])('%j keys as %s', (options, key) => {
+        expect(getStorageDedupKey(make({ id: 'p1', protocol: 'dosya', providerId: 'dosya',
+            host: 'api.dosya.dev', port: 443, username: 'api-key', options }))).toBe(key);
+    });
+
+    it('aggregates plain, space-padded and U+0085-padded workspaces as one drive', () => {
+        const plain = make({
+            id: 'p1', protocol: 'dosya', providerId: 'dosya', host: 'api.dosya.dev', port: 443,
+            username: 'api-key', options: { bucket: 'ws_1' }, used: 100, total: 500,
+        });
+        const spacePadded = make({
+            id: 'p2', protocol: 'dosya', providerId: 'dosya', host: 'api.dosya.dev', port: 443,
+            username: 'api-key', options: { bucket: ' ws_1 ' }, used: 100, total: 500,
+        });
+        const nelPadded = make({
+            id: 'p3', protocol: 'dosya', providerId: 'dosya', host: 'api.dosya.dev', port: 443,
+            username: 'api-key', options: { bucket: '\u0085ws_1\u0085' }, used: 100, total: 500,
+        });
+        const agg = aggregateByDedupKey([plain, spacePadded, nelPadded]);
+        expect(agg.profiles).toBe(3);
+        expect(agg.uniqueCount).toBe(1);
+        expect(agg.totalUsed).toBe(100);
+        expect(agg.totalTotal).toBe(500);
     });
 });

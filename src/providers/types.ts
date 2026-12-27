@@ -12,7 +12,7 @@
 // Protocol Types
 // ============================================================================
 
-export type BaseProtocol = 'ftp' | 'ftps' | 'sftp' | 's3' | 'webdav' | 'googledrive' | 'dropbox' | 'onedrive' | 'mega' | 'fourshared' | 'filelu' | 'swift' | 'imagekit' | 'uploadcare' | 'cloudinary' | 'backblaze';
+export type BaseProtocol = 'ftp' | 'ftps' | 'sftp' | 's3' | 'webdav' | 'googledrive' | 'dropbox' | 'onedrive' | 'mega' | 'fourshared' | 'filelu' | 'swift' | 'imagekit' | 'uploadcare' | 'cloudinary' | 'backblaze' | 'dosya';
 
 export type ProviderCategory = 'ftp' | 'oauth' | 's3' | 'webdav' | 'mega' | 'swift' | 'object';
 
@@ -45,8 +45,14 @@ export interface ProviderField {
     /** Options for select type */
     options?: Array<{ value: string; label: string }>;
 
-    /** Validation pattern (regex) */
+    /**
+     * Validation pattern (regex): a value matching it is valid, and an empty
+     * value is never flagged (required-ness is separate)
+     */
     pattern?: string;
+
+    /** i18n key of the inline warning shown while the value does not match `pattern` */
+    patternMessageKey?: string;
 
     /** Group this field belongs to (for UI organization) */
     group?: 'credentials' | 'server' | 'advanced';
@@ -97,6 +103,14 @@ export interface ProviderConfig {
      * that the user must NOT change).
      */
     serverLocked?: boolean;
+
+    /**
+     * When true, `defaults.server` is only the start of the address and the
+     * user has to complete it (Dosya's WebDAV: `/webdav/<workspace>/All/`).
+     * The connection form then shows the server field with the other fields,
+     * editable, instead of unlock-gated under Advanced Options.
+     */
+    serverCompletedByUser?: boolean;
 
     /** Form fields for connection */
     fields: ProviderField[];
@@ -187,51 +201,19 @@ export interface ProviderConfig {
 
     /** Whether AeroFTP has established direct contact with this provider */
     contactVerified?: boolean;
+
+    /**
+     * The open source program through which this provider sponsors AeroFTP
+     * (e.g. "Neon Open Source Program"). A disclosure only: shown under the
+     * connection form, never used for ordering, search, badges or defaults.
+     * Remove it in the registry when the sponsorship ends.
+     */
+    sponsorProgram?: string;
 }
 
 // ============================================================================
 // Connection Parameters (runtime)
 // ============================================================================
-
-export interface ProviderConnectionParams {
-    /** Provider ID (or 'custom-webdav', 'custom-s3') */
-    providerId: string;
-
-    /** Base protocol */
-    protocol: BaseProtocol;
-
-    /** Server hostname */
-    server: string;
-
-    /** Port number */
-    port?: number;
-
-    /** Username or Access Key */
-    username: string;
-
-    /** Password or Secret Key */
-    password: string;
-
-    /** Display name for this connection */
-    displayName?: string;
-
-    /** S3-specific options */
-    s3Options?: {
-        bucket: string;
-        region: string;
-        endpoint?: string;
-        pathStyle?: boolean;
-    };
-
-    /** WebDAV-specific options */
-    webdavOptions?: {
-        basePath?: string;
-        useHttps?: boolean;
-    };
-
-    /** Initial path to navigate to */
-    initialPath?: string;
-}
 
 // ============================================================================
 // Provider Registry Interface

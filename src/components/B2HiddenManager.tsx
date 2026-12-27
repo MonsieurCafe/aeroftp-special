@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
-import * as React from 'react';
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Trash2, RotateCcw, AlertTriangle, X, RefreshCw, Loader2, File, CheckSquare, Square, EyeOff } from 'lucide-react';
@@ -11,6 +10,7 @@ import { useGuardedClose } from '../hooks/useGuardedClose';
 import { GuardedCloseConfirm } from './GuardedCloseConfirm';
 import { formatDate } from '../utils/formatters';
 import { useHumanizedLog } from '../hooks/useHumanizedLog';
+import { forEachOnConnection } from '../utils/forEachOnConnection';
 
 interface HiddenEntry {
   name: string;
@@ -114,10 +114,9 @@ export function B2HiddenManager({ onClose, onRefreshFiles, currentPath }: B2Hidd
     setActionLoading('delete');
     try {
       let totalVersions = 0;
-      for (const path of paths) {
-        const versions = await invoke<number>('b2_permanent_delete', { path });
-        totalVersions += versions;
-      }
+      await forEachOnConnection(paths, t('toast.remoteTargetChanged'), async path => {
+        totalVersions += await invoke<number>('b2_permanent_delete', { path });
+      });
       humanLog.updateEntry(logId, {
         status: 'success',
         message: t('activity.b2_hidden_delete_success', { provider: 'Backblaze B2', count: paths.length, versions: totalVersions }),

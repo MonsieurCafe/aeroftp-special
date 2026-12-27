@@ -15,6 +15,7 @@ use super::{
     ChecksumCapability, ProviderConfig, ProviderError, ProviderTransferExecutorKind, ProviderType,
     RemoteEntry, SftpConfig, StorageProvider,
 };
+use crate::host_key_check::{known_hosts_name, saved_key_matches};
 use crate::ssh_exec::ssh_exec_collect;
 use async_trait::async_trait;
 use russh::client::AuthResult;
@@ -225,14 +226,63 @@ const SFTP_SSH_CHANNEL_WINDOW: u32 = 8 * 1024 * 1024;
 /// measurable; over a faster one, a probe that set the same option from outside
 /// the process roughly halved one connection's time (2026-10-04, 300 MiB).
 fn sftp_ssh_client_config(timeout_secs: u64, preferred: Preferred) -> Config {
-    Config {
-        inactivity_timeout: Some(std::time::Duration::from_secs(timeout_secs * 2)),
-        keepalive_interval: Some(std::time::Duration::from_secs(15)), // Send keepalive every 15s
-        keepalive_max: 3, // Allow 3 missed keepalives before disconnect
-        preferred,
-        nodelay: true,
-        window_size: SFTP_SSH_CHANNEL_WINDOW,
-        ..Default::default()
+    let mut config = Config::default();
+    config.inactivity_timeout = Some(std::time::Duration::from_secs(timeout_secs * 2));
+    config.keepalive_interval = Some(std::time::Duration::from_secs(15)); // Send keepalive every 15s
+    config.keepalive_max = 3; // Allow 3 missed keepalives before disconnect
+    config.preferred = preferred;
+    config.nodelay = true;
+    config.window_size = SFTP_SSH_CHANNEL_WINDOW;
+    config
+}
+
+/// What russh-sftp 4 answers a request whose reply can no longer come: its
+/// session task ended with the transport and dropped the reply sender. 2.x
+/// left such a request waiting until the transport watch ended it.
+const SFTP_REPLY_SENDER_DROPPED: &str = "sender dropped";
+
+/// Whether an SFTP error is russh-sftp's own [`SFTP_REPLY_SENDER_DROPPED`]:
+/// exactly that text, or that text inside russh-sftp's `I/O: ` wrapper, which
+/// it adds when the error passed through a `File` (a whole-file read). A
+/// server status that only contains the phrase (a path such as
+/// `/x/sender dropped`) is the server's answer. Declared limit: a `File`'s
+/// READ, WRITE and CLOSE pass a server status on as its message alone, with no
+/// status code in front, so a server whose whole status text is exactly the
+/// phrase would read as a lost connection.
+fn is_reply_sender_dropped(message: &str) -> bool {
+    let mut message = message.trim();
+    while let Some(inner) = message.strip_prefix("I/O: ") {
+        message = inner;
+    }
+    message == SFTP_REPLY_SENDER_DROPPED
+}
+
+/// WRITEs one upload keeps in flight ([`sftp_client_config`]).
+const MAX_WRITES_IN_FLIGHT: usize = 8;
+
+/// The longest WRITE: the packet length russh-sftp defaults to.
+const MAX_WRITE_LEN: u32 = 256 * 1024;
+
+/// The most bytes of an upload the server may still have to apply when the
+/// session ends. A resumed upload re-reads at least this much of the partial.
+pub(crate) const MAX_UPLOAD_BYTES_IN_FLIGHT: u64 =
+    MAX_WRITES_IN_FLIGHT as u64 * MAX_WRITE_LEN as u64;
+
+/// The client settings every SFTP session of this provider runs with.
+///
+/// russh-sftp 4 changed the defaults this provider is tuned on: 16 WRITEs in
+/// flight instead of 8, WRITEs cut at 32 KiB, and `File` reading up to 16
+/// READs ahead. Kept as 2.x had them: 8 WRITEs in flight (the bound
+/// [`SFTP_WRITE_ACK_BOUND`] is reasoned on), WRITEs as long as the packet and
+/// the server's stated write length allow, one READ at a time on a `File`.
+fn sftp_client_config() -> russh_sftp::client::Config {
+    let defaults = russh_sftp::client::Config::default();
+    russh_sftp::client::Config {
+        max_concurrent_writes: MAX_WRITES_IN_FLIGHT,
+        max_concurrent_reads: 1,
+        max_write_packet_len: defaults.max_packet_len.min(MAX_WRITE_LEN),
+        request_timeout_secs: SFTP_REQUEST_TIMEOUT_SECS,
+        ..defaults
     }
 }
 
@@ -251,7 +301,7 @@ fn classify_russh_err(
     fallback: impl FnOnce(String) -> ProviderError,
 ) -> ProviderError {
     let s = e.to_string();
-    if is_session_closed_error_message(&s) {
+    if is_session_closed_error_message(&s) || is_reply_sender_dropped(&s) {
         ProviderError::ConnectionLost(s)
     } else if is_request_timeout(&s) {
         ProviderError::Timeout
@@ -312,7 +362,7 @@ impl SftpChannel {
         };
         tokio::select! {
             biased;
-            session = SftpSession::new(stream) => match session {
+            session = SftpSession::new_with_config(stream, sftp_client_config()) => match session {
                 Ok(session) => Ok(Self { session, ended }),
                 // INIT could not be sent or its answer never came because
                 // the channel closed: the same end, seen by the writer or
@@ -543,7 +593,7 @@ async fn close_sftp_file(file: russh_sftp::client::fs::File, ended: &Cancellatio
 /// for the 8 still in flight, about 2 MiB with OpenSSH's writes of just under
 /// 256 KiB: only a link that cannot move that in five minutes (about 7 KB/s)
 /// trips it, whatever `--buffer-size` is.
-const SFTP_WRITE_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
+pub(super) const SFTP_WRITE_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How long an upload's size check keeps asking a server that answers before
 /// it reports a verification failure.
@@ -641,6 +691,41 @@ impl SftpWriteBuffer {
         }
         self.start += n;
         Ok(n)
+    }
+}
+
+/// russh-sftp's per-request timeout outside an upload's writes: its default.
+const SFTP_REQUEST_TIMEOUT_SECS: u64 = 10;
+
+/// The per-request timeout while an upload sends its WRITEs: the longest
+/// russh-sftp keeps (`u32::MAX` seconds), in effect none, as in 2.x. 4.x
+/// gives every request its session timeout, counted once the request is on
+/// the channel, and acknowledgements of the WRITEs before it do not restart
+/// it: a WRITE sent behind 8 others waits for all of their replies. 10 s
+/// failed every upload over a link slower than about 200 KB/s, and any finite
+/// timer fails an upload that is slow for longer than it and still moving.
+/// Every wait on a WRITE's acknowledgement is bounded by
+/// [`SFTP_WRITE_ACK_BOUND`] instead ([`until_sftp_acks`]), which ends a
+/// stalled upload as a lost connection.
+const SFTP_WRITE_REQUEST_TIMEOUT_SECS: u64 = u32::MAX as u64;
+
+/// Holds the session's request timeout at [`SFTP_WRITE_REQUEST_TIMEOUT_SECS`] while
+/// an upload's WRITEs are sent, and puts it back on drop, on every exit. russh-sftp reads the timeout when it sends a request, and the
+/// provider sends nothing else on this session meanwhile (`&mut self`).
+struct UploadRequestTimeout<'a> {
+    session: &'a SftpSession,
+}
+
+impl<'a> UploadRequestTimeout<'a> {
+    fn raise(session: &'a SftpSession) -> Self {
+        session.set_timeout(SFTP_WRITE_REQUEST_TIMEOUT_SECS);
+        Self { session }
+    }
+}
+
+impl Drop for UploadRequestTimeout<'_> {
+    fn drop(&mut self) {
+        self.session.set_timeout(SFTP_REQUEST_TIMEOUT_SECS);
     }
 }
 
@@ -937,10 +1022,19 @@ impl HostKeyRefusal {
     /// what to do about it.
     fn into_error(self, host: &str, port: u16) -> ProviderError {
         // How known_hosts writes the host, which is what `ssh-keygen -R` takes.
-        let entry = if port == 22 {
-            host.to_string()
+        let name = known_hosts_name(host);
+        let remove = |name: &str| {
+            if port == 22 {
+                format!("`ssh-keygen -R '{name}'`")
+            } else {
+                format!("`ssh-keygen -R '[{name}]:{port}'`")
+            }
+        };
+        // A key saved by an older version is under the bracketed name.
+        let commands = if name == host {
+            remove(name)
         } else {
-            format!("[{host}]:{port}")
+            format!("{} and {}", remove(name), remove(host))
         };
         ProviderError::HostKeyRejected(match self {
             Self::Changed { line } => format!(
@@ -948,7 +1042,7 @@ impl HostKeyRefusal {
                  ~/.ssh/known_hosts (line {line}). The server may have been reinstalled or \
                  given a new key, or the connection may be intercepted: confirm the new key \
                  with whoever runs the server, then remove the old one with \
-                 `ssh-keygen -R '{entry}'` and connect again"
+                 {commands} and connect again"
             ),
             Self::NotSaved => format!(
                 "{host}:{port} has no key saved in ~/.ssh/known_hosts yet. Check its \
@@ -1005,6 +1099,35 @@ impl SshHandler {
     }
 }
 
+/// Check a server's key against the ones saved in `~/.ssh/known_hosts`.
+fn check_saved_host_key(host: &str, port: u16, key: &PublicKey) -> Result<bool, keys::Error> {
+    #[cfg(test)]
+    if let Some(path) = TEST_KNOWN_HOSTS.with_borrow(Clone::clone) {
+        return saved_key_matches(host, |host| {
+            known_hosts::check_known_hosts_path(host, port, key, &path)
+        });
+    }
+    saved_key_matches(host, |host| known_hosts::check_known_hosts(host, port, key))
+}
+
+/// Save the key of a server trusted on first use in `~/.ssh/known_hosts`.
+fn save_host_key(host: &str, port: u16, key: &PublicKey) -> Result<(), keys::Error> {
+    let host = known_hosts_name(host);
+    #[cfg(test)]
+    if let Some(path) = TEST_KNOWN_HOSTS.with_borrow(Clone::clone) {
+        return known_hosts::learn_known_hosts_path(host, port, key, path);
+    }
+    known_hosts::learn_known_hosts(host, port, key)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The known_hosts file of the test running on this thread, so that
+    /// it neither reads nor writes the user's own.
+    pub(crate) static TEST_KNOWN_HOSTS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Handler for SshHandler {
     type Error = russh::Error;
 
@@ -1020,10 +1143,11 @@ impl Handler for SshHandler {
         // is a decision instead of an accident.
         //
         // Every client takes `host_key_certificates` from the default through
-        // `ssh_client_config.rs`. AeroRsync's only `key` override lists
-        // Ed25519, three ECDSA curves and two RSA hashes, every one a plain-key
-        // algorithm. The arm goes live if the shared policy fills that list,
-        // or if a `key` list gains a `*-cert-v01@openssh.com` algorithm.
+        // `ssh_client_config.rs`. AeroRsync's delta leg (`aerorsync_preferred`)
+        // offers a prefix of the shared SFTP host-key list (omitting trailing
+        // `ssh-rsa`), every one a plain-key algorithm. The arm goes live if the
+        // shared policy fills that list, or if a `key` list gains a
+        // `*-cert-v01@openssh.com` algorithm.
         //
         // WHOEVER ENABLES HOST CERTIFICATES MUST COME BACK TO ALL FOUR
         // HANDLERS FIRST. Filling that list makes this arm live, and accepting
@@ -1043,7 +1167,7 @@ impl Handler for SshHandler {
             }
         };
         // Use russh's built-in known_hosts verification
-        match known_hosts::check_known_hosts(&self.host, self.port, server_public_key) {
+        match check_saved_host_key(&self.host, self.port, server_public_key) {
             Ok(true) => {
                 tracing::info!("SFTP: Host key verified for {}", self.host);
                 // U-02 slot populate: native rsync path pins against
@@ -1060,9 +1184,7 @@ impl Handler for SshHandler {
                         "SFTP: Auto-accepting host key for {} (--trust-host-key)",
                         self.host
                     );
-                    if let Err(e) =
-                        known_hosts::learn_known_hosts(&self.host, self.port, server_public_key)
-                    {
+                    if let Err(e) = save_host_key(&self.host, self.port, server_public_key) {
                         tracing::warn!("SFTP: Failed to save host key to known_hosts: {}", e);
                     }
                     if let Some(hex) = Self::compute_host_key_fingerprint_hex(server_public_key) {
@@ -1122,6 +1244,13 @@ pub(crate) enum SshAuthMethod {
     /// the delta login can only repeat `password`, so such a session gets
     /// no delta transport (its transfers use SFTP).
     PasswordKeyboardInteractive,
+    /// The key and then the password on the same connection, as a server that
+    /// asks for both wants them. The delta login gives one credential, so
+    /// such a session gets no delta transport either.
+    PrivateKeyAndPassword,
+    /// The same, with the password taken only as the answer to a
+    /// keyboard-interactive prompt.
+    PrivateKeyAndKeyboardInteractive,
 }
 
 /// The refusal of a server that wants a credential when the profile has
@@ -1359,10 +1488,13 @@ impl ReadaheadSession {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let ended = CancellationToken::new();
-        let mut raw = RawSftpSession::new(WatchedSftpStream {
-            inner: stream,
-            ended: ended.clone(),
-        });
+        let mut raw = RawSftpSession::new_with_config(
+            WatchedSftpStream {
+                inner: stream,
+                ended: ended.clone(),
+            },
+            sftp_client_config(),
+        );
         let version = raw.init().await?;
         let mut packet_len = russh_sftp::client::Config::default().max_packet_len;
         let mut read_len = None;
@@ -1378,8 +1510,10 @@ impl ReadaheadSession {
                 packet_len = u32::try_from(stated).unwrap_or(u32::MAX).min(packet_len);
             }
         }
-        // `File` leaves 9 bytes of the packet to the READ reply's header.
-        let max_read_len = read_len.unwrap_or(u64::from(packet_len.saturating_sub(9)));
+        // As `File` does: 13 bytes of the packet go to the READ reply's frame
+        // and header, and a stated read length never exceeds what is left.
+        let packet_read_len = u64::from(packet_len.saturating_sub(SFTP_READ_REPLY_OVERHEAD));
+        let max_read_len = read_len.unwrap_or(packet_read_len).min(packet_read_len);
         Ok(Self {
             raw,
             max_read_len: usize::try_from(max_read_len).unwrap_or(usize::MAX),
@@ -1995,6 +2129,32 @@ impl SftpProvider {
             .map(crate::delta_sync_rsync::DeltaSessionKey::as_str)
     }
 
+    /// Why an upload over `path` must not go by delta, `None` when it may. Rsync
+    /// puts a new file in the place of a link, where an ordinary upload writes
+    /// through it, into the file it leads to. So a link is refused, and so is
+    /// a path whose own type LSTAT does not give. One that is not there yet has
+    /// nothing to replace.
+    pub(crate) async fn delta_upload_obstacle(&mut self, path: &str) -> Option<&'static str> {
+        const UNKNOWN: &str = "cannot tell whether the destination is a link";
+        let Ok(sftp) = self.get_sftp() else {
+            return Some(UNKNOWN);
+        };
+        let full_path = self.normalize_path(path);
+        match until_sftp_ends(&sftp.ended, sftp.symlink_metadata(&full_path)).await {
+            Ok(meta) => match meta.permissions.map_or(0, |perms| perms & 0o170000) {
+                0o120000 => Some("the destination is a link"),
+                0 => Some(UNKNOWN),
+                _ => None,
+            },
+            Err(e) => {
+                match classify_sftp_stat_failure(sftp, &full_path, e, "Failed to stat").await {
+                    ProviderError::NotFound(_) => None,
+                    _ => Some(UNKNOWN),
+                }
+            }
+        }
+    }
+
     /// Build a [`DeltaTransport`](crate::delta_transport::DeltaTransport) ready to
     /// run against this provider's SSH session, or `None` if this provider is not
     /// currently eligible for delta sync.
@@ -2125,11 +2285,17 @@ impl SftpProvider {
             .and_then(|spec| spec.pinned_auth_method);
         if matches!(
             pinned,
-            Some(SshAuthMethod::NoCredential | SshAuthMethod::PasswordKeyboardInteractive)
+            Some(
+                SshAuthMethod::NoCredential
+                    | SshAuthMethod::PasswordKeyboardInteractive
+                    | SshAuthMethod::PrivateKeyAndPassword
+                    | SshAuthMethod::PrivateKeyAndKeyboardInteractive
+            )
         ) {
             // Both delta adapters open a separate SSH login and neither is
-            // given a way to repeat the session's `none` login here. Use the
-            // pinned SFTP transfer path for these sessions instead.
+            // given a way to repeat the session's `none` login here, or one
+            // that takes two credentials. Use the pinned SFTP transfer path
+            // for these sessions instead.
             return None;
         }
         let pinned_private_key = if pinned == Some(SshAuthMethod::PrivateKey) {
@@ -2284,7 +2450,8 @@ impl SftpProvider {
                     SftpOpenError::NoSftp(no_sftp)
                 )));
             }
-            let session = RawSftpSession::new(channel.into_stream());
+            let session =
+                RawSftpSession::new_with_config(channel.into_stream(), sftp_client_config());
             let version = session.init().await.map_err(|e| {
                 classify_russh_err(e, |s| {
                     ProviderError::ServerError(format!(
@@ -2445,6 +2612,24 @@ impl SftpProvider {
         entry
     }
 
+    /// Refuse a local file over the server's upload ceiling
+    /// ([`sftp_upload_ceiling`]) before a connection is dialled or a byte is
+    /// sent. Only a capped host pays for the stat; a file that cannot be read
+    /// is left to the upload's own open, which reports it.
+    async fn check_upload_ceiling(
+        &self,
+        local_path: &str,
+        remote_path: &str,
+    ) -> Result<(), ProviderError> {
+        if sftp_upload_ceiling(&self.config.host).is_none() {
+            return Ok(());
+        }
+        match tokio::fs::metadata(local_path).await {
+            Ok(meta) => refuse_over_upload_ceiling(&self.config.host, remote_path, meta.len()),
+            Err(_) => Ok(()),
+        }
+    }
+
     async fn verify_remote_upload_size(
         &self,
         sftp: &SftpChannel,
@@ -2539,36 +2724,6 @@ impl SftpProvider {
     }
 }
 
-/// How an interrupted upload should be resumed.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ResumeUploadPlan {
-    /// Nothing usable on the remote (empty / stale offset): full upload from 0.
-    FullUpload,
-    /// The remote already holds at least the whole local file: nothing to send.
-    AlreadyComplete,
-    /// Append the local tail starting at this byte offset.
-    Append(u64),
-}
-
-/// Decide how to resume an upload from the caller's requested offset, the
-/// actual remote size, and the local file size. The offset is clamped to what
-/// really landed (`remote_size`) so a stale caller offset can never make us
-/// append past a short remote file, which would corrupt it.
-pub(crate) fn plan_resume_upload(
-    caller_offset: u64,
-    remote_size: u64,
-    local_size: u64,
-) -> ResumeUploadPlan {
-    let start = caller_offset.min(remote_size);
-    if start == 0 {
-        ResumeUploadPlan::FullUpload
-    } else if start >= local_size {
-        ResumeUploadPlan::AlreadyComplete
-    } else {
-        ResumeUploadPlan::Append(start)
-    }
-}
-
 /// File-type mask and the symlink type of a POSIX mode word.
 const S_IFMT: u32 = 0o170000;
 const S_IFLNK: u32 = 0o120000;
@@ -2580,6 +2735,45 @@ pub fn scp_fallback_allowed(config: &ProviderConfig) -> bool {
         .extra
         .get("allow_scp_fallback")
         .is_none_or(|v| v != "false")
+}
+
+/// The most bytes one Dosya SFTP upload can carry (352 MiB).
+const DOSYA_SFTP_UPLOAD_CEILING: u64 = 352 * 1024 * 1024;
+
+/// True for a server whose RMDIR deletes a folder together with its content
+/// instead of refusing a non-empty one: `rmdir` lists first there. Today that
+/// is Dosya's gateway, the same host as [`sftp_upload_ceiling`].
+pub(crate) fn rmdir_takes_contents(host: &str) -> bool {
+    sftp_upload_ceiling(host).is_some()
+}
+
+/// The largest file one upload can carry on an SFTP gateway that caps it.
+///
+/// Dosya's gateway (`sftp.dosya.dev`, port 2222) buffers an upload until its
+/// CLOSE and refuses a write past 352 MiB ("write past the 352 MB per-file
+/// limit") after every byte before it was sent, and it resumes no upload.
+/// Its published host key, for the trust prompt: ED25519
+/// `SHA256:on10rX3hp/rGeg5i9oZ6OUb5+mPgMKmvT/oH1U1k5Mw`. The host is matched
+/// whole, in any case and without its root dot: a lookalike names no cap.
+fn sftp_upload_ceiling(host: &str) -> Option<u64> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (host == "sftp.dosya.dev").then_some(DOSYA_SFTP_UPLOAD_CEILING)
+}
+
+/// `FileTooLarge` when `size` is over the host's upload ceiling
+/// ([`sftp_upload_ceiling`]), naming the size and the cap.
+fn refuse_over_upload_ceiling(
+    host: &str,
+    remote_path: &str,
+    size: u64,
+) -> Result<(), ProviderError> {
+    match sftp_upload_ceiling(host) {
+        Some(max) if size > max => Err(ProviderError::FileTooLarge(format!(
+            "{remote_path} has {size} bytes, and this SFTP server takes at most {} MiB ({max} bytes) in one upload",
+            max / (1024 * 1024)
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Dial `config.host`, verify its host key, and log in.
@@ -2597,6 +2791,32 @@ pub(crate) async fn ssh_login_pinned(
     private_key: Arc<std::sync::OnceLock<Arc<keys::PrivateKey>>>,
     auth_method: Arc<std::sync::OnceLock<SshAuthMethod>>,
 ) -> Result<Handle<SshHandler>, ProviderError> {
+    let addr = format!("{}:{}", config.host, config.port);
+    ssh_login_over(
+        config,
+        compression,
+        host_key_sha256_hex,
+        private_key,
+        auth_method,
+        |ssh_config, handler| client::connect(ssh_config, addr, handler),
+    )
+    .await
+}
+
+/// [`ssh_login_pinned`] on the connection `dial` makes with the SSH settings
+/// and the host-key check it is given, for a caller that must be able to end
+/// the connection by itself (the SSH terminal).
+pub(crate) async fn ssh_login_over<Dialing>(
+    config: &SftpConfig,
+    compression: bool,
+    host_key_sha256_hex: Arc<std::sync::OnceLock<String>>,
+    private_key: Arc<std::sync::OnceLock<Arc<keys::PrivateKey>>>,
+    auth_method: Arc<std::sync::OnceLock<SshAuthMethod>>,
+    dial: impl FnOnce(Arc<Config>, SshHandler) -> Dialing,
+) -> Result<Handle<SshHandler>, ProviderError>
+where
+    Dialing: std::future::Future<Output = Result<Handle<SshHandler>, russh::Error>>,
+{
     // Create SSH config with keepalive to prevent server from closing connection
     let preferred = if compression {
         tracing::info!("SSH: compression enabled (zlib@openssh.com)");
@@ -2614,11 +2834,9 @@ pub(crate) async fn ssh_login_pinned(
     let ssh_config = sftp_ssh_client_config(config.timeout_secs, preferred);
 
     // Connect to SSH server
-    let addr = format!("{}:{}", config.host, config.port);
     let host_key_refusal = Arc::new(std::sync::OnceLock::new());
-    let mut handle = client::connect(
+    let mut handle = dial(
         Arc::new(ssh_config),
-        &addr,
         SshHandler::with_trust_and_slot(
             &config.host,
             config.port,
@@ -2658,61 +2876,45 @@ pub(crate) async fn ssh_login_pinned(
     };
     let method = select_auth_method(config, pinned, none_accepted)?;
     let mut via_keyboard_interactive = false;
+    let mut after_key = false;
     // The key this login offers: the session's pinned one, or the file's,
     // held here until the server accepts it (P1).
     let mut offered_key = None;
     let authenticated = if method == SshAuthMethod::NoCredential {
         true
-    } else if method == SshAuthMethod::PrivateKey {
+    } else if matches!(
+        method,
+        SshAuthMethod::PrivateKey
+            | SshAuthMethod::PrivateKeyAndPassword
+            | SshAuthMethod::PrivateKeyAndKeyboardInteractive
+    ) {
         // Try key-based authentication
         let key = captured_key(config, &private_key)?;
         offered_key = Some(key.clone());
-        authenticate_with_key(config, &mut handle, key).await?
-    } else if let Some(password) = &config.password {
-        // Try password authentication first, then keyboard-interactive as fallback
-        use russh::client::KeyboardInteractiveAuthResponse;
-        use secrecy::ExposeSecret;
-        let pw = password.expose_secret().to_string();
-        let result = handle
-            .authenticate_password(&config.username, &pw)
-            .await
-            .map_err(|e| {
-                ProviderError::AuthenticationFailed(format!("Password auth failed: {}", e))
-            })?;
-        if matches!(result, AuthResult::Success) {
-            true
-        } else {
-            via_keyboard_interactive = true;
-            // Fallback: keyboard-interactive (many servers like SourceForge require this)
-            tracing::info!("SSH: Password auth not accepted, trying keyboard-interactive...");
-            let ki_result = handle
-                .authenticate_keyboard_interactive_start(&config.username, None::<String>)
-                .await
-                .map_err(|e| {
-                    ProviderError::AuthenticationFailed(format!(
-                        "Keyboard-interactive auth failed: {}",
-                        e
-                    ))
-                })?;
-            match ki_result {
-                KeyboardInteractiveAuthResponse::Success => true,
-                KeyboardInteractiveAuthResponse::Failure { .. } => false,
-                KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                    // Server asks for responses - send password for each prompt
-                    let responses: Vec<String> = prompts.iter().map(|_| pw.clone()).collect();
-                    let resp = handle
-                        .authenticate_keyboard_interactive_respond(responses)
-                        .await
-                        .map_err(|e| {
-                            ProviderError::AuthenticationFailed(format!(
-                                "Keyboard-interactive respond failed: {}",
-                                e
-                            ))
-                        })?;
-                    matches!(resp, KeyboardInteractiveAuthResponse::Success)
+        match authenticate_with_key(config, &mut handle, key).await? {
+            KeyLogin::Accepted => true,
+            KeyLogin::Refused => false,
+            // The key is the first of two factors: the password goes on this
+            // same connection, since a new one would start from the key again.
+            KeyLogin::MoreNeeded => match &config.password {
+                Some(password) => {
+                    tracing::info!("SSH: key accepted, the server also asks for the password");
+                    after_key = true;
+                    let login = authenticate_with_password(config, &mut handle, password).await?;
+                    via_keyboard_interactive =
+                        matches!(login, Some(PasswordLogin::KeyboardInteractive));
+                    login.is_some()
                 }
-            }
+                None => {
+                    let refusal = PASSWORD_ALSO_WANTED.to_string();
+                    return Err(ProviderError::AuthenticationFailed(refusal));
+                }
+            },
         }
+    } else if let Some(password) = &config.password {
+        let login = authenticate_with_password(config, &mut handle, password).await?;
+        via_keyboard_interactive = matches!(login, Some(PasswordLogin::KeyboardInteractive));
+        login.is_some()
     } else {
         return Err(ProviderError::AuthenticationFailed(
             NO_CREDENTIAL_CONFIGURED.to_string(),
@@ -2726,7 +2928,8 @@ pub(crate) async fn ssh_login_pinned(
     }
 
     // Record the method that really got in: a password the server took only
-    // as a keyboard-interactive answer is not a `password` login.
+    // as a keyboard-interactive answer is not a `password` login, alone or
+    // after the key.
     let succeeded = if matches!(
         method,
         SshAuthMethod::Password | SshAuthMethod::PasswordKeyboardInteractive
@@ -2736,8 +2939,16 @@ pub(crate) async fn ssh_login_pinned(
         } else {
             SshAuthMethod::Password
         }
-    } else {
+    } else if after_key {
+        if via_keyboard_interactive {
+            SshAuthMethod::PrivateKeyAndKeyboardInteractive
+        } else {
+            SshAuthMethod::PrivateKeyAndPassword
+        }
+    } else if method == SshAuthMethod::NoCredential {
         method
+    } else {
+        SshAuthMethod::PrivateKey
     };
     // A redial must get in the way the session did: another method (the
     // server now takes the password only as a keyboard-interactive answer,
@@ -2795,12 +3006,79 @@ fn captured_key(
     Ok(Arc::new(key_pair))
 }
 
+/// The refusal of a server that takes the key as the first of two factors
+/// when the profile has no password.
+const PASSWORD_ALSO_WANTED: &str =
+    "The server accepted the key and also asks for a password, and none is set";
+
+/// How a server took the password.
+enum PasswordLogin {
+    Password,
+    /// Only as the answer to a keyboard-interactive prompt.
+    KeyboardInteractive,
+}
+
+/// Log in with the password, then with keyboard-interactive as a fallback:
+/// many servers, SourceForge among them, take it only there. `None` when the
+/// server refuses both.
+async fn authenticate_with_password(
+    config: &SftpConfig,
+    handle: &mut Handle<SshHandler>,
+    password: &secrecy::SecretString,
+) -> Result<Option<PasswordLogin>, ProviderError> {
+    use russh::client::KeyboardInteractiveAuthResponse;
+    use secrecy::ExposeSecret;
+    let pw = password.expose_secret().to_string();
+    let result = handle
+        .authenticate_password(&config.username, &pw)
+        .await
+        .map_err(|e| ProviderError::AuthenticationFailed(format!("Password auth failed: {}", e)))?;
+    if matches!(result, AuthResult::Success) {
+        return Ok(Some(PasswordLogin::Password));
+    }
+    tracing::info!("SSH: Password auth not accepted, trying keyboard-interactive...");
+    let ki_result = handle
+        .authenticate_keyboard_interactive_start(&config.username, None::<String>)
+        .await
+        .map_err(|e| {
+            ProviderError::AuthenticationFailed(format!("Keyboard-interactive auth failed: {}", e))
+        })?;
+    let accepted = match ki_result {
+        KeyboardInteractiveAuthResponse::Success => true,
+        KeyboardInteractiveAuthResponse::Failure { .. } => false,
+        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+            // Server asks for responses - send password for each prompt
+            let responses: Vec<String> = prompts.iter().map(|_| pw.clone()).collect();
+            let resp = handle
+                .authenticate_keyboard_interactive_respond(responses)
+                .await
+                .map_err(|e| {
+                    ProviderError::AuthenticationFailed(format!(
+                        "Keyboard-interactive respond failed: {}",
+                        e
+                    ))
+                })?;
+            matches!(resp, KeyboardInteractiveAuthResponse::Success)
+        }
+    };
+    Ok(accepted.then_some(PasswordLogin::KeyboardInteractive))
+}
+
+/// What the server said of the key.
+enum KeyLogin {
+    Accepted,
+    /// Accepted as the first of two factors (`partial success`, RFC 4252
+    /// section 5.1): the login goes on with another credential.
+    MoreNeeded,
+    Refused,
+}
+
 /// Authenticate using SSH private key
 async fn authenticate_with_key(
     config: &SftpConfig,
     handle: &mut Handle<SshHandler>,
     key_pair: Arc<keys::PrivateKey>,
-) -> Result<bool, ProviderError> {
+) -> Result<KeyLogin, ProviderError> {
     // A1 finding: RSA keys authenticated with `None` (= ssh-rsa /
     // SHA-1) are rejected by OpenSSH 8.8+ because RSA-SHA1 is
     // disabled by default. We have to negotiate rsa-sha2-512 or
@@ -2827,7 +3105,11 @@ async fn authenticate_with_key(
             .authenticate_publickey(&config.username, key_with_hash)
             .await
         {
-            Ok(AuthResult::Success) => return Ok(true),
+            Ok(AuthResult::Success) => return Ok(KeyLogin::Accepted),
+            Ok(AuthResult::Failure {
+                partial_success: true,
+                ..
+            }) => return Ok(KeyLogin::MoreNeeded),
             Ok(AuthResult::Failure { .. }) => {
                 // Next hash algorithm; OpenSSH returns this for
                 // "publickey accepted but signature algo rejected".
@@ -2845,8 +3127,9 @@ async fn authenticate_with_key(
             "Key authentication failed after RSA SHA-512/256/1 negotiation attempts: {err}"
         )));
     }
-    Ok(false)
+    Ok(KeyLogin::Refused)
 }
+
 /// The folder a session opens in: the profile's start folder, resolved from
 /// the login folder (`docs` is `~/docs`, as OpenSSH, WinSCP and rclone read
 /// it), or the login folder when there is none. SFTP read `docs` from `/`
@@ -2954,6 +3237,13 @@ macro_rules! in_scp_mode {
 impl StorageProvider for SftpProvider {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    /// `SSH_FXP_RMDIR` (and `rmdir` in SCP mode) is refused by the server for
+    /// a directory that is not empty, and SFTP keeps no trash. Not on a server
+    /// whose RMDIR takes the content along ([`rmdir_takes_contents`]).
+    fn rmdir_is_final_and_empty_only(&self) -> bool {
+        !rmdir_takes_contents(&self.config.host)
     }
 
     fn provider_type(&self) -> ProviderType {
@@ -3280,18 +3570,19 @@ impl StorageProvider for SftpProvider {
                     {
                         remote_entry.link_target = Some(target);
                     }
-                    // Follow the symlink to determine the real type (file vs directory)
-                    // metadata() follows symlinks, unlike symlink_metadata()
+                    // Type, size and date are the target's, read as `stat`
+                    // reads them: metadata() follows the link. The link's own
+                    // date here made a synced file look changed as soon as
+                    // `stat` was asked. A target that cannot be read leaves
+                    // what the link says of itself.
                     if let Ok(target_meta) =
                         until_sftp_ends(&sftp.ended, sftp.metadata(&entry_path)).await
                     {
-                        if let Some(target_perms) = target_meta.permissions {
-                            remote_entry.is_dir = (target_perms & 0o170000) == 0o040000;
-                        }
-                        // Update size from target if available
-                        if let Some(target_size) = target_meta.size {
-                            remote_entry.size = target_size;
-                        }
+                        let target =
+                            Self::metadata_to_entry(name.clone(), entry_path.clone(), &target_meta);
+                        remote_entry.is_dir = target.is_dir;
+                        remote_entry.size = target.size;
+                        remote_entry.modified = target.modified;
                     }
                 }
 
@@ -3332,6 +3623,36 @@ impl StorageProvider for SftpProvider {
     async fn pwd(&mut self) -> Result<String, ProviderError> {
         in_scp_mode!(self.pwd().await);
         Ok(self.current_dir.clone())
+    }
+
+    /// A relative name is joined to this session's working directory, as
+    /// every SFTP read does, and its folder goes through the server's
+    /// `realpath`; the last component is kept as named, so a link stays the
+    /// link the user asked for.
+    async fn server_absolute_path(&mut self, path: &str) -> Result<String, ProviderError> {
+        if path.starts_with('/') {
+            return Ok(path.to_string());
+        }
+        // The name must be a file's own: `.`, `..` or a trailing slash name a
+        // folder, which the lexical join below would turn into its parent's
+        // entry.
+        if matches!(path.rsplit('/').next(), None | Some("" | "." | "..")) {
+            return Err(ProviderError::InvalidPath(path.to_string()));
+        }
+        let lexical = self.normalize_path(path);
+        let Some(sftp) = &self.sftp else {
+            return Err(ProviderError::NotConnected);
+        };
+        let (folder, name) = match lexical.rsplit_once('/') {
+            Some((folder, name)) if !name.is_empty() && name != "." && name != ".." => {
+                (if folder.is_empty() { "/" } else { folder }, name)
+            }
+            _ => return Err(ProviderError::InvalidPath(lexical)),
+        };
+        let real_folder = until_sftp_ends(&sftp.ended, sftp.canonicalize(folder))
+            .await
+            .map_err(|e| ProviderError::InvalidPath(format!("realpath {folder}: {e}")))?;
+        Ok(format!("{}/{}", real_folder.trim_end_matches('/'), name))
     }
 
     async fn cd(&mut self, path: &str) -> Result<(), ProviderError> {
@@ -3878,74 +4199,18 @@ impl StorageProvider for SftpProvider {
                             tracing::info!("SFTP: Resuming download from offset {}", resume_offset);
                         }
 
-                        // Read and write in chunks with optional rate limiting
-                        let mut buffer = vec![0u8; buffer_size];
-                        let mut transferred: u64 = resume_offset;
-                        if let Some(ref progress) = on_progress {
-                            progress(transferred, total_size);
-                        }
-                        let start = std::time::Instant::now();
-                        // DAG-P2-01: shared process-global bandwidth bucket (no-op when unset).
-                        let global_bw = crate::transfer_dag::governor::global();
-
-                        loop {
-                            if total_size > 0 && transferred >= total_size {
-                                break;
-                            }
-                            // Reserve global tokens before the remote read so concurrent jobs
-                            // cannot put bytes on the wire before the shared cap admits them.
-                            // A short final read can over-reserve only the unused tail of one
-                            // buffer, which is conservative and never lets the cap burst.
-                            let remaining = total_size.saturating_sub(transferred);
-                            let allowance = if remaining == 0 {
-                                buffer.len() as u64
-                            } else {
-                                remaining.min(buffer.len() as u64)
-                            };
-                            global_bw
-                                .charge(
-                                    crate::transfer_dag::governor::TransferDirection::Download,
-                                    allowance,
-                                )
-                                .await;
-                            let bytes_read = until_sftp_ends(ended, remote_file.read(&mut buffer))
-                                .await
-                                .map_err(|e| {
-                                    classify_russh_err(e, |s| {
-                                        ProviderError::TransferFailed(format!("Read error: {}", s))
-                                    })
-                                })?;
-
-                            if bytes_read == 0 {
-                                break;
-                            }
-
-                            resumable
-                                .write_all(&buffer[..bytes_read])
-                                .await
-                                .map_err(|e| {
-                                    ProviderError::TransferFailed(format!("Write error: {}", e))
-                                })?;
-
-                            transferred += bytes_read as u64;
-
-                            if let Some(ref progress) = on_progress {
-                                progress(transferred, total_size);
-                            }
-
-                            // Apply bandwidth throttling on bytes moved THIS session, so a
-                            // resume does not over-sleep for already-downloaded data.
-                            if download_limit_bps > 0 {
-                                let session_bytes = transferred - resume_offset;
-                                let expected = std::time::Duration::from_secs_f64(
-                                    session_bytes as f64 / download_limit_bps as f64,
-                                );
-                                let elapsed = start.elapsed();
-                                if expected > elapsed {
-                                    tokio::time::sleep(expected - elapsed).await;
-                                }
-                            }
-                        }
+                        let transferred = sftp_serial_read(
+                            remote_file,
+                            resumable,
+                            ended,
+                            &crate::transfer_dag::governor::global(),
+                            buffer_size,
+                            total_size,
+                            resume_offset,
+                            download_limit_bps,
+                            &mut on_progress,
+                        )
+                        .await?;
                         Ok((transferred, false))
                     }
                 }
@@ -4092,6 +4357,9 @@ impl StorageProvider for SftpProvider {
         remote_path: &str,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
+        // Before the SCP hand-off too: the cap is the server's, whichever
+        // channel would carry the bytes.
+        self.check_upload_ceiling(local_path, remote_path).await?;
         in_scp_mode!(self.upload(local_path, remote_path, on_progress).await);
         self.ensure_connected().await?;
         let sftp = self.get_sftp()?;
@@ -4116,6 +4384,7 @@ impl StorageProvider for SftpProvider {
         let mut remote_file = until_sftp_ends(&sftp.ended, sftp.create(&full_path))
             .await
             .map_err(|e| classify_russh_write_err(e, "Failed to create remote file"))?;
+        let write_timeout = UploadRequestTimeout::raise(&sftp.session);
 
         let buffer_size = self.buffer_size;
         let upload_limit_bps = self.upload_limit_bps;
@@ -4174,6 +4443,9 @@ impl StorageProvider for SftpProvider {
         // shutdown() is the awaited close for a write handle (russh-sftp
         // File::close is equivalent). Run it on every exit, then propagate
         // the copy error if any, then a flush failure on the success path.
+        // The WRITEs still in flight keep the timeout they were sent with;
+        // the CLOSE goes out with the session's own, as in russh-sftp 2.x.
+        drop(write_timeout);
         let shutdown_res = shutdown_sftp_file(&mut remote_file, &ended).await;
         let transferred = streamed?;
         shutdown_res.map_err(|e| classify_russh_write_err(e, "Failed to flush remote file"))?;
@@ -4251,14 +4523,25 @@ impl StorageProvider for SftpProvider {
     /// (the GUI "Resume" action), so the remote partial is not re-sent.
     fn supports_resume_upload_append(&self) -> bool {
         in_scp_mode!(self.supports_resume_upload_append());
-        true
+        // Dosya buffers an SFTP upload until close and refuses an append,
+        // so an interrupted upload starts over instead of resuming.
+        sftp_upload_ceiling(&self.config.host).is_none()
     }
 
-    /// Resume an interrupted upload: append the local file's tail onto the
-    /// remote partial instead of re-sending from zero. The caller offset is
-    /// clamped to the real remote size (re-stat) so a stale offset can never
-    /// append past a short remote file and corrupt it. Falls back to a full
-    /// `upload` when there is nothing usable to resume from.
+    fn resume_target(&self, _remote_path: &str) -> Option<crate::transfer_dag::EndpointIdentity> {
+        Some(crate::transfer_dag::EndpointIdentity {
+            protocol: "sftp".to_string(),
+            host: format!(
+                "{}:{}",
+                self.config.host.trim().to_ascii_lowercase(),
+                self.config.port
+            ),
+            account: self.config.username.clone(),
+        })
+    }
+
+    /// Resume an upload. In SCP mode there is no append, and the SCP provider
+    /// answers.
     async fn resume_upload(
         &mut self,
         local_path: &str,
@@ -4266,8 +4549,30 @@ impl StorageProvider for SftpProvider {
         offset: u64,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
+        // The whole file counts: an append would cross the same cap.
+        self.check_upload_ceiling(local_path, remote_path).await?;
         in_scp_mode!(
             self.resume_upload(local_path, remote_path, offset, on_progress)
+                .await
+        );
+        let source = std::fs::File::open(local_path).map_err(ProviderError::IoError)?;
+        self.append_tail(source, remote_path, offset, on_progress)
+            .await
+    }
+
+    /// Append the tail of `source` onto a remote partial of exactly `offset`
+    /// bytes. The WRITEs carry their position, so a partial that is shorter,
+    /// longer or gone by now is refused before the first one: starting at its
+    /// end instead would replace bytes nobody compared.
+    async fn append_tail(
+        &mut self,
+        source: std::fs::File,
+        remote_path: &str,
+        offset: u64,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    ) -> Result<(), ProviderError> {
+        in_scp_mode!(
+            self.append_tail(source, remote_path, offset, on_progress)
                 .await
         );
         use russh_sftp::protocol::OpenFlags;
@@ -4275,167 +4580,154 @@ impl StorageProvider for SftpProvider {
 
         self.ensure_connected().await?;
 
-        let total_size = tokio::fs::metadata(local_path).await.map_err(|e| {
-            ProviderError::TransferFailed(format!("Failed to stat local file: {}", e))
-        })?;
+        let mut local_file = tokio::fs::File::from_std(source);
+        let source_meta = local_file
+            .metadata()
+            .await
+            .map_err(ProviderError::IoError)?;
         // The source's time as the resume starts, stamped on the remote at the end.
-        let local_modified = total_size.modified().ok();
-        let total_size = total_size.len();
+        let local_modified = source_meta.modified().ok();
+        let total_size = source_meta.len();
 
-        // Re-stat the remote so the resume offset reflects what actually landed.
-        // Only "no such file" means there is nothing to resume from. Any other
-        // failure (a connection lost in that very window) is reported: read as
-        // 0 it turned the resume into a full upload that truncated the remote.
-        let remote_size = {
-            let sftp = self.get_sftp()?;
-            let full_path = self.normalize_path(remote_path);
-            match until_sftp_ends(&sftp.ended, sftp.metadata(&full_path)).await {
-                Ok(metadata) => metadata.size.unwrap_or(0),
-                Err(russh_sftp::client::error::Error::Status(status))
-                    if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
-                {
-                    0
-                }
-                Err(e) => {
-                    return Err(classify_russh_write_err(
-                        e,
-                        "Failed to stat remote for resume",
-                    ))
+        // What the remote holds now. A failure to tell, a missing file
+        // included, is reported: read as 0 it once turned a resume into a full
+        // upload that truncated the remote.
+        let sftp = self.get_sftp()?;
+        let full_path = self.normalize_path(remote_path);
+        let held = until_sftp_ends(&sftp.ended, sftp.metadata(&full_path))
+            .await
+            .map_err(|e| classify_russh_write_err(e, "Failed to stat remote for resume"))?
+            .size
+            .unwrap_or(0);
+        if held != offset {
+            return Err(ProviderError::TransferFailed(format!(
+                "cannot resume at byte {offset}: {remote_path} holds {held} bytes now"
+            )));
+        }
+        if offset >= total_size {
+            return Ok(()); // Nothing to upload
+        }
+
+        tracing::info!(
+            "SFTP: Resuming upload of {} from offset {} (local {} bytes)",
+            full_path,
+            offset,
+            total_size
+        );
+
+        // Open WRITE, without CREATE or TRUNCATE: the partial must be there.
+        // Then seek to its end.
+        // We seek explicitly instead of using APPEND: some servers ignore
+        // the seek when APPEND is set and always write at EOF.
+        let mut remote_file = until_sftp_ends(
+            &sftp.ended,
+            sftp.open_with_flags(&full_path, OpenFlags::WRITE),
+        )
+        .await
+        .map_err(|e| {
+            use russh_sftp::protocol::StatusCode;
+            if let russh_sftp::client::error::Error::Status(status) = &e {
+                match status.status_code {
+                    StatusCode::PermissionDenied => {
+                        return ProviderError::PermissionDenied(full_path.clone())
+                    }
+                    StatusCode::OpUnsupported => {
+                        return ProviderError::NotSupported("SFTP resume open".into())
+                    }
+                    _ => {}
                 }
             }
-        };
+            classify_russh_write_err(e, "Failed to open remote for resume")
+        })?;
+        let write_timeout = UploadRequestTimeout::raise(&sftp.session);
+        let buffer_size = self.buffer_size;
+        let upload_limit_bps = self.upload_limit_bps;
+        let ended = sftp.ended.clone();
+        let streamed: Result<u64, ProviderError> = {
+            let remote_file = &mut remote_file;
+            let ended = &ended;
+            async move {
+                remote_file
+                    .seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|e| {
+                        ProviderError::TransferFailed(format!(
+                            "Failed to seek remote for resume: {}",
+                            e
+                        ))
+                    })?;
 
-        match plan_resume_upload(offset, remote_size, total_size) {
-            ResumeUploadPlan::FullUpload => {
-                // No usable partial on the remote: do a normal full upload.
-                return self.upload(local_path, remote_path, on_progress).await;
-            }
-            ResumeUploadPlan::AlreadyComplete => {
+                local_file
+                    .seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|e| {
+                        ProviderError::TransferFailed(format!(
+                            "Failed to seek local for resume: {}",
+                            e
+                        ))
+                    })?;
+
+                let mut buffer = SftpWriteBuffer::new(buffer_size);
+                let mut transferred: u64 = offset;
                 if let Some(ref progress) = on_progress {
-                    progress(total_size, total_size);
+                    progress(transferred, total_size);
                 }
-                tracing::info!(
-                    "SFTP: Resume upload no-op, remote already has {} bytes",
-                    remote_size
-                );
-                return Ok(());
-            }
-            ResumeUploadPlan::Append(start_offset) => {
-                let sftp = self.get_sftp()?;
-                let full_path = self.normalize_path(remote_path);
-                tracing::info!(
-                    "SFTP: Resuming upload of {} from offset {} (local {} bytes)",
-                    full_path,
-                    start_offset,
-                    total_size
-                );
+                let start = std::time::Instant::now();
+                let global_bw = crate::transfer_dag::governor::global();
 
-                // Open WRITE|CREATE (no TRUNCATE) and seek to the partial's end.
-                // We seek explicitly instead of using APPEND: some servers ignore
-                // the seek when APPEND is set and always write at EOF.
-                let mut remote_file = until_sftp_ends(
-                    &sftp.ended,
-                    sftp.open_with_flags(&full_path, OpenFlags::WRITE | OpenFlags::CREATE),
-                )
-                .await
-                .map_err(|e| classify_russh_write_err(e, "Failed to open remote for resume"))?;
-                let buffer_size = self.buffer_size;
-                let upload_limit_bps = self.upload_limit_bps;
-                let local_path_owned = local_path.to_string();
-                let ended = sftp.ended.clone();
-                let streamed: Result<u64, ProviderError> = {
-                    let remote_file = &mut remote_file;
-                    let ended = &ended;
-                    async move {
-                        remote_file
-                            .seek(std::io::SeekFrom::Start(start_offset))
-                            .await
-                            .map_err(|e| {
-                                ProviderError::TransferFailed(format!(
-                                    "Failed to seek remote for resume: {}",
-                                    e
-                                ))
-                            })?;
-
-                        let mut local_file = tokio::fs::File::open(&local_path_owned)
-                            .await
-                            .map_err(|e| {
-                                ProviderError::TransferFailed(format!(
-                                    "Failed to open local file: {}",
-                                    e
-                                ))
-                            })?;
-                        local_file
-                            .seek(std::io::SeekFrom::Start(start_offset))
-                            .await
-                            .map_err(|e| {
-                                ProviderError::TransferFailed(format!(
-                                    "Failed to seek local for resume: {}",
-                                    e
-                                ))
-                            })?;
-
-                        let mut buffer = SftpWriteBuffer::new(buffer_size);
-                        let mut transferred: u64 = start_offset;
-                        if let Some(ref progress) = on_progress {
-                            progress(transferred, total_size);
+                loop {
+                    let bytes_read = buffer.refill(&mut local_file).await.map_err(|e| {
+                        ProviderError::TransferFailed(format!("Local read error: {}", e))
+                    })?;
+                    if buffer.is_done() {
+                        break;
+                    }
+                    if bytes_read > 0 {
+                        global_bw
+                            .charge(
+                                crate::transfer_dag::governor::TransferDirection::Upload,
+                                bytes_read as u64,
+                            )
+                            .await;
+                    }
+                    let written = buffer
+                        .write_next(remote_file, ended)
+                        .await
+                        .map_err(|e| classify_russh_write_err(e, "Remote write error"))?;
+                    transferred += written as u64;
+                    if let Some(ref progress) = on_progress {
+                        progress(transferred, total_size);
+                    }
+                    if upload_limit_bps > 0 {
+                        let session_bytes = transferred - offset;
+                        let expected = std::time::Duration::from_secs_f64(
+                            session_bytes as f64 / upload_limit_bps as f64,
+                        );
+                        let elapsed = start.elapsed();
+                        if expected > elapsed {
+                            tokio::time::sleep(expected - elapsed).await;
                         }
-                        let start = std::time::Instant::now();
-                        let global_bw = crate::transfer_dag::governor::global();
-
-                        loop {
-                            let bytes_read = buffer.refill(&mut local_file).await.map_err(|e| {
-                                ProviderError::TransferFailed(format!("Local read error: {}", e))
-                            })?;
-                            if buffer.is_done() {
-                                break;
-                            }
-                            if bytes_read > 0 {
-                                global_bw
-                                    .charge(
-                                        crate::transfer_dag::governor::TransferDirection::Upload,
-                                        bytes_read as u64,
-                                    )
-                                    .await;
-                            }
-                            let written = buffer
-                                .write_next(remote_file, ended)
-                                .await
-                                .map_err(|e| classify_russh_write_err(e, "Remote write error"))?;
-                            transferred += written as u64;
-                            if let Some(ref progress) = on_progress {
-                                progress(transferred, total_size);
-                            }
-                            if upload_limit_bps > 0 {
-                                let session_bytes = transferred - start_offset;
-                                let expected = std::time::Duration::from_secs_f64(
-                                    session_bytes as f64 / upload_limit_bps as f64,
-                                );
-                                let elapsed = start.elapsed();
-                                if expected > elapsed {
-                                    tokio::time::sleep(expected - elapsed).await;
-                                }
-                            }
-                        }
-                        Ok(transferred)
                     }
                 }
-                .await;
-                let shutdown_res = shutdown_sftp_file(&mut remote_file, &ended).await;
-                let transferred = streamed?;
-                shutdown_res
-                    .map_err(|e| classify_russh_write_err(e, "Failed to flush remote file"))?;
-
-                self.verify_remote_upload_size(sftp, &full_path, total_size)
-                    .await?;
-
-                self.preserve_remote_mtime(sftp, &full_path, local_modified)
-                    .await;
-
-                tracing::info!("SFTP: Resume upload complete: {} bytes total", transferred);
-                Ok(())
+                Ok(transferred)
             }
         }
+        .await;
+        // The WRITEs still in flight keep the timeout they were sent with;
+        // the CLOSE goes out with the session's own, as in russh-sftp 2.x.
+        drop(write_timeout);
+        let shutdown_res = shutdown_sftp_file(&mut remote_file, &ended).await;
+        let transferred = streamed?;
+        shutdown_res.map_err(|e| classify_russh_write_err(e, "Failed to flush remote file"))?;
+
+        self.verify_remote_upload_size(sftp, &full_path, total_size)
+            .await?;
+
+        self.preserve_remote_mtime(sftp, &full_path, local_modified)
+            .await;
+
+        tracing::info!("SFTP: Resume upload complete: {} bytes total", transferred);
+        Ok(())
     }
 
     async fn mkdir(&mut self, path: &str) -> Result<(), ProviderError> {
@@ -4491,6 +4783,11 @@ impl StorageProvider for SftpProvider {
 
     async fn rmdir(&mut self, path: &str) -> Result<(), ProviderError> {
         in_scp_mode!(self.rmdir(path).await);
+        // Dosya's SFTP gateway removes a folder with its content on RMDIR
+        // (vendor docs), so the refusal below never comes: look first.
+        if rmdir_takes_contents(&self.config.host) {
+            self.refuse_non_empty_dir(path).await?;
+        }
         let sftp = self.get_sftp()?;
         let full_path = self.normalize_path(path);
 
@@ -4746,6 +5043,12 @@ impl StorageProvider for SftpProvider {
 
     async fn size(&mut self, path: &str) -> Result<u64, ProviderError> {
         in_scp_mode!(self.size(path).await);
+        // A worker of a group has not dialled yet when it is asked what the
+        // server holds before its upload. The question moves no data.
+        if !self.is_connected() && self.connection_spec.is_some() {
+            self.ensure_connected().await?;
+            in_scp_mode!(self.size(path).await);
+        }
         let sftp = self.get_sftp()?;
         let full_path = self.normalize_path(path);
 
@@ -5622,6 +5925,136 @@ async fn close_sftp_files(files: Vec<russh_sftp::client::fs::File>, ended: &Canc
     }
 }
 
+/// The most one READ of a `File` asks for: russh-sftp 4 sizes it itself, at
+/// most the packet less the 13 bytes of the reply's frame and header (a
+/// server's stated read or packet length can only lower it).
+fn sftp_file_max_read_len() -> usize {
+    sftp_client_config()
+        .max_packet_len
+        .saturating_sub(SFTP_READ_REPLY_OVERHEAD) as usize
+}
+
+/// The bytes of a READ reply's packet that are not data: length, type,
+/// request id and data length.
+const SFTP_READ_REPLY_OVERHEAD: u32 = 13;
+
+/// What the next READ of a russh-sftp 4 `File` asks the server for, so a
+/// bandwidth cap can pay for it before it goes out. russh-sftp sizes a
+/// `File`'s READ itself (`ReadState::request`): the first after an open or a
+/// seek asks for [`sftp_file_max_read_len`], the next ones for what the first
+/// reply carried, one READ in flight ([`sftp_client_config`]). What the
+/// caller's buffer does not take waits for its next read, so a buffer of
+/// [`Self::buffer_len`] takes each reply whole and every read sends exactly
+/// one READ.
+struct SftpFileReadSize {
+    max_read: u64,
+    read_len: Option<u64>,
+}
+
+impl SftpFileReadSize {
+    /// For a handle just opened, or just seeked.
+    fn after_seek() -> Self {
+        Self {
+            max_read: sftp_file_max_read_len() as u64,
+            read_len: None,
+        }
+    }
+
+    /// A read buffer that holds a whole reply: `buffer_size`
+    /// (`--buffer-size`) can make it larger, never a READ smaller.
+    fn buffer_len(&self, buffer_size: usize) -> usize {
+        buffer_size.max(self.max_read as usize)
+    }
+
+    /// What the next READ asks for.
+    fn next_request(&self) -> u64 {
+        self.read_len.unwrap_or(self.max_read)
+    }
+
+    /// A read returned `bytes`: the first reply sizes the READs after it.
+    fn replied(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.read_len.get_or_insert(bytes as u64);
+        }
+    }
+}
+
+/// The serial download's copy from `remote` (an open handle, already at
+/// `resume_offset`) into `local`, under the shared bandwidth cap `governor`
+/// and the transfer's own `download_limit_bps`. Returns the offset reached.
+///
+/// The cap is paid before a READ goes out, for all the READ can bring back
+/// ([`SftpFileReadSize`]), the last one included: the file can be larger than
+/// `total_size` (it grew after STAT, or the server reports less), and the
+/// server then sends a whole reply. At most one READ is paid past the end.
+#[allow(clippy::too_many_arguments)]
+async fn sftp_serial_read<R>(
+    remote: &mut R,
+    local: &mut super::atomic_write::ResumableFile,
+    ended: &CancellationToken,
+    governor: &crate::transfer_dag::governor::GlobalTransferGovernor,
+    buffer_size: usize,
+    total_size: u64,
+    resume_offset: u64,
+    download_limit_bps: u64,
+    on_progress: &mut Option<Box<dyn Fn(u64, u64) + Send>>,
+) -> Result<u64, ProviderError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut read_size = SftpFileReadSize::after_seek();
+    let mut buffer = vec![0u8; read_size.buffer_len(buffer_size)];
+    let mut transferred: u64 = resume_offset;
+    if let Some(progress) = on_progress.as_ref() {
+        progress(transferred, total_size);
+    }
+    let start = std::time::Instant::now();
+    loop {
+        if total_size > 0 && transferred >= total_size {
+            break;
+        }
+        governor
+            .charge(
+                crate::transfer_dag::governor::TransferDirection::Download,
+                read_size.next_request(),
+            )
+            .await;
+        let bytes_read = until_sftp_ends(ended, remote.read(&mut buffer))
+            .await
+            .map_err(|e| {
+                classify_russh_err(e, |s| {
+                    ProviderError::TransferFailed(format!("Read error: {}", s))
+                })
+            })?;
+        if bytes_read == 0 {
+            break;
+        }
+        read_size.replied(bytes_read);
+        local
+            .write_all(&buffer[..bytes_read])
+            .await
+            .map_err(|e| ProviderError::TransferFailed(format!("Write error: {}", e)))?;
+        transferred += bytes_read as u64;
+        if let Some(progress) = on_progress.as_ref() {
+            progress(transferred, total_size);
+        }
+        // Throttle on the bytes moved THIS session, so a resume does not
+        // over-sleep for already-downloaded data.
+        if download_limit_bps > 0 {
+            let session_bytes = transferred - resume_offset;
+            let expected = std::time::Duration::from_secs_f64(
+                session_bytes as f64 / download_limit_bps as f64,
+            );
+            let elapsed = start.elapsed();
+            if expected > elapsed {
+                tokio::time::sleep(expected - elapsed).await;
+            }
+        }
+    }
+    Ok(transferred)
+}
+
 /// Awaited close of a write handle. `File::shutdown` drains pending WRITE
 /// acks first; a rejected write returns before CLOSE is sent, so Drop would
 /// only queue `close_nowait`. A second shutdown, with the ack queue empty,
@@ -5646,7 +6079,7 @@ async fn shutdown_sftp_file(
 /// a handle left on it would stay open until the connection closes.
 struct RawReadHandle {
     session: Arc<ReadaheadSession>,
-    handle: Option<String>,
+    handle: Option<russh_sftp::protocol::SftpHandle>,
 }
 
 impl RawReadHandle {
@@ -5693,8 +6126,8 @@ impl RawReadHandle {
         })
     }
 
-    fn handle(&self) -> &str {
-        self.handle.as_deref().unwrap_or_default()
+    fn handle(&self) -> &[u8] {
+        self.handle.as_ref().map_or(&[], |handle| handle.as_bytes())
     }
 
     /// One READ of at most `want` bytes at `abs_off`, in the reply's own
@@ -6375,7 +6808,7 @@ async fn sftp_readahead_download(
         .map_err(|why| {
             ProviderError::TransferFailed(format!("the download was not kept: {why}"))
         })?;
-    tokio::fs::rename(&guard.path, local_path)
+    super::seen_local::publish_off_runtime(&guard.path, Path::new(local_path))
         .await
         .map_err(|e| {
             ProviderError::TransferFailed(format!("Failed to finalize download: {}", e))
@@ -6945,58 +7378,20 @@ async fn sftp_read_one_range(
             .await
             .map_err(ProviderError::IoError)?;
 
-        let mut buf = vec![0u8; buffer_size];
-        let mut written: u64 = 0;
-        let started = std::time::Instant::now();
-        while written < expected {
-            let allowance = (expected - written).min(buf.len() as u64);
-            tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Err(ProviderError::TransferFailed(
-                        SFTP_TRANSFER_CANCELLED.to_string(),
-                    ));
-                }
-                _ = global_bw.charge(crate::transfer_dag::governor::TransferDirection::Download, allowance) => {}
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Err(ProviderError::TransferFailed(
-                        SFTP_TRANSFER_CANCELLED.to_string(),
-                    ));
-                }
-                read = until_sftp_ends(&sftp.ended, remote_file.read(&mut buf)) => {
-                    let n = read.map_err(|e| {
-                        classify_russh_err(e, |s| {
-                            ProviderError::TransferFailed(format!("Range read error: {}", s))
-                        })
-                    })?;
-                    if n == 0 {
-                        return Err(ProviderError::TransferFailed(format!(
-                            "SFTP range short read: expected {} bytes at offset {}, got {}",
-                            expected, start, written
-                        )));
-                    }
-                    let take = std::cmp::min(n as u64, expected - written) as usize;
-                    out.write_all(&buf[..take])
-                        .await
-                        .map_err(ProviderError::IoError)?;
-                    aggregate.fetch_add(take as u64, Ordering::Relaxed);
-                    written += take as u64;
-                    mark.advance(start + written);
-
-                    if limit_bps > 0 {
-                        let expected_elapsed = std::time::Duration::from_secs_f64(
-                            written as f64 / limit_bps as f64,
-                        );
-                        let elapsed = started.elapsed();
-                        if expected_elapsed > elapsed {
-                            tokio::time::sleep(expected_elapsed - elapsed).await;
-                        }
-                    }
-                }
-            }
-        }
-
+        sftp_serial_range_read(
+            &mut remote_file,
+            out,
+            &sftp.ended,
+            &global_bw,
+            buffer_size,
+            limit_bps,
+            start,
+            expected,
+            aggregate,
+            cancel,
+            mark,
+        )
+        .await?;
         out.flush().await.map_err(ProviderError::IoError)?;
         out.sync_all().await.map_err(ProviderError::IoError)?;
         Ok(())
@@ -7007,6 +7402,90 @@ async fn sftp_read_one_range(
         Some(out) => settle_range_attempt(out, streamed).await,
         None => streamed,
     }
+}
+
+/// The serial copy of one range of [`sftp_read_one_range`]: `expected` bytes
+/// from `remote` (already at `start`) into `out` (also at `start`), under the
+/// shared bandwidth cap `governor` and the transfer's own `limit_bps`,
+/// advancing `mark` as they land.
+///
+/// Each READ is paid in full before it goes out ([`SftpFileReadSize`]), the
+/// last one of the range included: the file goes on past the range, so the
+/// server sends the whole reply and only the part inside the range is kept.
+/// A range that ends at the end of the file pays for one READ more than the
+/// server sends at most.
+#[allow(clippy::too_many_arguments)]
+async fn sftp_serial_range_read<R>(
+    remote: &mut R,
+    out: &mut tokio::fs::File,
+    ended: &CancellationToken,
+    governor: &crate::transfer_dag::governor::GlobalTransferGovernor,
+    buffer_size: usize,
+    limit_bps: u64,
+    start: u64,
+    expected: u64,
+    aggregate: &AtomicU64,
+    cancel: &CancellationToken,
+    mark: &RangeMark,
+) -> Result<(), ProviderError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let mut read_size = SftpFileReadSize::after_seek();
+    let mut buf = vec![0u8; read_size.buffer_len(buffer_size)];
+    let mut written: u64 = 0;
+    let started = std::time::Instant::now();
+    while written < expected {
+        let allowance = read_size.next_request();
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ProviderError::TransferFailed(
+                    SFTP_TRANSFER_CANCELLED.to_string(),
+                ));
+            }
+            _ = governor.charge(crate::transfer_dag::governor::TransferDirection::Download, allowance) => {}
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ProviderError::TransferFailed(
+                    SFTP_TRANSFER_CANCELLED.to_string(),
+                ));
+            }
+            read = until_sftp_ends(ended, remote.read(&mut buf)) => {
+                let n = read.map_err(|e| {
+                    classify_russh_err(e, |s| {
+                        ProviderError::TransferFailed(format!("Range read error: {}", s))
+                    })
+                })?;
+                if n == 0 {
+                    return Err(ProviderError::TransferFailed(format!(
+                        "SFTP range short read: expected {} bytes at offset {}, got {}",
+                        expected, start, written
+                    )));
+                }
+                read_size.replied(n);
+                let take = std::cmp::min(n as u64, expected - written) as usize;
+                out.write_all(&buf[..take])
+                    .await
+                    .map_err(ProviderError::IoError)?;
+                aggregate.fetch_add(take as u64, Ordering::Relaxed);
+                written += take as u64;
+                mark.advance(start + written);
+
+                if limit_bps > 0 {
+                    let expected_elapsed = std::time::Duration::from_secs_f64(
+                        written as f64 / limit_bps as f64,
+                    );
+                    let elapsed = started.elapsed();
+                    if expected_elapsed > elapsed {
+                        tokio::time::sleep(expected_elapsed - elapsed).await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What this session learned about asking the host for a hash. `checksum` shows
@@ -7041,6 +7520,30 @@ impl HostHashMemory {
 
 #[cfg(test)]
 mod tests {
+    /// Two servers on one host, and two accounts that differ only in case,
+    /// are different places: a record of one must not prove the other.
+    #[test]
+    fn the_resume_target_keeps_the_port_and_the_case_of_the_account() {
+        let target = |port: u16, username: &str| {
+            SftpProvider::new(SftpConfig {
+                host: "Files.Example".to_string(),
+                port,
+                username: username.to_string(),
+                password: None,
+                private_key_path: None,
+                key_passphrase: None,
+                initial_path: None,
+                timeout_secs: 30,
+                trust_unknown_hosts: false,
+            })
+            .resume_target("/file.bin")
+            .expect("SFTP can append")
+        };
+        assert_eq!(target(2021, "ann").host, "files.example:2021");
+        assert_ne!(target(2021, "ann"), target(2121, "ann"));
+        assert_ne!(target(2021, "ann"), target(2021, "Ann"));
+    }
+
     #[test]
     fn original_none_auth_never_reloads_a_replaced_key_on_redial() {
         let dir = tempfile::tempdir().unwrap();
@@ -7136,6 +7639,20 @@ mod tests {
     }
 
     use super::*;
+
+    /// The advice removes the saved key under each name it can have.
+    #[test]
+    fn a_changed_host_key_names_every_entry_to_remove() {
+        let advice = |host: &str, port: u16| {
+            HostKeyRefusal::Changed { line: 3 }
+                .into_error(host, port)
+                .to_string()
+        };
+        assert!(advice("example.com", 22).contains("`ssh-keygen -R 'example.com'` and connect"));
+        assert!(advice("[::1]", 2222)
+            .contains("`ssh-keygen -R '[::1]:2222'` and `ssh-keygen -R '[[::1]]:2222'`"));
+        assert!(advice("[::1]", 22).contains("`ssh-keygen -R '::1'` and `ssh-keygen -R '[::1]'`"));
+    }
     use tokio::io::AsyncWriteExt;
 
     /// Characterisation: what makes the `find` walk safe today is not the
@@ -7460,6 +7977,114 @@ mod tests {
         assert!(sftp_strict_short_read_check(0, 4096, 4096, 0).is_ok());
         // Zero read past the length (defensive) is likewise not an error.
         assert!(sftp_strict_short_read_check(0, 5000, 4096, 0).is_ok());
+    }
+
+    #[test]
+    fn dosya_sftp_caps_one_upload_at_352_mib() {
+        let max = 352 * 1024 * 1024;
+        assert_eq!(super::DOSYA_SFTP_UPLOAD_CEILING, max);
+        for host in [
+            "sftp.dosya.dev",
+            "SFTP.Dosya.DEV",
+            "sftp.dosya.dev.",
+            " sftp.dosya.dev ",
+        ] {
+            assert_eq!(super::sftp_upload_ceiling(host), Some(max), "{host}");
+        }
+        for host in [
+            "sftp.dosya.dev.example",
+            "notsftp.dosya.dev",
+            "x.sftp.dosya.dev",
+            "api.dosya.dev",
+            "example.com",
+            "",
+        ] {
+            assert_eq!(super::sftp_upload_ceiling(host), None, "{host}");
+        }
+        assert!(super::refuse_over_upload_ceiling("sftp.dosya.dev", "/ws/a", max).is_ok());
+        assert!(super::refuse_over_upload_ceiling("example.com", "/a", max + 1).is_ok());
+        match super::refuse_over_upload_ceiling("sftp.dosya.dev", "/ws/a.bin", max + 1) {
+            Err(ProviderError::FileTooLarge(message)) => {
+                assert!(message.contains(&(max + 1).to_string()), "{message}");
+                assert!(message.contains("352 MiB"), "{message}");
+                assert!(message.contains("/ws/a.bin"), "{message}");
+            }
+            other => panic!("expected FileTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_the_dosya_gateway_is_listed_before_an_rmdir() {
+        assert!(rmdir_takes_contents("sftp.dosya.dev"));
+        assert!(rmdir_takes_contents("SFTP.Dosya.Dev."));
+        assert!(!rmdir_takes_contents("sftp.dosya.dev.example"));
+        assert!(!rmdir_takes_contents("sftp.example.com"));
+    }
+
+    #[test]
+    fn a_dosya_host_does_not_offer_upload_append() {
+        let make = |host: &str| {
+            SftpProvider::new(SftpConfig {
+                host: host.to_string(),
+                port: 2222,
+                username: "alice@example.com".to_string(),
+                password: Some(secrecy::SecretString::from("dos_test".to_string())),
+                private_key_path: None,
+                key_passphrase: None,
+                initial_path: None,
+                timeout_secs: 30,
+                trust_unknown_hosts: false,
+            })
+        };
+        assert!(!make("sftp.dosya.dev").supports_resume_upload_append());
+        assert!(make("sftp.example.com").supports_resume_upload_append());
+    }
+
+    /// The refusal comes before any dial: a provider that was never
+    /// connected answers `FileTooLarge`, not `NotConnected`, for a file over
+    /// the cap, on a plain upload and on a resume.
+    #[tokio::test]
+    async fn a_dosya_upload_over_the_cap_is_refused_before_any_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.bin");
+        let file = std::fs::File::create(&big).unwrap();
+        // Sparse: no 352 MiB written to the test disk.
+        file.set_len(super::DOSYA_SFTP_UPLOAD_CEILING + 1).unwrap();
+        drop(file);
+        let small = dir.path().join("small.bin");
+        std::fs::write(&small, b"x").unwrap();
+        let config = |host: &str| SftpConfig {
+            host: host.to_string(),
+            port: 2222,
+            username: "alice@example.com".to_string(),
+            password: Some(secrecy::SecretString::from("dos_test".to_string())),
+            private_key_path: None,
+            key_passphrase: None,
+            initial_path: None,
+            timeout_secs: 30,
+            trust_unknown_hosts: false,
+        };
+        let big = big.to_str().unwrap();
+        let small = small.to_str().unwrap();
+        let mut dosya = SftpProvider::new(config("sftp.dosya.dev"));
+        assert!(matches!(
+            dosya.upload(big, "/ws/big.bin", None).await,
+            Err(ProviderError::FileTooLarge(_))
+        ));
+        assert!(matches!(
+            dosya.resume_upload(big, "/ws/big.bin", 10, None).await,
+            Err(ProviderError::FileTooLarge(_))
+        ));
+        // Under the cap, or on another host, the upload goes on to connect.
+        assert!(matches!(
+            dosya.upload(small, "/ws/small.bin", None).await,
+            Err(ProviderError::NotConnected)
+        ));
+        let mut other = SftpProvider::new(config("example.com"));
+        assert!(matches!(
+            other.upload(big, "/big.bin", None).await,
+            Err(ProviderError::NotConnected)
+        ));
     }
 
     #[test]
@@ -7810,6 +8435,22 @@ mod tests {
             .unwrap()
             .pinned_auth_method = Some(SshAuthMethod::PrivateKey);
         assert!(provider.rsync_config_for_delta(None).is_none());
+        // Neither does a server that wanted the key and the password, however
+        // it took the password: the delta login gives one of them.
+        for method in [
+            SshAuthMethod::PrivateKeyAndPassword,
+            SshAuthMethod::PrivateKeyAndKeyboardInteractive,
+        ] {
+            provider
+                .connection_spec
+                .as_mut()
+                .unwrap()
+                .pinned_auth_method = Some(method);
+            assert!(
+                provider.rsync_config_for_delta(None).is_none(),
+                "{method:?}"
+            );
+        }
         provider
             .connection_spec
             .as_mut()
@@ -8173,37 +8814,6 @@ mod tests {
         assert_eq!(symlink_bit(0), None);
     }
 
-    #[test]
-    fn test_plan_resume_upload() {
-        // Happy path: remote holds a valid prefix, append the tail.
-        assert_eq!(
-            plan_resume_upload(15, 15, 100),
-            ResumeUploadPlan::Append(15)
-        );
-        // No partial on the remote: full upload from zero.
-        assert_eq!(plan_resume_upload(0, 0, 100), ResumeUploadPlan::FullUpload);
-        // Caller offset present but remote is empty: clamp to 0 -> full upload
-        // (never trust an offset the remote can't back).
-        assert_eq!(plan_resume_upload(50, 0, 100), ResumeUploadPlan::FullUpload);
-        // Stale caller offset larger than the real remote size: clamp down to
-        // the remote size and append from there, never past it.
-        assert_eq!(
-            plan_resume_upload(90, 40, 100),
-            ResumeUploadPlan::Append(40)
-        );
-        // Remote already has the whole file: nothing to send.
-        assert_eq!(
-            plan_resume_upload(100, 100, 100),
-            ResumeUploadPlan::AlreadyComplete
-        );
-        // Remote somehow larger than local (stale/other file): treat as complete
-        // rather than appending garbage.
-        assert_eq!(
-            plan_resume_upload(120, 120, 100),
-            ResumeUploadPlan::AlreadyComplete
-        );
-    }
-
     fn sftp_status(
         code: russh_sftp::protocol::StatusCode,
         message: &str,
@@ -8473,6 +9083,9 @@ mod tests {
         OpenDir,
         /// Stays, and answers every WRITE after this long.
         SlowWrites(std::time::Duration),
+        /// Stays, answers each of the first n WRITEs after this long and the
+        /// rest at once: a link that is slow for a while, then recovers.
+        SlowFirstWrites(usize, std::time::Duration),
         /// Stays, and refuses every STAT, LSTAT and FSTAT.
         StatRefused,
         /// Goes away at the first OPEN (a create is an OPEN too).
@@ -8569,7 +9182,7 @@ mod tests {
         async fn open(
             &mut self,
             id: u32,
-            filename: String,
+            filename: russh_sftp::protocol::SftpString,
             _pflags: russh_sftp::protocol::OpenFlags,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
@@ -8581,14 +9194,14 @@ mod tests {
             }
             Ok(russh_sftp::protocol::Handle {
                 id,
-                handle: filename,
+                handle: filename.into(),
             })
         }
 
         async fn close(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             if matches!(self.at, GoAwayAt::CloseUnanswered) {
                 std::future::pending::<()>().await;
@@ -8599,7 +9212,7 @@ mod tests {
         async fn setstat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             if matches!(self.at, GoAwayAt::SetStat) {
@@ -8611,7 +9224,7 @@ mod tests {
         async fn realpath(
             &mut self,
             id: u32,
-            path: String,
+            path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Name, Self::Error> {
             if matches!(self.at, GoAwayAt::RealPath) {
                 self.go_away().await;
@@ -8625,7 +9238,7 @@ mod tests {
         async fn write(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
             _offset: u64,
             _data: Vec<u8>,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
@@ -8639,13 +9252,18 @@ mod tests {
             if let GoAwayAt::SlowWrites(delay) = self.at {
                 tokio::time::sleep(delay).await;
             }
+            if let GoAwayAt::SlowFirstWrites(n, delay) = self.at {
+                if self.writes <= n {
+                    tokio::time::sleep(delay).await;
+                }
+            }
             Ok(Self::ok(id))
         }
 
         async fn read(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
             offset: u64,
             len: u32,
         ) -> Result<russh_sftp::protocol::Data, Self::Error> {
@@ -8667,7 +9285,7 @@ mod tests {
         async fn stat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             self.stat_reply(id).await
         }
@@ -8675,7 +9293,7 @@ mod tests {
         async fn lstat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             self.stat_reply(id).await
         }
@@ -8683,7 +9301,7 @@ mod tests {
         async fn fstat(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             self.stat_reply(id).await
         }
@@ -8691,7 +9309,7 @@ mod tests {
         async fn opendir(
             &mut self,
             id: u32,
-            path: String,
+            path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
             self.opendirs += 1;
             if matches!(self.at, GoAwayAt::OpenDir)
@@ -8699,15 +9317,21 @@ mod tests {
             {
                 self.go_away().await;
             }
-            Ok(russh_sftp::protocol::Handle { id, handle: path })
+            Ok(russh_sftp::protocol::Handle {
+                id,
+                handle: path.into(),
+            })
         }
 
         async fn readdir(
             &mut self,
             id: u32,
-            handle: String,
+            handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Name, Self::Error> {
-            if !self.listed.insert(handle) {
+            if !self
+                .listed
+                .insert(String::from_utf8_lossy(handle.as_bytes()).into_owned())
+            {
                 return Err(russh_sftp::protocol::StatusCode::Eof);
             }
             let with_mode = |mode: Option<u32>| russh_sftp::protocol::FileAttributes {
@@ -8739,6 +9363,8 @@ mod tests {
         /// the calls, or the server contradicts itself (U1).
         Directory,
         Fifo,
+        /// Nothing at the path.
+        Missing,
     }
 
     /// An SFTP server whose STAT finds a regular file (as it does through a
@@ -8755,7 +9381,7 @@ mod tests {
         async fn stat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             Ok(russh_sftp::protocol::Attrs {
                 id,
@@ -8770,12 +9396,13 @@ mod tests {
         async fn lstat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             let permissions = match self.0 {
                 LstatAnswer::Refused => {
                     return Err(russh_sftp::protocol::StatusCode::PermissionDenied)
                 }
+                LstatAnswer::Missing => return Err(russh_sftp::protocol::StatusCode::NoSuchFile),
                 LstatAnswer::Typeless => Some(0o644),
                 LstatAnswer::Regular => Some(0o100644),
                 LstatAnswer::Symlink => Some(0o120777),
@@ -8795,12 +9422,164 @@ mod tests {
         async fn readlink(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Name, Self::Error> {
             Ok(russh_sftp::protocol::Name {
                 id,
                 files: vec![russh_sftp::protocol::File::dummy("/elsewhere")],
             })
+        }
+    }
+
+    /// An SFTP server whose root holds one link, `/link`, dated
+    /// [`LINK_MTIME`]. STAT answers `target`, the file it leads to, or, with
+    /// `None`, that there is none.
+    struct DatedLinkServer {
+        target: Option<russh_sftp::protocol::FileAttributes>,
+        listed: bool,
+    }
+
+    const LINK_MTIME: u32 = 1_759_900_000;
+
+    impl DatedLinkServer {
+        fn link() -> russh_sftp::protocol::FileAttributes {
+            russh_sftp::protocol::FileAttributes {
+                size: Some(6),
+                permissions: Some(0o120777),
+                atime: Some(LINK_MTIME),
+                mtime: Some(LINK_MTIME),
+                ..Default::default()
+            }
+        }
+    }
+
+    impl russh_sftp::server::Handler for DatedLinkServer {
+        type Error = russh_sftp::protocol::StatusCode;
+
+        fn unimplemented(&self) -> Self::Error {
+            russh_sftp::protocol::StatusCode::OpUnsupported
+        }
+
+        async fn opendir(
+            &mut self,
+            id: u32,
+            path: russh_sftp::protocol::SftpString,
+        ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
+            self.listed = false;
+            Ok(russh_sftp::protocol::Handle {
+                id,
+                handle: path.into(),
+            })
+        }
+
+        async fn readdir(
+            &mut self,
+            id: u32,
+            _handle: russh_sftp::protocol::SftpHandle,
+        ) -> Result<russh_sftp::protocol::Name, Self::Error> {
+            if std::mem::replace(&mut self.listed, true) {
+                return Err(russh_sftp::protocol::StatusCode::Eof);
+            }
+            Ok(russh_sftp::protocol::Name {
+                id,
+                files: vec![russh_sftp::protocol::File::new("link", Self::link())],
+            })
+        }
+
+        async fn close(
+            &mut self,
+            id: u32,
+            _handle: russh_sftp::protocol::SftpHandle,
+        ) -> Result<russh_sftp::protocol::Status, Self::Error> {
+            Ok(GoingAwayServer::ok(id))
+        }
+
+        async fn stat(
+            &mut self,
+            id: u32,
+            _path: russh_sftp::protocol::SftpString,
+        ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+            let attrs = self
+                .target
+                .clone()
+                .ok_or(russh_sftp::protocol::StatusCode::NoSuchFile)?;
+            Ok(russh_sftp::protocol::Attrs { id, attrs })
+        }
+
+        async fn lstat(
+            &mut self,
+            id: u32,
+            _path: russh_sftp::protocol::SftpString,
+        ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+            Ok(russh_sftp::protocol::Attrs {
+                id,
+                attrs: Self::link(),
+            })
+        }
+
+        async fn readlink(
+            &mut self,
+            id: u32,
+            _path: russh_sftp::protocol::SftpString,
+        ) -> Result<russh_sftp::protocol::Name, Self::Error> {
+            Ok(russh_sftp::protocol::Name {
+                id,
+                files: vec![russh_sftp::protocol::File::dummy("target")],
+            })
+        }
+    }
+
+    /// The same path has the same size and date in a listing and in `stat`,
+    /// a link to a file included: AeroCloud records the listing's date and
+    /// asks `stat` later, and with the link's own date in the first it sent
+    /// files nobody had changed back to the server. A target the server gives
+    /// no date for has none in either; only a link that leads nowhere lists
+    /// with its own.
+    #[tokio::test]
+    async fn a_link_to_a_file_has_one_size_and_date_in_list_and_stat() {
+        const TARGET_MTIME: u32 = 1_759_400_000;
+        let file = |mtime: Option<u32>| russh_sftp::protocol::FileAttributes {
+            size: Some(12_345),
+            permissions: Some(0o100644),
+            atime: mtime,
+            mtime,
+            ..Default::default()
+        };
+        let date = |mtime: u32| {
+            SftpProvider::metadata_to_entry(String::new(), String::new(), &file(Some(mtime)))
+                .modified
+        };
+        for (target, size, modified) in [
+            (Some(file(Some(TARGET_MTIME))), 12_345, date(TARGET_MTIME)),
+            (Some(file(None)), 12_345, None),
+            (None, 6, date(LINK_MTIME)),
+        ] {
+            let leads_somewhere = target.is_some();
+            let (client, server) = tokio::io::duplex(1 << 16);
+            russh_sftp::server::run(
+                server,
+                DatedLinkServer {
+                    target,
+                    listed: false,
+                },
+            )
+            .await;
+            let mut provider = provider_without_a_session();
+            provider.sftp = Some(SftpChannel::open(client).await.expect("sftp init"));
+            let listed = provider.list("/").await.expect("list");
+            assert_eq!(listed.len(), 1);
+            assert!(listed[0].is_symlink && !listed[0].is_dir);
+            assert_eq!(
+                (listed[0].size, listed[0].modified.clone()),
+                (size, modified)
+            );
+            if leads_somewhere {
+                let read = provider.stat("/link").await.expect("stat");
+                assert_eq!(
+                    (listed[0].size, &listed[0].modified),
+                    (read.size, &read.modified)
+                );
+            }
         }
     }
 
@@ -8829,6 +9608,63 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(receipt, accepted, "{answer:?}");
+        }
+    }
+
+    /// Rsync puts a new file in the place of a link, so an upload goes by delta
+    /// only where LSTAT says there is none: a regular file, or nothing yet. A
+    /// file delta refuses for its size costs no LSTAT.
+    #[tokio::test]
+    async fn an_upload_over_a_link_does_not_go_by_delta() {
+        use crate::rsync_over_ssh::{RsyncError, RsyncStats, DEFAULT_MIN_FILE_SIZE};
+
+        struct CountingBatch(usize);
+        #[async_trait::async_trait]
+        impl crate::delta_transport::DeltaBatch for CountingBatch {
+            async fn upload(&mut self, _: &Path, _: &str) -> Result<RsyncStats, RsyncError> {
+                self.0 += 1;
+                Err(RsyncError::RemoteNotAvailable)
+            }
+            async fn download(&mut self, _: &str, _: &Path) -> Result<RsyncStats, RsyncError> {
+                Err(RsyncError::RemoteNotAvailable)
+            }
+            fn cancel(&self) {}
+            async fn finalize(
+                self: Box<Self>,
+            ) -> Result<crate::delta_transport::BatchStats, RsyncError> {
+                Err(RsyncError::RemoteNotAvailable)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let big = local_file(&dir, DEFAULT_MIN_FILE_SIZE as usize);
+        let small = dir.path().join("small.bin");
+        std::fs::write(&small, b"small").unwrap();
+        for (answer, by_delta) in [
+            (LstatAnswer::Symlink, false),
+            (LstatAnswer::Refused, false),
+            (LstatAnswer::Typeless, false),
+            (LstatAnswer::Regular, true),
+            (LstatAnswer::Missing, true),
+        ] {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            russh_sftp::server::run(server, LinkStatServer(answer)).await;
+            let mut provider = provider_without_a_session();
+            provider.sftp = Some(SftpChannel::open(client).await.expect("sftp init"));
+            for (local, tried) in [(Path::new(&big), by_delta), (small.as_path(), true)] {
+                let mut batch = CountingBatch(0);
+                let result = crate::delta_sync_rsync::try_delta_upload_with_batch(
+                    &mut provider,
+                    &mut batch,
+                    local,
+                    "/dest.bin",
+                )
+                .await;
+                let label = format!("{answer:?} {}", local.display());
+                assert_eq!(batch.0, usize::from(tried), "{label}");
+                assert!(!result.used_delta && result.hard_error.is_none(), "{label}");
+                assert!(result.fallback_reason.is_some(), "{label}");
+            }
         }
     }
 
@@ -9222,6 +10058,43 @@ mod tests {
         );
     }
 
+    /// russh-sftp's own "sender dropped" (a request whose session ended) is a
+    /// lost connection, also when it reaches us inside an `io::Error` from a
+    /// file handle, or wrapped back into an SFTP error by a whole-file read
+    /// (`I/O: sender dropped`). A server status whose text only contains the
+    /// phrase (a path) is the server's answer and keeps its own class: a stat
+    /// refusal on `/sender dropped` must not reconnect.
+    #[test]
+    fn only_russh_sftps_own_sender_drop_is_a_lost_connection() {
+        use russh_sftp::client::error::Error as SftpError;
+        let dropped = || SftpError::UnexpectedBehavior(SFTP_REPLY_SENDER_DROPPED.into());
+        assert!(classify_russh_err(dropped(), ProviderError::NotFound).is_connection_lost());
+        assert!(
+            classify_russh_err(std::io::Error::from(dropped()), ProviderError::NotFound)
+                .is_connection_lost()
+        );
+        let wrapped = SftpError::from(std::io::Error::from(dropped()));
+        assert_eq!(wrapped.to_string(), "I/O: sender dropped");
+        assert!(classify_russh_err(wrapped, ProviderError::NotFound).is_connection_lost());
+        let refusal = SftpError::Status(russh_sftp::protocol::Status {
+            id: 7,
+            status_code: russh_sftp::protocol::StatusCode::Failure,
+            error_message: "cannot stat /sender dropped".into(),
+            language_tag: "en".into(),
+        });
+        assert!(matches!(
+            classify_sftp_status_err(refusal, "Failed to stat"),
+            ProviderError::ServerError(_)
+        ));
+        assert!(matches!(
+            classify_russh_err(
+                "No such file: open /x/sender dropped",
+                ProviderError::NotFound
+            ),
+            ProviderError::NotFound(_)
+        ));
+    }
+
     /// A listing in flight when the server goes away ends as a lost
     /// connection as soon as the transport ends (the request is raced with
     /// it), which the command layer retries. It waited out russh-sftp's 10 s
@@ -9314,6 +10187,33 @@ mod tests {
         uploaded.expect("every WRITE was acknowledged in time");
     }
 
+    /// A WRITE queued behind the others in flight is not given up while
+    /// acknowledgements keep coming. The server takes 100 s over each of its
+    /// first 12 WRITEs (each wait well inside the 300 s bound per
+    /// acknowledgement), then recovers: the ninth WRITE goes out when the
+    /// first is acknowledged and is answered 800 s later, behind 8 others.
+    /// russh-sftp 4 times every request from when it is sent, and the 600 s
+    /// an upload's WRITEs were given failed this upload; 2.x put no timer on a
+    /// WRITE and it went through.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_queued_behind_slow_acknowledgements_is_not_timed_out() {
+        let size = 6 * 1024 * 1024;
+        let mut provider = provider_on_a_server_that_goes_away(
+            GoAwayAt::SlowFirstWrites(12, std::time::Duration::from_secs(100)),
+            vec![0u8; size],
+        )
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = local_file(&dir, size);
+        let uploaded = tokio::time::timeout(
+            SFTP_WRITE_ACK_BOUND * 20,
+            provider.upload(&local, "/big.bin", None),
+        )
+        .await
+        .expect("the upload hung");
+        uploaded.expect("acknowledgements kept coming, so no WRITE was given up");
+    }
+
     /// OpenSSH's write length, as its sftp-server announces it through
     /// `limits@openssh.com`: 1 KiB under its 256 KiB packet.
     const OPENSSH_MAX_WRITE: usize = 256 * 1024 - 1024;
@@ -9371,20 +10271,20 @@ mod tests {
         async fn open(
             &mut self,
             id: u32,
-            filename: String,
+            filename: russh_sftp::protocol::SftpString,
             _pflags: russh_sftp::protocol::OpenFlags,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
             Ok(russh_sftp::protocol::Handle {
                 id,
-                handle: filename,
+                handle: filename.into(),
             })
         }
 
         async fn close(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             Ok(GoingAwayServer::ok(id))
         }
@@ -9392,7 +10292,7 @@ mod tests {
         async fn write(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
             offset: u64,
             data: Vec<u8>,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
@@ -9407,7 +10307,7 @@ mod tests {
         async fn stat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             Ok(russh_sftp::protocol::Attrs {
                 id,
@@ -9422,7 +10322,7 @@ mod tests {
         async fn setstat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             Ok(GoingAwayServer::ok(id))
@@ -9471,7 +10371,7 @@ mod tests {
         async fn mkdir(
             &mut self,
             _id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             Err(self.mkdir_error)
@@ -9479,7 +10379,7 @@ mod tests {
         async fn stat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             self.probes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -9578,7 +10478,7 @@ mod tests {
         async fn stat(
             &mut self,
             _id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             Err(russh_sftp::protocol::StatusCode::Failure)
         }
@@ -9586,16 +10486,19 @@ mod tests {
         async fn opendir(
             &mut self,
             id: u32,
-            path: String,
+            path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
             self.listing_sent = false;
-            Ok(russh_sftp::protocol::Handle { id, handle: path })
+            Ok(russh_sftp::protocol::Handle {
+                id,
+                handle: path.into(),
+            })
         }
 
         async fn readdir(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Name, Self::Error> {
             if std::mem::replace(&mut self.listing_sent, true) {
                 return Err(russh_sftp::protocol::StatusCode::Eof);
@@ -9613,7 +10516,7 @@ mod tests {
         async fn close(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             Ok(GoingAwayServer::ok(id))
         }
@@ -9662,21 +10565,25 @@ mod tests {
         async fn opendir(
             &mut self,
             id: u32,
-            path: String,
+            path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
             let path = crate::sync_core::walk_path_key(&path);
             if !self.listings.iter().any(|(folder, _)| *folder == path) {
                 return Err(russh_sftp::protocol::StatusCode::NoSuchFile);
             }
             self.sent.remove(&path);
-            Ok(russh_sftp::protocol::Handle { id, handle: path })
+            Ok(russh_sftp::protocol::Handle {
+                id,
+                handle: path.into(),
+            })
         }
 
         async fn readdir(
             &mut self,
             id: u32,
-            handle: String,
+            handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Name, Self::Error> {
+            let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
             if !self.sent.insert(handle.clone()) {
                 return Err(russh_sftp::protocol::StatusCode::Eof);
             }
@@ -9706,7 +10613,7 @@ mod tests {
         async fn close(
             &mut self,
             id: u32,
-            _handle: String,
+            _handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             Ok(GoingAwayServer::ok(id))
         }
@@ -9714,7 +10621,7 @@ mod tests {
         async fn remove(
             &mut self,
             id: u32,
-            filename: String,
+            filename: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             let path = crate::sync_core::walk_path_key(&filename);
             self.removed.lock().unwrap().push(format!("rm {path}"));
@@ -9724,7 +10631,7 @@ mod tests {
         async fn rmdir(
             &mut self,
             id: u32,
-            path: String,
+            path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
             let path = crate::sync_core::walk_path_key(&path);
             self.removed.lock().unwrap().push(format!("rmdir {path}"));
@@ -9802,6 +10709,26 @@ mod tests {
         }
     }
 
+    /// The gateway that removes a folder with its content is asked for an
+    /// empty one only: the provider refuses the other before the RMDIR.
+    #[tokio::test]
+    async fn an_rmdir_on_the_dosya_gateway_never_reaches_a_folder_with_content() {
+        const LISTINGS: Listings = &[("/x", &["a.txt"]), ("/empty", &[])];
+        let (mut provider, removed) = provider_on_a_tree_server(LISTINGS).await;
+        provider.config.host = "sftp.dosya.dev".to_string();
+        let refused = provider.rmdir("/x").await;
+        assert!(
+            matches!(refused, Err(ProviderError::DirectoryNotEmpty(_))),
+            "{refused:?}"
+        );
+        assert!(removed.lock().unwrap().is_empty(), "{removed:?}");
+        provider
+            .rmdir("/empty")
+            .await
+            .expect("an empty folder goes");
+        assert_eq!(removed.lock().unwrap().len(), 1, "{removed:?}");
+    }
+
     /// The folder searched fails as a listing of it fails. A folder under it
     /// that is gone leaves the rest of the search.
     #[tokio::test]
@@ -9856,6 +10783,27 @@ mod tests {
             outcome.is_err(),
             "a listed name whose stat fails is not absent: {outcome:?}"
         );
+    }
+
+    /// An append starts where the caller proved it may, or not at all. On a
+    /// remote that got shorter it used to start at the new end, over bytes
+    /// nobody compared, and on an empty one it sent the whole file.
+    #[tokio::test]
+    async fn an_append_writes_nothing_when_the_remote_holds_another_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = local_file(&dir, 2_000_000);
+        for held in [0u64, 900_000, 1_100_000, 2_000_000] {
+            let (mut provider, writes) = provider_on_an_openssh_shaped_server(held).await;
+            let outcome = provider
+                .resume_upload(&local, "/up.bin", 1_000_000, None)
+                .await;
+            assert!(
+                matches!(&outcome, Err(ProviderError::TransferFailed(m))
+                    if m.contains(&format!("holds {held} bytes"))),
+                "{held}: {outcome:?}"
+            );
+            assert!(writes.lock().expect("write log").is_empty(), "{held}");
+        }
     }
 
     /// Every WRITE of an upload but the last is a whole one at OpenSSH's
@@ -9939,7 +10887,23 @@ mod tests {
         /// Handles open right now, on every channel.
         live: Arc<std::sync::atomic::AtomicUsize>,
         reads: Arc<std::sync::Mutex<Vec<(u64, u32)>>>,
+        /// Handles are bytes that are not UTF-8, and any other handle is
+        /// refused: the server keeps the handle as an opaque token.
+        binary_handles: bool,
+        /// The handles this channel issued and has not closed, byte for byte.
+        issued: Vec<Vec<u8>>,
+        /// Handles issued so far on this channel: each one is unique.
+        handles_issued: u32,
+        /// A bandwidth cap whose paid bytes each READ's reply is logged
+        /// against, in [`Self::paid_reads`].
+        paid: Option<Arc<crate::transfer_dag::governor::GlobalTransferGovernor>>,
+        /// Per READ: the bytes its reply puts on the wire, and the download
+        /// bytes `paid` had granted when the READ came in.
+        paid_reads: Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
     }
+
+    /// The prefix of [`ReadCappingServer::binary_handles`]: not UTF-8.
+    const BINARY_HANDLE_PREFIX: &[u8] = b"\xff\xfe\x00";
 
     impl ReadCappingServer {
         fn new(data: &[u8], cap: usize, announce: bool) -> Self {
@@ -9960,7 +10924,18 @@ mod tests {
                 max_open: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 live: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 reads: Arc::new(std::sync::Mutex::new(Vec::new())),
+                binary_handles: false,
+                issued: Vec::new(),
+                handles_issued: 0,
+                paid: None,
+                paid_reads: Arc::new(std::sync::Mutex::new(Vec::new())),
             }
+        }
+
+        /// Whether `handle` is, byte for byte, one this channel issued and
+        /// has not closed.
+        fn knows(&self, handle: &russh_sftp::protocol::SftpHandle) -> bool {
+            !self.binary_handles || self.issued.iter().any(|h| h == handle.as_bytes())
         }
 
         /// A provider whose SFTP session runs over this server's transport.
@@ -10046,7 +11021,7 @@ mod tests {
         async fn open(
             &mut self,
             id: u32,
-            filename: String,
+            filename: russh_sftp::protocol::SftpString,
             _pflags: russh_sftp::protocol::OpenFlags,
             _attrs: russh_sftp::protocol::FileAttributes,
         ) -> Result<russh_sftp::protocol::Handle, Self::Error> {
@@ -10057,17 +11032,31 @@ mod tests {
             self.max_open
                 .fetch_max(self.open_now, std::sync::atomic::Ordering::SeqCst);
             self.live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(russh_sftp::protocol::Handle {
-                id,
-                handle: filename,
-            })
+            let handle = if self.binary_handles {
+                self.handles_issued += 1;
+                let token = [
+                    BINARY_HANDLE_PREFIX,
+                    &self.handles_issued.to_be_bytes(),
+                    filename.as_bytes(),
+                ]
+                .concat();
+                self.issued.push(token.clone());
+                token.into()
+            } else {
+                filename.into()
+            };
+            Ok(russh_sftp::protocol::Handle { id, handle })
         }
 
         async fn close(
             &mut self,
             id: u32,
-            _handle: String,
+            handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Status, Self::Error> {
+            if !self.knows(&handle) {
+                return Err(russh_sftp::protocol::StatusCode::Failure);
+            }
+            self.issued.retain(|h| h != handle.as_bytes());
             if let Some(release) = self.release_on_close.take() {
                 let _ = release.send(());
             }
@@ -10083,7 +11072,7 @@ mod tests {
         async fn stat(
             &mut self,
             id: u32,
-            _path: String,
+            _path: russh_sftp::protocol::SftpString,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
             Ok(russh_sftp::protocol::Attrs {
                 id,
@@ -10100,8 +11089,11 @@ mod tests {
         async fn fstat(
             &mut self,
             id: u32,
-            _handle: String,
+            handle: russh_sftp::protocol::SftpHandle,
         ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+            if !self.knows(&handle) {
+                return Err(russh_sftp::protocol::StatusCode::Failure);
+            }
             Ok(russh_sftp::protocol::Attrs {
                 id,
                 attrs: russh_sftp::protocol::FileAttributes {
@@ -10117,10 +11109,13 @@ mod tests {
         async fn read(
             &mut self,
             id: u32,
-            _handle: String,
+            handle: russh_sftp::protocol::SftpHandle,
             offset: u64,
             len: u32,
         ) -> Result<russh_sftp::protocol::Data, Self::Error> {
+            if !self.knows(&handle) {
+                return Err(russh_sftp::protocol::StatusCode::Failure);
+            }
             self.reads.lock().expect("read log").push((offset, len));
             if self.read_error_at.is_some_and(|at| offset >= at) {
                 self.read_error_at = None;
@@ -10138,6 +11133,17 @@ mod tests {
             }
             let cap = self.first_cap.take().unwrap_or(self.cap);
             let end = self.data.len().min(start + (len as usize).min(cap));
+            if let Some(paid) = &self.paid {
+                let granted = paid
+                    .directional_bandwidth(
+                        crate::transfer_dag::governor::TransferDirection::Download,
+                    )
+                    .granted_bytes();
+                self.paid_reads
+                    .lock()
+                    .expect("paid read log")
+                    .push(((end - start) as u64, granted));
+            }
             Ok(russh_sftp::protocol::Data {
                 id,
                 data: self.data[start..end].to_vec(),
@@ -10222,6 +11228,176 @@ mod tests {
         (0..len).map(|i| (i % 251) as u8).collect()
     }
 
+    /// A capped serial download pays for every byte before it can reach the
+    /// wire, whatever buffer it reads into and whatever size STAT gave.
+    /// russh-sftp 4 sizes a `File`'s READ itself (the most a reply can carry,
+    /// about 256 KiB) and keeps what the caller's buffer did not take: with
+    /// `--buffer-size 32K` the loop paid 32 KiB and the server sent 255 KiB,
+    /// so the cap let through eight times what it admitted. 2.4 asked for the
+    /// buffer exactly. And a file larger than its STAT said (it grew, or the
+    /// server reports less) gets a whole reply for the READ that was paid
+    /// only up to the size STAT gave.
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_serial_download_pays_for_each_read_before_it_is_on_the_wire() {
+        use crate::transfer_dag::governor::{GlobalTransferGovernor, GovernorConfig};
+        let data = pattern(1024 * 1024 + 7);
+        for (buffer_size, stat_size) in [(32 * 1024, data.len() as u64), (32 * 1024, 300_000u64)] {
+            let governor = GlobalTransferGovernor::new(GovernorConfig {
+                buffer_bytes: 0,
+                bandwidth_bps: 0,
+                endpoint_slots: 4,
+                disk_device_slots: 4,
+            });
+            governor.set_transfer_limits(0, 512 * 1024);
+            let mut server = ReadCappingServer::new(&data, OPENSSH_MAX_WRITE, true);
+            server.paid = Some(Arc::clone(&governor));
+            let paid_reads = Arc::clone(&server.paid_reads);
+            let provider = server.serve().await;
+            let sftp = provider.sftp.as_ref().expect("session");
+            let mut remote = sftp.open("/down.bin").await.expect("open");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let local_path = dir.path().join("down.bin");
+            let mut local = super::super::atomic_write::ResumableFile::open_fresh(
+                &local_path.to_string_lossy(),
+            )
+            .await
+            .expect("local part");
+            let reached = sftp_serial_read(
+                &mut remote,
+                &mut local,
+                &sftp.ended,
+                &governor,
+                buffer_size,
+                stat_size,
+                0,
+                0,
+                &mut None,
+            )
+            .await
+            .expect("capped download");
+            assert!(
+                reached >= stat_size,
+                "STAT size {stat_size}: stopped at {reached}"
+            );
+            local.commit().await.expect("commit");
+            assert!(
+                std::fs::read(&local_path).expect("downloaded") == data[..reached as usize],
+                "STAT size {stat_size}: the bytes differ"
+            );
+
+            let paid_reads = paid_reads.lock().expect("paid read log").clone();
+            assert!(!paid_reads.is_empty(), "no READ reached the server");
+            let mut sent = 0u64;
+            for (reply, granted) in &paid_reads {
+                sent += reply;
+                assert!(
+                    sent <= *granted,
+                    "buffer {buffer_size}, STAT size {stat_size}: {sent} bytes on the wire \
+                     with {granted} paid for: a READ ran ahead of the cap"
+                );
+            }
+            let paid = governor
+                .directional_bandwidth(crate::transfer_dag::governor::TransferDirection::Download)
+                .granted_bytes();
+            assert!(
+                paid <= sent + sftp_file_max_read_len() as u64,
+                "STAT size {stat_size}: {paid} bytes paid for {sent} sent: more than one READ over"
+            );
+        }
+    }
+
+    /// A range of a segmented download under a bandwidth cap pays for each
+    /// READ before it goes out, the last one of the range included: the file
+    /// goes on past the range, so the server sends the whole reply. With a
+    /// 32 KiB buffer the copy paid 32 KiB per READ while the server sent
+    /// 255 KiB; with the default buffer the last READ of a range sent 255 KiB
+    /// past a payment cut at the range end. Both a range at the start and one
+    /// after a seek.
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_range_download_pays_for_each_read_before_it_is_on_the_wire() {
+        use crate::transfer_dag::governor::{GlobalTransferGovernor, GovernorConfig};
+        use tokio::io::AsyncSeekExt;
+        let data = pattern(1024 * 1024 + 7);
+        for (buffer_size, start, expected) in [
+            (32 * 1024, 0u64, 600_000u64),
+            (256 * 1024, 300_000, 600_000),
+        ] {
+            let governor = GlobalTransferGovernor::new(GovernorConfig {
+                buffer_bytes: 0,
+                bandwidth_bps: 0,
+                endpoint_slots: 4,
+                disk_device_slots: 4,
+            });
+            governor.set_transfer_limits(0, 512 * 1024);
+            let mut server = ReadCappingServer::new(&data, OPENSSH_MAX_WRITE, true);
+            server.paid = Some(Arc::clone(&governor));
+            let paid_reads = Arc::clone(&server.paid_reads);
+            let provider = server.serve().await;
+            let sftp = provider.sftp.as_ref().expect("session");
+            let mut remote = sftp.open("/down.bin").await.expect("open");
+            remote
+                .seek(std::io::SeekFrom::Start(start))
+                .await
+                .expect("seek");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let temp = dir.path().join("range.part");
+            std::fs::write(&temp, vec![0u8; (start + expected) as usize]).expect("temp");
+            let mut out = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&temp)
+                .await
+                .expect("open temp");
+            out.seek(std::io::SeekFrom::Start(start))
+                .await
+                .expect("seek temp");
+            let aggregate = AtomicU64::new(0);
+            let mark = RangeMark::new(start);
+            sftp_serial_range_read(
+                &mut remote,
+                &mut out,
+                &sftp.ended,
+                &governor,
+                buffer_size,
+                0,
+                start,
+                expected,
+                &aggregate,
+                &CancellationToken::new(),
+                &mark,
+            )
+            .await
+            .expect("capped range");
+            out.flush().await.expect("flush range");
+            drop(out);
+            let written = std::fs::read(&temp).expect("range written");
+            let range = start as usize..(start + expected) as usize;
+            assert!(
+                written[range.clone()] == data[range],
+                "buffer {buffer_size}: the range bytes differ"
+            );
+            assert_eq!(aggregate.load(Ordering::Relaxed), expected);
+
+            let paid_reads = paid_reads.lock().expect("paid read log").clone();
+            assert!(!paid_reads.is_empty(), "no READ reached the server");
+            let mut sent = 0u64;
+            for (reply, granted) in &paid_reads {
+                sent += reply;
+                assert!(
+                    sent <= *granted,
+                    "buffer {buffer_size}, range {start}+{expected}: {sent} bytes on the wire \
+                     with {granted} paid for: a READ ran ahead of the cap"
+                );
+            }
+            let paid = governor
+                .directional_bandwidth(crate::transfer_dag::governor::TransferDirection::Download)
+                .granted_bytes();
+            assert!(
+                paid <= sent + sftp_file_max_read_len() as u64,
+                "buffer {buffer_size}: {paid} bytes paid for {sent} sent: more than one READ over"
+            );
+        }
+    }
+
     /// Downloads `/down.bin` through `provider` and returns its bytes.
     async fn download_bytes(provider: &mut SftpProvider) -> Result<Vec<u8>, ProviderError> {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10233,8 +11409,13 @@ mod tests {
     }
 
     /// Every read-ahead chunk is one READ, whatever the server sends back for
-    /// one: no READ but the first and the last of the file asks for anything
-    /// other than a whole reply. The 256 KiB default chunk is 1 KiB over
+    /// one: no READ but the first and the last of the file is sent for the
+    /// rest of a chunk, so the READs inside the file start one chunk apart and
+    /// each asks for at least a chunk. On handles of the main session
+    /// russh-sftp 4 sizes the READ itself (the most a reply can carry) and
+    /// keeps what is past the chunk until the next seek, so the length asked
+    /// can exceed the chunk; the read-ahead's own session asks for the chunk
+    /// exactly. The 256 KiB default chunk is 1 KiB over
     /// OpenSSH's read length, and every chunk took a second READ for its last
     /// KiB, sent once the first reply was in and queued behind every reply
     /// already asked for: the handles went round in step and the server sat
@@ -10280,11 +11461,29 @@ mod tests {
             if got != data {
                 wrong.push(format!("{case}: the downloaded bytes differ"));
             }
-            for &(offset, len) in reads.lock().expect("read log").iter() {
-                let inside = offset > 0 && offset + u64::from(len) < size;
-                if inside && len as usize != chunk {
+            let mut inside: Vec<(u64, u32)> = reads
+                .lock()
+                .expect("read log")
+                .iter()
+                .copied()
+                .filter(|&(offset, _)| offset > 0 && offset + (chunk as u64) < size)
+                .collect();
+            inside.sort_unstable();
+            if inside.is_empty() {
+                wrong.push(format!("{case}: no READ inside the file"));
+            }
+            for &(offset, len) in &inside {
+                if (len as usize) < chunk {
                     wrong.push(format!(
                         "{case}: READ of {len} bytes at {offset}, chunks are {chunk} bytes"
+                    ));
+                }
+            }
+            for pair in inside.windows(2) {
+                let ((before, _), (after, _)) = (pair[0], pair[1]);
+                if after - before != chunk as u64 {
+                    wrong.push(format!(
+                        "{case}: READs at {before} and {after}, chunks are {chunk} bytes"
                     ));
                 }
             }
@@ -10521,6 +11720,56 @@ mod tests {
             assert!(got == data, "download {round}: the bytes differ");
         }
         assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
+    /// A handle is an opaque token: a server may issue bytes that are not
+    /// UTF-8, and only those exact bytes name the open file. russh-sftp 2.x
+    /// decoded handles as lossy UTF-8, so such a server refused every READ and
+    /// CLOSE. The server here accepts only a handle it issued, byte for byte,
+    /// and not yet closed. Both paths must send it back unchanged and close
+    /// every one: the read-ahead's own channel, and the main session's file
+    /// handles when the server refuses that channel.
+    #[tokio::test]
+    async fn a_binary_handle_is_sent_back_byte_for_byte() {
+        let data = pattern(2 * 1024 * 1024 + 7);
+        for own_channel in [true, false] {
+            let case = if own_channel {
+                "read-ahead channel"
+            } else {
+                "main session"
+            };
+            let mut server = ReadCappingServer::new(&data, OPENSSH_MAX_WRITE, true);
+            server.binary_handles = true;
+            let live = server.live_handles();
+            let (mut provider, opened) = if own_channel {
+                server.serve_with_readahead_channel().await
+            } else {
+                let mut provider = server.serve().await;
+                let asked = Arc::new(AtomicU64::new(0));
+                let counted = Arc::clone(&asked);
+                provider.readahead_opener = Some(Arc::new(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async {
+                        Err(ProviderError::ServerError(
+                            "administratively prohibited".to_string(),
+                        ))
+                    })
+                }));
+                (provider, asked)
+            };
+            let got = download_bytes(&mut provider)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: download over binary handles: {e:?}"));
+            assert!(got == data, "{case}: the bytes differ");
+            assert_eq!(opened.load(Ordering::SeqCst), 1, "{case}: channel asked");
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while live.load(Ordering::SeqCst) != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{case}: a binary handle was left open"));
+        }
     }
 
     /// A server may refuse a second channel (sshd's `MaxSessions 1`). The
@@ -11077,6 +12326,38 @@ mod tests {
             wrong.is_empty(),
             "a lost connection at once, not a timeout 10 s later: {wrong:#?}"
         );
+    }
+
+    /// CodeRabbit CLI on #1666: the native delta channel resolves a relative
+    /// name against the login folder, this session against its working
+    /// directory. The path handed to both is the one this session reads: the
+    /// working directory, never the home, with the folder as the server's
+    /// realpath names it.
+    #[tokio::test]
+    async fn a_relative_remote_path_resolves_against_the_session_folder() {
+        let mut provider =
+            provider_on_a_server_that_goes_away(GoAwayAt::OpenUnanswered, Vec::new()).await;
+        provider.current_dir = "/work".to_string();
+        provider.home_dir = "/home/u".to_string();
+        assert_eq!(
+            provider.server_absolute_path("report.bin").await.unwrap(),
+            "/work/report.bin"
+        );
+        assert_eq!(
+            provider
+                .server_absolute_path("sub/report.bin")
+                .await
+                .unwrap(),
+            "/work/sub/report.bin"
+        );
+        assert_eq!(
+            provider
+                .server_absolute_path("/abs/report.bin")
+                .await
+                .unwrap(),
+            "/abs/report.bin"
+        );
+        assert!(provider.server_absolute_path(".").await.is_err());
     }
 
     /// Only a cancellation counts as one: a real error whose text merely

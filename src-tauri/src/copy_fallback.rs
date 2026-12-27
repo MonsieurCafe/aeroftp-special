@@ -57,6 +57,11 @@ pub enum CopyOutcome {
 /// - `NotFound`, `AlreadyExists`, `DirectoryNotEmpty`, `InvalidPath`:
 ///   semantic errors about the requested paths; download+upload would
 ///   reproduce them.
+/// - `PartialCopy`, `CopyRefused`: the provider says that no other way may be
+///   tried, whatever words of the server its text quotes.
+/// - an error of `providers::applied_unconfirmed`, whatever words of the
+///   server it quotes: the copy may be done, and a second one would write over
+///   it or stand next to it.
 /// - `Cancelled`: user-initiated, never override.
 /// - `Timeout`, `NetworkError`, `ConnectionLost`: transient transport
 ///   errors; the caller's own retry policy handles them.
@@ -65,6 +70,7 @@ pub enum CopyOutcome {
 pub fn should_attempt_copy_fallback(err: &ProviderError) -> bool {
     use ProviderError::*;
     match err {
+        applied if crate::providers::was_applied(applied) => false,
         NotSupported(_) => true,
         ServerError(msg) | Other(msg) | TransferFailed(msg) => {
             message_hints_capability_boundary(msg)
@@ -110,6 +116,24 @@ pub async fn copy_via_download_upload(
     from: &str,
     to: &str,
 ) -> Result<(), ProviderError> {
+    copy_via_download_upload_observed(
+        provider,
+        from,
+        to,
+        &crate::providers::NoopServerCopyObserver,
+    )
+    .await
+}
+
+/// [`copy_via_download_upload`] that starts neither the download nor the
+/// upload once `observer` asks to stop, and ends as `Cancelled`.
+pub async fn copy_via_download_upload_observed(
+    provider: &mut dyn StorageProvider,
+    from: &str,
+    to: &str,
+    observer: &dyn crate::providers::ServerCopyObserver,
+) -> Result<(), ProviderError> {
+    use crate::providers::server_copy_progress::stop_before_write;
     // `Builder::tempfile()` returns a handle that auto-deletes on drop,
     // but the provider needs a stable on-disk path it can write to: take
     // the path and let the file go out of scope, then run the transfer,
@@ -122,10 +146,12 @@ pub async fn copy_via_download_upload(
     let temp_str = temp_path.to_string_lossy().into_owned();
 
     let result = async {
+        stop_before_write(observer)?;
         provider
             .download_checked(from, &temp_str, None, None)
             .await?;
-        provider.upload(&temp_str, to, None).await?;
+        stop_before_write(observer)?;
+        provider.upload_copy(&temp_str, to, None).await?;
         Ok::<(), ProviderError>(())
     }
     .await;
@@ -210,6 +236,18 @@ mod tests {
         )));
     }
 
+    /// The copy may be done: the server's words after that do not start another.
+    #[test]
+    fn no_fallback_when_the_copy_may_be_done() {
+        for words in ["HTTP 501 Not Implemented", "server-side copy not supported"] {
+            let done = crate::providers::applied_unconfirmed(words.to_string());
+            assert!(!should_attempt_copy_fallback(&done), "{words}");
+            // The same words without it still go the other way.
+            let refused = ProviderError::TransferFailed(words.to_string());
+            assert!(should_attempt_copy_fallback(&refused), "{words}");
+        }
+    }
+
     #[test]
     fn no_fallback_on_auth_quota_or_missing() {
         assert!(!should_attempt_copy_fallback(
@@ -229,6 +267,15 @@ mod tests {
         assert!(!should_attempt_copy_fallback(&ProviderError::InvalidPath(
             "bad".into()
         )));
+    }
+
+    /// Greptile on #1752: the type decides, not the server's words in it.
+    #[test]
+    fn no_fallback_on_a_refused_copy_whatever_it_quotes() {
+        for text in ["HTTP 501", "not supported", "Method Not Allowed"] {
+            let refused = ProviderError::CopyRefused(text.into());
+            assert!(!should_attempt_copy_fallback(&refused), "{text}");
+        }
     }
 
     #[test]

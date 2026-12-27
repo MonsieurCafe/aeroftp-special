@@ -119,6 +119,7 @@ export const adaptFileComparisons = (
     leftIsLocal: boolean,
     summary?: CompareSummary | null,
     modifyWindow?: ModifyWindow | null,
+    leftOut?: string[] | null,
 ): CompareResult => {
     const buckets: Record<CompareBucket, CompareResultEntry[]> = {
         'only-left': [],
@@ -157,6 +158,8 @@ export const adaptFileComparisons = (
 
         const row: CompareResultEntry = {
             baselineKey: fc.baseline_key ?? undefined,
+            ...(fc.previously_synced ? { previouslySynced: true } : {}),
+            ...(fc.recovery_fence_tokens?.length ? { recoveryFenceTokens: [...fc.recovery_fence_tokens] } : {}),
             name: basename(fc.relative_path),
             relativePath: fc.relative_path,
             leftRelativePath: (leftIsLocal ? fc.local_relative_path : fc.remote_relative_path) ?? undefined,
@@ -229,6 +232,7 @@ export const adaptFileComparisons = (
         buckets,
         stats,
         totals,
+        ...(leftOut?.length ? { leftOut } : {}),
         // Preserve the backend's effective rule for Plan and CLI export.
         // Missing/invalid runtime metadata cannot authorize timestamp writes.
         appliedOptions: {

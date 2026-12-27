@@ -1360,7 +1360,9 @@ impl DrimeCloudProvider {
                         attempt + 1,
                         MAX_RETRIES
                     );
-                    tokio::time::sleep(wait).await;
+                    if super::copy_stop::stopped_during(wait).await {
+                        return Err(ProviderError::Cancelled);
+                    }
                     delay *= 2; // exponential backoff: 1s, 2s, 4s
                     continue;
                 }
@@ -1472,7 +1474,8 @@ impl StorageProvider for DrimeCloudProvider {
                         self.current_folder_id = id;
                     }
                     Err(e) => {
-                        drime_log(&format!("Initial path error (using root): {}", e));
+                        let _ = self.disconnect().await;
+                        return Err(super::start_folder_error(&normalized, e));
                     }
                 }
             }
@@ -1707,7 +1710,7 @@ impl StorageProvider for DrimeCloudProvider {
             cb(bytes.len() as u64, total_size);
         }
 
-        tokio::fs::write(local_path, &bytes)
+        super::atomic_write::write_whole(local_path, &bytes)
             .await
             .map_err(ProviderError::IoError)?;
 
@@ -2301,6 +2304,7 @@ impl StorageProvider for DrimeCloudProvider {
             dup_body["destinationId"] = dest_id;
         }
 
+        super::copy_stop::stop_if_requested()?;
         let resp = self
             .client
             .post(Self::api_url("/file-entries/duplicate?workspaceId=0"))
@@ -3299,6 +3303,67 @@ mod tests {
             .and_then(|rest| rest.split("\r\n\r\n").nth(1))
             .and_then(|value| value.split("\r\n").next());
         assert_eq!(parent, Some("7"), "{}", uploads[0]);
+    }
+
+    /// A download that fills the disk leaves the file it was to replace whole.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_download_that_fills_the_disk_keeps_the_file_there() {
+        use super::super::atomic_write::full_disk;
+        full_disk::run(
+            module_path!(),
+            "a_download_that_fills_the_disk_keeps_the_file_there",
+            async {
+                let app = axum::Router::new().fallback(axum::routing::get(
+                    |uri: axum::http::Uri| async move {
+                        if uri.path().contains("/download") {
+                            return "d".repeat(full_disk::BODY);
+                        }
+                        r#"{"data":[{"id":7,"name":"a.txt","type":"file"}],"last_page":1}"#.into()
+                    },
+                ));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                TEST_API_BASE.with(|base| *base.borrow_mut() = Some(format!("http://{addr}")));
+                let mut provider = test_provider();
+                provider.connected = true;
+                full_disk::keeps_the_file_there(&mut provider, "/a.txt").await;
+            },
+        );
+    }
+
+    /// Requested 265: a start folder that is missing, or is a file, connected
+    /// at the root without a word, and the next write went there.
+    #[tokio::test]
+    async fn a_start_folder_that_does_not_open_refuses_the_connect() {
+        let app =
+            axum::Router::new().fallback(axum::routing::any(|uri: axum::http::Uri| async move {
+                if uri.path().ends_with("/cli/loggedUser") {
+                    return r#"{"user":{"id":1}}"#;
+                }
+                r#"{"data":[{"id":7,"name":"target","type":"folder"},{"id":8,"name":"notes.txt","type":"file"}],"last_page":1}"#
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        TEST_API_BASE.with(|base| *base.borrow_mut() = Some(format!("http://{addr}")));
+        let mut ends = Vec::new();
+        for folder in ["/target", "/missing", "/notes.txt"] {
+            let mut provider = DrimeCloudProvider::new(DrimeCloudConfig {
+                api_token: secrecy::SecretString::from("test-token".to_string()),
+                initial_path: Some(folder.into()),
+            });
+            let outcome = provider.connect().await;
+            ends.push((folder, outcome, provider));
+        }
+        TEST_API_BASE.with(|base| *base.borrow_mut() = None);
+        let (_, opened, provider) = ends.remove(0);
+        assert!(opened.is_ok(), "setup, a folder that is there: {opened:?}");
+        assert_eq!(provider.current_folder_id, "7", "setup");
+        for (folder, outcome, provider) in &ends {
+            super::super::assert_start_folder_refused(outcome, provider, folder);
+        }
     }
 
     #[tokio::test]
@@ -5138,5 +5203,58 @@ mod tests {
             drime_last_page(None, 1, 100, 100),
             Err(ProviderError::ParseError(_))
         ));
+    }
+
+    /// A Stop while a refused request waits to be sent again ends the wait;
+    /// without one the request is sent again.
+    #[tokio::test]
+    async fn a_stop_during_a_refused_request_does_not_send_it_again() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) =
+            fixture::serve(|_, nth| fixture::reply(if nth == 1 { 429 } else { 200 }, "")).await;
+        let provider = test_provider();
+        for (stop_on, sent) in [(None, 2), (Some("GET"), 1)] {
+            seen.stop_on(stop_on);
+            let request = provider.request_with_retry(|| provider.client.get(&base));
+            let outcome = stoppable(seen.as_ref(), request).await;
+            assert_eq!(seen.count("GET"), sent, "{outcome:?}");
+            assert_eq!(
+                matches!(outcome, Err(ProviderError::Cancelled)),
+                stop_on.is_some(),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    /// A Stop pressed while the copy still looks things up sends no write;
+    /// without one the same copy is sent.
+    #[tokio::test]
+    async fn a_stop_during_the_lookup_sends_no_copy() {
+        use crate::providers::copy_stop::{fixture, stoppable};
+        let (base, seen) = fixture::serve(|request, _| {
+            if request.starts_with("POST") {
+                fixture::reply(200, r#"{"status":"success","entries":[]}"#)
+            } else {
+                fixture::reply(200, r#"{"data":[{"id":7,"name":"a.txt","type":"text"}],"current_page":1,"last_page":1}"#)
+            }
+        })
+        .await;
+        TEST_API_BASE.with(|cell| *cell.borrow_mut() = Some(base));
+        let mut provider = test_provider();
+        provider.connected = true;
+        for (stop_on, copies) in [(None, 1), (Some("GET"), 0)] {
+            seen.stop_on(stop_on);
+            let copy = provider.server_side_copy("/a.txt", "/b.txt");
+            let outcome = stoppable(seen.as_ref(), copy).await;
+            assert_eq!(seen.count("POST"), copies, "{outcome:?}");
+            assert_eq!(outcome.is_ok(), copies == 1, "{outcome:?}");
+            if copies == 0 {
+                assert!(
+                    matches!(outcome, Err(ProviderError::Cancelled)),
+                    "{outcome:?}"
+                );
+            }
+        }
+        TEST_API_BASE.with(|cell| *cell.borrow_mut() = None);
     }
 }

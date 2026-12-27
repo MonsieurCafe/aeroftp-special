@@ -79,7 +79,7 @@ Example tool calls, in order:
 
 The `tool`/`args` envelope above illustrates tool calls; it is not a CLI or new IPC protocol. `gui_run` mutations require backend approval (medium tier); `settings_read` and `tools_read` are safe observations. `gui_state` and `gui_wait` are observations. This does not grant arbitrary DOM clicks, script execution, shell access, file writes or weaker approval settings.
 
-Replies contain `ok`, a bounded `error` code and `snapshot`. The snapshot includes `schema_version`, `state_revision`, view/connection state, sessions and panel paths/counts/loading/selection. Session projection may include `saved_profile_id`; it never includes connection parameters, passwords or API keys. A locked app returns a redacted snapshot. Lists are bounded; the active session is retained. `timeout_ms` defaults to 10000 and must be between 100 and 30000. Use an observed `state_revision` as `if_revision` when an action must reject intervening changes.
+Replies contain `ok`, a bounded `error` code and `snapshot`. The snapshot includes `schema_version`, `state_revision`, view/connection state, sessions and panel paths/counts/loading/selection. Session projection may include `saved_profile_id`; it never includes connection parameters, passwords or API keys. `connected`, the remote panel and the sessions are those of the account in use, and `gui_wait` reads `connected` and `disconnected` the same way. A locked app returns a redacted snapshot. Lists are bounded; the active session is retained. `timeout_ms` defaults to 10000 and must be between 100 and 30000. Use an observed `state_revision` as `if_revision` when an action must reject intervening changes.
 
 Handle outcomes explicitly:
 
@@ -194,7 +194,7 @@ Read `cryptOverlay` before writing to a path: on a bound profile the CLI decrypt
 | `sync --size-only` | `aeroftp-cli sync --profile NAME ./local/ /remote/ --size-only` | Skip on size alone (alias `--skip-matching`); cannot be combined with `--checksum` |
 | `sync --files-from` | `aeroftp-cli sync --profile NAME ./local/ /remote/ --files-from list.txt` | Transfer only listed files |
 | `sync --fast-list` | `aeroftp-cli sync --profile NAME ./local/ /remote/ --fast-list` | S3 recursive listing (fewer API calls) |
-| `cleanup` | `aeroftp-cli cleanup --profile NAME /path/ [--force]` | Find/delete orphaned .aerotmp files |
+| `cleanup` | `aeroftp-cli cleanup --profile NAME /path/ [--force] [--unfinished-min-age AGE]` | Find/delete orphaned .aerotmp files; on B2 also lists/cancels unfinished large-file uploads at least `--unfinished-min-age` old (default 24h) |
 | `dedupe` | `aeroftp-cli dedupe --profile NAME /path/ --mode list` | Find duplicate files |
 | `transfer` | `aeroftp-cli transfer "SRC" "DST" /src /dst --recursive` | Cross-profile transfer between saved servers |
 | `transfer-doctor` | `aeroftp-cli transfer-doctor "SRC" "DST" /src /dst --json` | Preflight plan and risk summary |
@@ -264,7 +264,7 @@ aeroftp-cli ls --profile "Server" / --json 2>/dev/null | jq '.entries[].name'
 | 2 | Not found | Check path spelling |
 | 3 | Permission denied | Report to user |
 | 4 | Transfer failed or partial | Read the JSON `status` and errors before retrying: a partial run can also mean a scan did not read the whole tree |
-| 5 | Invalid usage | Fix command syntax (an invalid `--exclude` pattern or `--multi-thread-cutoff` value is one). Also a file over the provider's per-file size limit: do not retry the same file |
+| 5 | Invalid usage | Fix command syntax (an invalid `--exclude` pattern or `--multi-thread-cutoff` value is one). A global filter that cannot be read or parsed (`--min-age`, `--max-age`, `--min-size`, `--max-size`, `--include-from`, `--exclude-from`) ends any command with 5 before it connects. Also a file over the provider's per-file size limit: do not retry the same file |
 | 6 | Auth failed | Ask user to re-authorize |
 | 7 | Not supported | Use alternative approach |
 | 8 | Timeout or transfer-budget stop; inspect command outcome | Check configured limits. A SITE reply timeout can leave a mutation applied: verify before retrying. Sync `over_budget` counts skipped files; an exact-budget stop can omit it |
@@ -373,7 +373,7 @@ The output includes provider name, active model, and source (`vault`, `env`, or 
 
 ```bash
 # Run a single instruction and exit
-aeroftp-cli agent --provider xai --model grok-3-mini \
+aeroftp-cli agent --provider xai --model "<model-id>" \
   -m "List files on the Production server at /var/www/" \
   --auto-approve all -y --json
 ```
@@ -399,13 +399,13 @@ The agent has two tools for vault-backed server operations:
 Example orchestration flow:
 ```bash
 # Step 1: Discover servers
-aeroftp-cli agent -p xai -m "List all saved servers" -y --json
+aeroftp-cli agent -p xai --model "<model-id>" -m "List all saved servers" -y --json
 
 # Step 2: Check a specific server
-aeroftp-cli agent -p xai -m "List files on axpdev.it at /www.axpdev.it/" -y --json
+aeroftp-cli agent -p xai --model "<model-id>" -m "List files on axpdev.it at /www.axpdev.it/" -y --json
 
 # Step 3: Verify file integrity
-aeroftp-cli agent -p xai -m "Compute SHA-256 of /var/www/app.js" -y --json
+aeroftp-cli agent -p xai --model "<model-id>" -m "Compute SHA-256 of /var/www/app.js" -y --json
 ```
 
 ### Auto-Approval Levels
@@ -485,7 +485,7 @@ Architecture details: [docs.aeroftp.app/architecture/dag-transfer-engine](https:
 
 Saved profiles cover both direct-auth and browser-authorized providers.
 
-**Direct auth / token auth**: FTP, FTPS, SFTP, WebDAV, WebDAVS, S3, Backblaze B2, Swift (OpenStack), Azure Blob, GitHub, GitLab, MEGA (Native + MEGAcmd), Filen, Internxt, kDrive, Koofr, Jottacloud, FileLu, OpenDrive, Yandex Disk, Immich, ImageKit, Uploadcare, Cloudinary, Drime Cloud, SourceForge (SFTP preset)
+**Direct auth / token auth**: FTP, FTPS, SFTP, WebDAV, WebDAVS, S3, Backblaze B2, Swift (OpenStack), Azure Blob, GitHub, GitLab, MEGA (Native + MEGAcmd), Filen, Internxt, kDrive, Koofr, Jottacloud, FileLu, OpenDrive, Yandex Disk, Immich, ImageKit, Uploadcare, Cloudinary, Drime Cloud, Dosya (API key), SourceForge (SFTP preset)
 
 **Browser-authorized or profile-backed API providers**: Google Drive, Dropbox, OneDrive, Box, pCloud, Zoho WorkDrive, 4shared, Twake Drive (OAuth2 with PKCE on the user's own instance)
 

@@ -664,34 +664,6 @@ fn take_imported_aws_session_token(server: &mut Value) -> Option<zeroize::Zeroiz
     (!token.is_empty()).then_some(token)
 }
 
-/// AWS-11: an imported AWS STS session token lives in the encrypted vault
-/// under `aws_session_token_<id>`, never in `options.sessionToken` which
-/// crosses into the webview and profile metadata. The token is removed from
-/// `options` unconditionally (even when the vault is locked or storage fails)
-/// and `hasStoredSessionToken` is set only after `store_secret` succeeds.
-pub fn move_imported_aws_session_token(
-    server: &mut Value,
-    mut store_secret: impl FnMut(&str, &str) -> Result<(), String>,
-) -> Result<(), String> {
-    let Some(token) = take_imported_aws_session_token(server) else {
-        return Ok(());
-    };
-    let id = server
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if id.is_empty() {
-        return Err("the imported profile has no id to store it under".to_string());
-    }
-    store_secret(
-        &crate::profile_loader::aws_session_token_vault_key(&id),
-        &token,
-    )?;
-    server["hasStoredSessionToken"] = Value::Bool(true);
-    Ok(())
-}
-
 /// Turn the legacy import options into the binding used by Quick Connect and
 /// My Servers. Secrets leave the options before the preview crosses IPC.
 pub fn materialize_imported_crypt_overlay(
@@ -817,10 +789,13 @@ fn without_private_export_options(entry: &Value) -> Value {
     entry
 }
 
-/// Write one bridge-import secret scoped to `user_id` when captured. AWS STS
-/// session tokens (`aws_session_token_*`) use the explicitly typed private-token
-/// writer so a secondary account with an empty partition gets its own partition
-/// row without ever touching the legacy owner's shared vault fallback.
+/// Write one bridge-import secret scoped to `user_id` when captured. Private
+/// tokens (`private_token_type`, including `aws_session_token_*` and
+/// `filen_api_key_*`) use the explicitly typed private-token writer so a
+/// secondary account writes strictly into its own partition row without ever
+/// touching the legacy owner's shared vault fallback. Verified imported Filen
+/// API keys are stamped as explicit account-owned writes so alignment on a
+/// shared profile id never drops them as legacy copies.
 pub(crate) fn store_bridge_import_secret_for_user(
     store: &CredentialStore,
     user_id: Option<i64>,
@@ -845,9 +820,7 @@ pub(crate) fn store_bridge_import_secret_for_user(
                     // itself fails is reported alongside the write error, not
                     // discarded: a silently skipped rollback leaves the new
                     // secret in the shared vault.
-                    let kind = key
-                        .starts_with("aws_session_token_")
-                        .then_some("aws_session_token");
+                    let kind = crate::user_partitions::private_token_type(key);
                     match crate::user_partitions::restore_credential_for_user(
                         store, uid, key, kind, secret, &prior,
                     ) {
@@ -908,21 +881,20 @@ fn store_bridge_import_secret_for_user_inner(
     key: &str,
     secret: &str,
 ) -> Result<(), String> {
-    if key.starts_with("aws_session_token_") {
+    if let Some(kind) = crate::user_partitions::private_token_type(key) {
         return match user_id {
+            Some(uid) if kind == "filen_api_key" => {
+                crate::user_partitions::store_signed_in_credential_for_user_typed_dual(
+                    store, uid, key, kind, secret,
+                )
+            }
             Some(uid) => crate::user_partitions::store_credential_for_user_typed_dual(
-                store,
-                uid,
-                key,
-                "aws_session_token",
-                secret,
+                store, uid, key, kind, secret,
             ),
             // Confirmed legacy-only (the wrapper refused an active account):
             // the shared vault is the token's only home, never a re-resolved
             // active account's partition.
-            None => store
-                .store(key, secret)
-                .map_err(|e| format!("Store credential in vault: {e}")),
+            None => crate::user_partitions::store_vault_without_account(store, key, secret),
         };
     }
     match user_id {
@@ -930,9 +902,7 @@ fn store_bridge_import_secret_for_user_inner(
             crate::user_partitions::store_credential_for_user_dual(store, uid, key, secret)
         }
         // Same legacy-only rule as the token branch above.
-        None => store
-            .store(key, secret)
-            .map_err(|e| format!("Store credential in vault: {e}")),
+        None => crate::user_partitions::store_vault_without_account(store, key, secret),
     }
 }
 
@@ -946,7 +916,7 @@ pub(crate) fn delete_bridge_import_secret_for_user(
     key: &str,
 ) -> Result<(), String> {
     match user_id {
-        Some(uid) if key.starts_with("aws_session_token_") => {
+        Some(uid) if crate::user_partitions::private_token_type(key).is_some() => {
             crate::user_partitions::delete_imported_credential_for_user(store, uid, key)
         }
         _ => crate::user_partitions::delete_credential_dual_as(store, user_id, key),
@@ -1325,6 +1295,13 @@ pub(crate) fn finish_bridge_import_with_policy_and_cap(
         }
     }
 
+    // Telnyx: the source tool keeps the account API key as its access key id.
+    // The saved profile keeps it as its secret, stored below as `server_<id>`,
+    // and a label as `username`, which the preview and the lists show.
+    for (_, server) in &mut indexed_servers {
+        crate::bridge_shared::normalize_telnyx_import_json(server);
+    }
+
     // Upgrade recovered secrets (server_<id> passwords and AWS-11 STS
     // aws_session_token_<id> tokens) into the vault under ONE shared write
     // budget. Every `options.sessionToken` is stripped unconditionally before
@@ -1531,6 +1508,28 @@ pub(crate) fn finish_bridge_import_with_policy_and_cap(
             !partial_pairs.contains(s.get("id").and_then(|v| v.as_str()).unwrap_or(""))
         });
     }
+
+    // A Telnyx profile signs in with one value, the API key, and the import
+    // moved it out of `username`: with the key not stored, what is left holds
+    // no credential at all, so it is not offered either.
+    let keyless = |server: &Value| {
+        let id = server.get("id").and_then(Value::as_str).unwrap_or("");
+        unsaved_credentials.contains(id) && crate::bridge_shared::is_telnyx_s3_record(server)
+    };
+    for (_, server) in indexed_servers.iter().filter(|(_, s)| keyless(s)) {
+        let text = |key: &str| {
+            server
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        skipped_crypt.push(json!({
+            "name": text("name").or_else(|| text("id")).unwrap_or("profile"),
+            "kind": "partial-credentials",
+            "reason": "its Telnyx API key was not stored, so the profile was not offered (unlock the vault and import again)",
+        }));
+    }
+    indexed_servers.retain(|(_, s)| !keyless(s));
 
     // A third-party config is untrusted input: any option that turns a
     // security check off (`webdavScheme=http`, `verifyCert=false`,
@@ -1880,6 +1879,9 @@ pub fn inject_rclone_oauth_export_options(
         .as_mut()
         .and_then(|o| o.as_object_mut())
         .expect("options object");
+    let token_region = token
+        .as_deref()
+        .and_then(crate::providers::oauth2::token_json_region);
     if let Some(t) = token {
         opts.insert("__aeroftp_oauth_token".into(), Value::String(t));
     }
@@ -1891,12 +1893,15 @@ pub fn inject_rclone_oauth_export_options(
     }
     // #128-D: pCloud is region-split (US -> api.pcloud.com, EU -> eapi.pcloud.com)
     // and the OAuth token only validates against the host it was minted for. The
-    // region is NOT on the profile options: AeroFTP keeps it as the vault
+    // region recorded with the token decides, over the profile options; a token
+    // stored before it was recorded falls back to the options, then to the vault
     // singleton `oauth_pcloud_region` (the export arm reads `options.region` to
     // decide the rclone `hostname`). Inject it so an EU remote exports with
     // `hostname = eapi.pcloud.com` instead of silently defaulting to US and
     // failing at use with pcloud error 2094 "Invalid 'access_token'".
-    if protocol == "pcloud" && !opts.contains_key("region") {
+    if let Some(region) = token_region.filter(|_| protocol == "pcloud") {
+        opts.insert("region".into(), Value::String(region));
+    } else if protocol == "pcloud" && !opts.contains_key("region") {
         if let Some(region) = store
             .get("oauth_pcloud_region")
             .ok()
@@ -2039,27 +2044,9 @@ pub fn inject_rclone_filen_export_options(
 /// profile's vaulted `aws_session_token_<id>` and inject it into a transient
 /// copy of `options.sessionToken` so the exported credentials file carries
 /// `aws_session_token`. An inline `options.sessionToken` already present wins.
-/// Uses owner-aware lookup for the active user and fails closed if reading the
-/// vault fails or if `requires_stored_token` is `true` and no token is stored.
-pub fn inject_aws_session_token_export_option(
-    options: &mut Option<Value>,
-    store: &CredentialStore,
-    protocol: &str,
-    id: &str,
-    requires_stored_token: bool,
-) -> Result<(), String> {
-    inject_aws_session_token_export_option_for_user(
-        options,
-        store,
-        None,
-        protocol,
-        id,
-        requires_stored_token,
-    )
-}
-
-/// Owner-aware variant of [`inject_aws_session_token_export_option`] scoped to
-/// an explicit `user_id` (e.g. CLI `--user`), or the active user when `None`.
+/// Owner-aware: scoped to an explicit `user_id` (e.g. CLI `--user`), or the
+/// active user when `None`. Fails closed if reading the vault fails or if
+/// `requires_stored_token` is `true` and no token is stored.
 pub fn inject_aws_session_token_export_option_for_user(
     options: &mut Option<Value>,
     store: &CredentialStore,
@@ -2202,12 +2189,18 @@ fn zoho_folder_id_from_initial_path(initial_path: Option<&str>) -> Option<String
 /// (`<name>-path`, `remote = <name>:<path>`), the same shape it already uses
 /// for a pinned S3 bucket. Only path-rooted protocols qualify; a root of `/`
 /// or an empty value means "the remote itself" and carries nothing.
+/// kDrive uses an explicit `root_folder_id` and the start path is carried by
+/// the alias. Dosya's start path is under the workspace root and also travels
+/// in the alias (`remote = <name>:<folder>`, relative to that root).
 pub fn inject_rclone_path_export_options(
     options: &mut Option<Value>,
     protocol: &str,
     initial_path: Option<&str>,
 ) {
-    if !matches!(protocol, "sftp" | "ftp" | "ftps" | "webdav") {
+    if !matches!(
+        protocol,
+        "sftp" | "ftp" | "ftps" | "webdav" | "kdrive" | "dosya"
+    ) {
         return;
     }
     let Some(path) = initial_path.filter(|p| !p.is_empty() && *p != "/") else {
@@ -2564,14 +2557,10 @@ fn vault_export_password_for_user(
         .ok()
         .flatten()
         .map(|s| s.to_string())?;
-    let pw = serde_json::from_str::<Value>(&stored)
-        .ok()
-        .and_then(|v| {
-            v.get("password")
-                .and_then(|x| x.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| stored.trim_matches('"').to_string());
+    // A structured record carries its password under a credential key; a
+    // bare stored password is the password itself, quotes included, read
+    // through the same parser every other reader of this entry uses.
+    let pw = crate::profile_loader::parse_server_credential(&stored, "").1;
     Some(pw).filter(|pw| !pw.is_empty())
 }
 
@@ -2718,13 +2707,25 @@ async fn export_bridge_profiles_for_owner(
                     continue;
                 }
                 // The start folder as the profile opens it, for every source.
-                let filled_entry = match with_filled_start_folders(entry) {
+                let mut filled_entry = match with_filled_start_folders(entry) {
                     Ok(filled) => filled,
                     Err(reason) => {
                         skipped.push(json!({ "name": name, "reason": reason }));
                         continue;
                     }
                 };
+                // rclone opens it through an alias written from this option,
+                // for the protocols the shared function names (the CLI export
+                // calls the same one). A folder is no secret: it goes out
+                // without credentials and with the vault locked too.
+                if source == "rclone" {
+                    let mut opts = filled_entry.get("options").cloned();
+                    let start = filled_entry.get("initialPath").and_then(|v| v.as_str());
+                    inject_rclone_path_export_options(&mut opts, &proto, start);
+                    if let Some(o) = opts {
+                        filled_entry["options"] = o;
+                    }
+                }
                 let entry = &filled_entry;
                 // #128-D: rclone OAuth-token exports need the vaulted token plus
                 // the BYO client_id/secret injected into `options` before the
@@ -2825,21 +2826,48 @@ async fn export_bridge_profiles_for_owner(
                     injected_entry = e;
                     &injected_entry
                 };
-                let one: $ty = serde_json::from_value(entry.clone())
-                    .map_err(|e| format!("Invalid server data: {e}"))?;
                 // By id, the key the secret is read under: by name, two
                 // profiles of one name both went out with the second one's.
+                let secret = if include_credentials && !id.is_empty() {
+                    secret_for(read_user, &id)
+                } else {
+                    None
+                };
+                // Telnyx: the vault secret is the API key, which the target
+                // tool takes as its access key id. Without credentials the
+                // access key goes out empty, never the label nor the key.
+                let mut entry = entry.clone();
+                let secret = match crate::bridge_shared::telnyx_export_credentials(
+                    &entry,
+                    include_credentials,
+                    secret.as_deref(),
+                ) {
+                    Some((access_key, _)) if include_credentials && access_key.is_empty() => {
+                        skipped.push(json!({
+                            "name": name,
+                            "reason": crate::bridge_shared::TELNYX_KEY_MISSING,
+                        }));
+                        continue;
+                    }
+                    Some((access_key, telnyx_secret)) => {
+                        entry["username"] = Value::String(access_key);
+                        telnyx_secret
+                    }
+                    None => secret,
+                };
+                let one: $ty = serde_json::from_value(entry)
+                    .map_err(|e| format!("Invalid server data: {e}"))?;
                 if include_credentials && matches!(source, "aws" | "kopia") {
                     // The AWS and Kopia formats reject a section without its
                     // secret (the AWS importer skips key-only sections), so a
                     // credential-enabled row is accepted only with a nonempty
                     // profile id AND a resolved password; anything else is
                     // skipped, never written and counted as exported.
-                    match secret_for(read_user, &id) {
-                        Some(pw) if !id.is_empty() => {
+                    match secret {
+                        Some(pw) => {
                             passwords.insert(id, pw);
                         }
-                        _ => {
+                        None => {
                             skipped.push(json!({
                                 "name": name,
                                 "reason": "no secret in the vault for this profile; the target format cannot carry a section without one"
@@ -2847,10 +2875,8 @@ async fn export_bridge_profiles_for_owner(
                             continue;
                         }
                     }
-                } else if include_credentials && !id.is_empty() {
-                    if let Some(pw) = secret_for(read_user, &id) {
-                        passwords.insert(id, pw);
-                    }
+                } else if let Some(pw) = secret {
+                    passwords.insert(id, pw);
                 }
                 typed.push(one);
             }
@@ -3711,6 +3737,138 @@ mod tests {
                 .unwrap_or(true),
             "team id must not become root_folder_id: {opts:?}"
         );
+    }
+
+    #[test]
+    fn inject_kdrive_export_preserves_drive_id_and_adds_initial_path() {
+        let mut opts = Some(json!({ "drive_id": "12345" }));
+        inject_rclone_path_export_options(&mut opts, "kdrive", Some("/Private/Documents"));
+        assert_eq!(
+            opts.as_ref()
+                .and_then(|o| o.get("drive_id"))
+                .and_then(|v| v.as_str()),
+            Some("12345")
+        );
+        assert_eq!(
+            opts.as_ref()
+                .and_then(|o| o.get("initial_path"))
+                .and_then(|v| v.as_str()),
+            Some("/Private/Documents")
+        );
+    }
+
+    #[test]
+    fn inject_dosya_export_adds_only_a_real_start_folder() {
+        let mut opts = Some(json!({ "bucket": "ws_team" }));
+        inject_rclone_path_export_options(&mut opts, "dosya", Some("/docs"));
+        assert_eq!(opts.as_ref().unwrap()["initial_path"], json!("/docs"));
+        assert_eq!(opts.as_ref().unwrap()["bucket"], json!("ws_team"));
+
+        for root in [None, Some("/"), Some("")] {
+            let mut opts = Some(json!({ "bucket": "ws_team" }));
+            inject_rclone_path_export_options(&mut opts, "dosya", root);
+            assert!(opts.as_ref().unwrap().get("initial_path").is_none());
+        }
+    }
+
+    /// The start folder of a Dosya or kDrive profile is no secret: the file
+    /// holds it whether credentials were asked for or not, and whether the
+    /// vault is open or locked. rclone's kDrive remote cannot be written
+    /// without its token, so that one is exported with credentials only.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // the test locks serialize the environment
+    async fn a_start_folder_is_exported_without_credentials_or_vault() {
+        if !crate::provider_commands::isolated_account_fixture::in_isolated_child(
+            "bridge_commands::tests::a_start_folder_is_exported_without_credentials_or_vault",
+        ) {
+            return;
+        }
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        std::env::remove_var("AEROFTP_USER_PASSPHRASE");
+        CredentialStore::clear_cache();
+        CredentialStore::bootstrap_master_password("start-folder-export").unwrap();
+        CredentialStore::unlock_with_master("start-folder-export", None).unwrap();
+        let store = CredentialStore::from_cache().unwrap();
+        crate::user_partitions::init_or_migrate_cli(&store).unwrap();
+        let profile = |id: &str, options: Value| {
+            json!([{
+                "id": id, "name": id, "host": "", "port": 443, "username": "api-key",
+                "protocol": id, "providerId": id, "initialPath": "/docs", "options": options
+            }])
+            .to_string()
+        };
+        let dosya = profile("dosya", json!({ "bucket": "ws_1" }));
+        let kdrive = profile("kdrive", json!({ "drive_id": "12345" }));
+        for (id, servers, credentials, vault) in [
+            ("dosya", &dosya, false, None),
+            ("dosya", &dosya, false, Some(&store)),
+            ("dosya", &dosya, true, None),
+            ("dosya", &dosya, true, Some(&store)),
+            ("kdrive", &kdrive, true, None),
+            ("kdrive", &kdrive, true, Some(&store)),
+        ] {
+            let case = format!("{id}, credentials {credentials}, vault {}", vault.is_some());
+            let path = dir.path().join(format!("{case}.conf"));
+            let out = export_bridge_profiles(
+                "rclone",
+                servers,
+                credentials,
+                &path.to_string_lossy(),
+                vault,
+                |_, _| Some("fixture-token".to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out["exported"], 1, "{case}: {out}");
+            let conf = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                conf.contains(&format!("type = alias\nremote = {id}:docs\n")),
+                "the start folder is missing: {case}: {conf}"
+            );
+            assert_eq!(conf.contains("fixture-token"), credentials, "{case}");
+        }
+    }
+
+    /// Every path-rooted protocol carries its start folder, not only the
+    /// native drives: an SFTP, FTP, FTPS or WebDAV profile used to be exported
+    /// as a remote that opens at its root.
+    #[tokio::test]
+    async fn a_server_start_folder_is_exported_for_every_path_rooted_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        for (proto, remote) in [
+            ("sftp", "sftp:/docs"),
+            ("ftp", "ftp:docs"),
+            ("ftps", "ftps:docs"),
+            ("webdav", "webdav:docs"),
+        ] {
+            let servers = json!([{
+                "id": proto, "name": proto, "host": "nas.example.test", "port": 443,
+                "username": "u", "protocol": proto, "initialPath": "/docs"
+            }])
+            .to_string();
+            for credentials in [false, true] {
+                let path = dir.path().join(format!("{proto}-{credentials}.conf"));
+                let out = export_bridge_profiles(
+                    "rclone",
+                    &servers,
+                    credentials,
+                    &path.to_string_lossy(),
+                    None,
+                    |_, _| Some("fixture-password".to_string()),
+                )
+                .await
+                .unwrap();
+                assert_eq!(out["exported"], 1, "{proto}: {out}");
+                let conf = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    conf.contains(&format!("type = alias\nremote = {remote}\n")),
+                    "the start folder is missing: {proto}, credentials {credentials}: {conf}"
+                );
+            }
+        }
     }
 
     fn server_count(v: &Value) -> usize {
@@ -4764,7 +4922,13 @@ mod tests {
     /// in `options` (it refuses a profile whose crypt password is empty) must
     /// not reach a file exported without credentials.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn an_export_without_credentials_leaves_out_secrets_left_in_options() {
+        // The list was read with no vault open: another test's vault would
+        // make this an export of another account.
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        CredentialStore::clear_cache();
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("rclone.conf");
         let servers = json!([{
@@ -4958,6 +5122,319 @@ mod tests {
             .unwrap();
         bridge_import_scan::settle(&store, scan.id()).unwrap();
         stored("a write read by its key");
+    }
+
+    /// MAY-02 regression: cancelling a bridge import scan for a non-owner
+    /// account B whose imported Filen API key shares both profile id AND
+    /// secret value with legacy owner A must remove only B's partition row and
+    /// leave A's shared vault copy untouched.
+    #[test]
+    fn cancelling_non_owner_bridge_import_filen_key_preserves_owners_identical_vault_copy() {
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_pass = std::env::var_os("AEROFTP_USER_PASSPHRASE");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        std::env::remove_var("AEROFTP_USER_PASSPHRASE");
+        crate::credential_store::CredentialStore::clear_cache();
+        crate::credential_store::CredentialStore::bootstrap_master_password("may02-master")
+            .unwrap();
+        crate::credential_store::CredentialStore::unlock_with_master("may02-master", None).unwrap();
+        let store = crate::credential_store::CredentialStore::from_cache().unwrap();
+        crate::user_partitions::init_or_migrate_cli(&store).unwrap();
+
+        let owner_id = crate::user_partitions::cli_get_active_user(&store)
+            .unwrap()
+            .expect("owner")
+            .id;
+        let other_id = crate::user_partitions::cli_create_user(&store, "bob", None, None, None)
+            .unwrap()
+            .id;
+        let key = "filen_api_key_srv_shared";
+        let shared_secret = "IDENTICAL-FILEN-KEY";
+        // Legacy owner A holds the key in the shared vault.
+        store.store(key, shared_secret).unwrap();
+
+        // Non-owner B starts a bridge import scan with the same id and value.
+        let scan =
+            bridge_import_scan::Scan::begin(&store, Some(other_id), vec!["srv_shared".to_string()])
+                .unwrap();
+        scan.record(key, bridge_import_scan::Kind::Secret, shared_secret)
+            .unwrap();
+        store_bridge_import_secret_for_user(&store, Some(other_id), key, shared_secret).unwrap();
+        assert_eq!(
+            crate::user_partitions::resolve_credential_for_user_owner_aware(&store, other_id, key)
+                .unwrap()
+                .map(|v| v.to_string()),
+            Some(shared_secret.to_string())
+        );
+
+        // User cancels the import (profile never persisted for B): settle discards.
+        bridge_import_scan::settle(&store, scan.id()).unwrap();
+
+        // B's partition row is gone, and legacy owner A's vault copy is intact.
+        assert_eq!(
+            crate::user_partitions::resolve_credential_for_user_owner_aware(&store, other_id, key)
+                .unwrap(),
+            None,
+            "cancelled non-owner import must clear B's partition row"
+        );
+        assert_eq!(
+            store.get(key).ok().as_deref(),
+            Some(shared_secret),
+            "cancelling B's import must not delete legacy owner A's shared vault key"
+        );
+        assert_eq!(
+            crate::user_partitions::resolve_credential_for_user_owner_aware(&store, owner_id, key)
+                .unwrap()
+                .map(|v| v.to_string()),
+            Some(shared_secret.to_string())
+        );
+
+        crate::credential_store::CredentialStore::clear_cache();
+        match prev_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        match prev_pass {
+            Some(v) => std::env::set_var("AEROFTP_USER_PASSPHRASE", v),
+            None => std::env::remove_var("AEROFTP_USER_PASSPHRASE"),
+        }
+    }
+
+    /// A vault and partition database of its own, unlocked, with the first
+    /// account (the legacy owner) and a second admin, so either can be
+    /// deleted. Restores the environment when dropped.
+    struct DeletedScanAccountFixture {
+        store: crate::credential_store::CredentialStore,
+        owner: i64,
+        other: i64,
+        prev_xdg: Option<std::ffi::OsString>,
+        prev_pass: Option<std::ffi::OsString>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl DeletedScanAccountFixture {
+        fn new(master: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+            let prev_pass = std::env::var_os("AEROFTP_USER_PASSPHRASE");
+            std::env::set_var("XDG_CONFIG_HOME", dir.path());
+            std::env::remove_var("AEROFTP_USER_PASSPHRASE");
+            crate::credential_store::CredentialStore::clear_cache();
+            crate::credential_store::CredentialStore::bootstrap_master_password(master).unwrap();
+            crate::credential_store::CredentialStore::unlock_with_master(master, None).unwrap();
+            let store = crate::credential_store::CredentialStore::from_cache().unwrap();
+            crate::user_partitions::init_or_migrate_cli(&store).unwrap();
+            let owner = crate::user_partitions::cli_get_active_user(&store)
+                .unwrap()
+                .expect("owner")
+                .id;
+            let other = crate::user_partitions::cli_create_user(&store, "bob", None, None, None)
+                .unwrap()
+                .id;
+            crate::user_partitions::open_or_init_cli()
+                .unwrap()
+                .execute(
+                    "UPDATE users SET is_admin = 1 WHERE id = ?1",
+                    rusqlite::params![other],
+                )
+                .unwrap();
+            Self {
+                store,
+                owner,
+                other,
+                prev_xdg,
+                prev_pass,
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for DeletedScanAccountFixture {
+        fn drop(&mut self) {
+            crate::credential_store::CredentialStore::clear_cache();
+            match self.prev_xdg.take() {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            match self.prev_pass.take() {
+                Some(v) => std::env::set_var("AEROFTP_USER_PASSPHRASE", v),
+                None => std::env::remove_var("AEROFTP_USER_PASSPHRASE"),
+            }
+        }
+    }
+
+    /// MAY-09 regression: the legacy owner's import scan writes its Filen key
+    /// to the shared vault; the owner's account is deleted before the scan
+    /// settles. The settle still knows the scan wrote as the legacy owner and
+    /// discards the vault copy, both from the record the scan made and, for a
+    /// ledger an older build wrote without it, from the legacy owner id the
+    /// database keeps after the account's row is gone.
+    #[test]
+    fn a_deleted_legacy_owners_import_scan_discards_its_shared_vault_write() {
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let fixture = DeletedScanAccountFixture::new("may09-owner-master");
+        let store = &fixture.store;
+        let scans: Vec<_> = ["srv_recorded", "srv_older_ledger"]
+            .into_iter()
+            .map(|profile| {
+                let key = format!("filen_api_key_{profile}");
+                let secret = format!("OWNER-KEY-{profile}");
+                let scan = bridge_import_scan::Scan::begin(
+                    store,
+                    Some(fixture.owner),
+                    vec![profile.to_string()],
+                )
+                .unwrap();
+                scan.record(&key, bridge_import_scan::Kind::Secret, &secret)
+                    .unwrap();
+                store_bridge_import_secret_for_user(store, Some(fixture.owner), &key, &secret)
+                    .unwrap();
+                assert_eq!(
+                    store.get(&key).ok().as_deref(),
+                    Some(secret.as_str()),
+                    "the legacy owner's private token reaches the shared vault"
+                );
+                (scan, key)
+            })
+            .collect();
+        // The second ledger as an older build wrote it: no owner record.
+        crate::user_partitions::open_or_init_cli()
+            .unwrap()
+            .execute(
+                "UPDATE global_state SET value = ?1 WHERE key = ?2",
+                rusqlite::params![
+                    serde_json::json!({ "user": fixture.owner }).to_string(),
+                    format!("bridge_import_scan_{}", scans[1].0.id()),
+                ],
+            )
+            .map(|changed| assert_eq!(changed, 1, "the older ledger's header is rewritten"))
+            .unwrap();
+
+        crate::user_partitions::cli_delete_user(store, fixture.owner).unwrap();
+        for (scan, key) in &scans {
+            bridge_import_scan::settle(store, scan.id()).unwrap();
+            assert!(
+                store.get(key).is_err(),
+                "the deleted legacy owner's cancelled write stays in the shared vault: {key}"
+            );
+        }
+    }
+
+    /// MAY-09 counterpart: a non-owner's import scan keeps its private Filen
+    /// key in its partition alone; that account is deleted before the scan
+    /// settles. The legacy owner's own shared vault copy, under the same key
+    /// and with the same value, is left alone.
+    #[test]
+    fn a_deleted_non_owners_import_scan_leaves_the_owners_vault_copy() {
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let fixture = DeletedScanAccountFixture::new("may09-other-master");
+        let store = &fixture.store;
+        let key = "filen_api_key_srv_shared";
+        let secret = "IDENTICAL-FILEN-KEY";
+        store.store(key, secret).unwrap();
+        let scan = bridge_import_scan::Scan::begin(
+            store,
+            Some(fixture.other),
+            vec!["srv_shared".to_string()],
+        )
+        .unwrap();
+        scan.record(key, bridge_import_scan::Kind::Secret, secret)
+            .unwrap();
+        store_bridge_import_secret_for_user(store, Some(fixture.other), key, secret).unwrap();
+
+        crate::user_partitions::cli_delete_user(store, fixture.other).unwrap();
+        bridge_import_scan::settle(store, scan.id()).unwrap();
+        assert_eq!(
+            store.get(key).ok().as_deref(),
+            Some(secret),
+            "a deleted non-owner's settle must not take the legacy owner's vault copy"
+        );
+        assert_eq!(
+            crate::user_partitions::resolve_credential_for_user_owner_aware(
+                store,
+                fixture.owner,
+                key
+            )
+            .unwrap()
+            .map(|v| v.to_string()),
+            Some(secret.to_string())
+        );
+    }
+
+    /// CodeRabbit r4931246057: a build before 4.2.9 wrote a non-owner's
+    /// imported Filen key to the shared vault as well as its partition, and
+    /// its ledger has no `legacy_owner` record. Settling such a ledger after
+    /// the upgrade still removes the cancelled import's shared vault copy,
+    /// with the account present and with it deleted. Red if the settle
+    /// applies the new partition-only rule to the older write.
+    #[test]
+    fn an_older_non_owner_ledger_discards_its_shared_filen_vault_write() {
+        let _env = crate::test_env::lock();
+        let _partition = crate::user_partitions::test_lock();
+        let fixture = DeletedScanAccountFixture::new("cr-older-ledger-master");
+        let store = &fixture.store;
+        let scans: Vec<_> = ["srv_older_present", "srv_older_deleted"]
+            .into_iter()
+            .map(|profile| {
+                let key = format!("filen_api_key_{profile}");
+                let secret = format!("BOB-OLDER-KEY-{profile}");
+                let scan = bridge_import_scan::Scan::begin(
+                    store,
+                    Some(fixture.other),
+                    vec![profile.to_string()],
+                )
+                .unwrap();
+                scan.record(&key, bridge_import_scan::Kind::Secret, &secret)
+                    .unwrap();
+                // The older build's write: the partition row and the shared
+                // vault key.
+                store_bridge_import_secret_for_user(store, Some(fixture.other), &key, &secret)
+                    .unwrap();
+                store.store(&key, &secret).unwrap();
+                crate::user_partitions::open_or_init_cli()
+                    .unwrap()
+                    .execute(
+                        "UPDATE global_state SET value = ?1 WHERE key = ?2",
+                        rusqlite::params![
+                            serde_json::json!({ "user": fixture.other }).to_string(),
+                            format!("bridge_import_scan_{}", scan.id()),
+                        ],
+                    )
+                    .map(|changed| assert_eq!(changed, 1, "the older ledger's header"))
+                    .unwrap();
+                (scan, key)
+            })
+            .collect();
+
+        // The account still exists.
+        bridge_import_scan::settle(store, scans[0].0.id()).unwrap();
+        assert!(
+            store.get(&scans[0].1).is_err(),
+            "the older non-owner write stays in the shared vault"
+        );
+        assert_eq!(
+            crate::user_partitions::resolve_credential_for_user_owner_aware(
+                store,
+                fixture.other,
+                &scans[0].1
+            )
+            .unwrap(),
+            None,
+            "the cancelled import's partition row is removed"
+        );
+
+        // The account was deleted since.
+        crate::user_partitions::cli_delete_user(store, fixture.other).unwrap();
+        bridge_import_scan::settle(store, scans[1].0.id()).unwrap();
+        assert!(
+            store.get(&scans[1].1).is_err(),
+            "the deleted non-owner's older write stays in the shared vault"
+        );
     }
 
     /// CodeRabbit r4668518983: an rclone export captured under account A
@@ -7054,5 +7531,242 @@ mod tests {
                     .contains("vault is locked")),
             "STS profile without readable vault token must be skipped: {skipped:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod telnyx_bridge_tests {
+    use super::*;
+
+    fn telnyx_import_value() -> Value {
+        json!({ "servers": [{
+            "id": "t1", "name": "telnyx", "host": "", "port": 443,
+            "username": "KEY123", "credential": "telnyx",
+            "protocol": "s3", "providerId": "telnyx",
+            "options": { "bucket": "photos", "region": "us-central-1" }
+        }, {
+            "id": "w1", "name": "wasabi", "host": "", "port": 443,
+            "username": "AKID", "credential": "secret",
+            "protocol": "s3", "providerId": "wasabi",
+            "options": { "bucket": "photos" }
+        }]})
+    }
+
+    /// The GUI import stores the Telnyx API key as the profile secret and
+    /// hands the window (preview and saved list) the label, never the key.
+    #[test]
+    fn a_bridge_import_stores_the_telnyx_key_as_the_secret() {
+        let mut vault = HashMap::new();
+        let mut write = |k: &str, v: &str| -> Result<(), String> {
+            vault.insert(k.to_string(), v.to_string());
+            Ok(())
+        };
+        let response = finish_bridge_import(
+            "s3cmd",
+            &telnyx_import_value(),
+            Vec::new(),
+            Some(&mut write),
+        )
+        .unwrap();
+        assert_eq!(vault["server_t1"], "KEY123");
+        assert_eq!(vault["server_w1"], "secret");
+        let telnyx = &response["servers"][0];
+        assert_eq!(
+            telnyx["username"],
+            crate::bridge_shared::telnyx_profile_label("KEY123")
+        );
+        assert_eq!(telnyx["hasStoredCredential"], true);
+        assert!(!response.to_string().contains("KEY123"), "{response}");
+        assert_eq!(response["servers"][1]["username"], "AKID");
+    }
+
+    /// Without its key a Telnyx profile holds nothing to sign in with: with the
+    /// vault locked, full or failing it is reported and not offered, and the
+    /// other profiles still are.
+    #[test]
+    fn a_telnyx_profile_whose_key_was_not_stored_is_not_offered() {
+        let policy = crate::profile_security::RelaxationPolicy::ResetAll;
+        let mut failing = |_: &str, _: &str| -> Result<(), String> { Err("disk full".into()) };
+        let mut storing = |_: &str, _: &str| -> Result<(), String> { Ok(()) };
+        for (state, vault, cap) in [
+            ("locked", None, MAX_IMPORTED_CREDENTIALS),
+            (
+                "failing",
+                Some(&mut failing as &mut dyn FnMut(&str, &str) -> Result<(), String>),
+                MAX_IMPORTED_CREDENTIALS,
+            ),
+            (
+                "full",
+                Some(&mut storing as &mut dyn FnMut(&str, &str) -> Result<(), String>),
+                0,
+            ),
+        ] {
+            let out = finish_bridge_import_with_policy_and_cap(
+                "s3cmd",
+                &telnyx_import_value(),
+                Vec::new(),
+                vault,
+                None,
+                &policy,
+                cap,
+            )
+            .unwrap();
+            let offered: Vec<&str> = out["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(offered, ["wasabi"], "{state}: {out}");
+            let skipped = out["skipped"].as_array().unwrap();
+            assert!(
+                skipped.iter().any(|s| s["name"] == "telnyx"
+                    && s["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("API key was not stored")),
+                "{state}: {out}"
+            );
+            assert!(!out.to_string().contains("KEY123"), "{state}: {out}");
+        }
+    }
+
+    /// An rclone `telnyx` remote keeps the key as `access_key_id`; through
+    /// the sink the saved profile has it as its secret only.
+    #[test]
+    fn an_rclone_telnyx_remote_reaches_the_vault_as_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("rclone.conf");
+        std::fs::write(
+            &conf,
+            "[telnyx]\ntype = s3\nprovider = Other\naccess_key_id = KEY123\nsecret_access_key = telnyx\nendpoint = https://us-central-1.telnyxcloudstorage.com\n",
+        )
+        .unwrap();
+        let result = crate::rclone_import::import_rclone(&conf).unwrap();
+        assert_eq!(result.servers[0].provider_id.as_deref(), Some("telnyx"));
+        let value = serde_json::to_value(&result).unwrap();
+        let mut vault = HashMap::new();
+        let mut write = |k: &str, v: &str| -> Result<(), String> {
+            vault.insert(k.to_string(), v.to_string());
+            Ok(())
+        };
+        let response =
+            finish_bridge_import("rclone", &value, Vec::new(), Some(&mut write)).unwrap();
+        let id = result.servers[0].id.clone();
+        assert_eq!(vault[&format!("server_{id}")], "KEY123");
+        assert!(!response.to_string().contains("KEY123"), "{response}");
+    }
+
+    fn telnyx_saved_profiles() -> String {
+        json!([{
+            "id": "t1", "name": "telnyx", "host": "", "port": 443,
+            "username": crate::bridge_shared::telnyx_profile_label("KEY123"),
+            "protocol": "s3", "providerId": "telnyx",
+            "options": { "bucket": "photos", "region": "us-central-1" }
+        }])
+        .to_string()
+    }
+
+    /// With credentials, the rclone export writes the vault secret as the
+    /// access key id and the placeholder as the secret; without them the
+    /// access key is empty, never the label nor the key.
+    #[tokio::test]
+    async fn a_bridge_export_writes_the_telnyx_key_only_as_the_access_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let label = crate::bridge_shared::telnyx_profile_label("KEY123");
+
+        let with = dir.path().join("with.conf");
+        let out = export_bridge_profiles(
+            "rclone",
+            &telnyx_saved_profiles(),
+            true,
+            &with.to_string_lossy(),
+            None,
+            |_, id| (id == "t1").then(|| "KEY123".to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["exported"], 1, "{out}");
+        let conf = std::fs::read_to_string(&with).unwrap();
+        assert!(conf.contains("access_key_id = KEY123\n"), "{conf}");
+        assert!(conf.contains("secret_access_key = telnyx\n"), "{conf}");
+        assert!(!conf.contains(&label), "{conf}");
+
+        let without = dir.path().join("without.conf");
+        export_bridge_profiles(
+            "rclone",
+            &telnyx_saved_profiles(),
+            false,
+            &without.to_string_lossy(),
+            None,
+            |_, _| Some("KEY123".to_string()),
+        )
+        .await
+        .unwrap();
+        let conf = std::fs::read_to_string(&without).unwrap();
+        assert!(conf.contains("access_key_id = \n"), "{conf}");
+        assert!(!conf.contains("KEY123"), "{conf}");
+        assert!(!conf.contains(&label), "{conf}");
+        assert!(!conf.contains("secret_access_key"), "{conf}");
+    }
+
+    /// The preset's address is built from the stored region: one that moves the
+    /// host out of Telnyx gets no key, and the profile is reported.
+    #[tokio::test]
+    async fn a_region_that_moves_the_host_never_gets_the_telnyx_key() {
+        for region in [
+            "evil.example/",
+            "evil.example#",
+            "evil.example?",
+            "x@evil.example/",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rclone.conf");
+            let mut saved: Value = serde_json::from_str(&telnyx_saved_profiles()).unwrap();
+            saved[0]["options"]["region"] = json!(region);
+            let out = export_bridge_profiles(
+                "rclone",
+                &saved.to_string(),
+                true,
+                &path.to_string_lossy(),
+                None,
+                |_, _| Some("KEY123".to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out["exported"], 0, "{region}: {out}");
+            assert_eq!(
+                out["skipped"],
+                json!([{ "name": "telnyx", "reason": crate::bridge_shared::TELNYX_KEY_MISSING }]),
+                "{region}: {out}"
+            );
+            let conf = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(!conf.contains("KEY123"), "{region}: {conf}");
+        }
+    }
+
+    /// With credentials asked for and no key to write, the profile is reported
+    /// and not counted: its remote could never sign in.
+    #[tokio::test]
+    async fn a_telnyx_profile_without_its_key_is_not_counted_as_exported() {
+        for secret in [None, Some(crate::providers::TELNYX_PLACEHOLDER_SECRET)] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = export_bridge_profiles(
+                "rclone",
+                &telnyx_saved_profiles(),
+                true,
+                &dir.path().join("rclone.conf").to_string_lossy(),
+                None,
+                |_, _| secret.map(str::to_string),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out["exported"], 0, "{out}");
+            assert_eq!(
+                out["skipped"],
+                json!([{ "name": "telnyx", "reason": crate::bridge_shared::TELNYX_KEY_MISSING }]),
+                "{out}"
+            );
+        }
     }
 }

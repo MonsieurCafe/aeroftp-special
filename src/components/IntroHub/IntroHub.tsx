@@ -1,6 +1,5 @@
 import { ConnectScope, type ProfileConnectOutcome, type RegisterProfileConnector } from '../../gui/connectScope';
-import * as React from 'react';
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { ConnectionParams, ServerProfile } from '../../types';
 import type { BackendMark, ConnectReceipt } from '../../utils/backendMark';
 import { IntroHubHeader, FormTab } from './IntroHubHeader';
@@ -11,6 +10,9 @@ import { DiscoverPanel } from './DiscoverPanel';
 import { PortableIsolationBanner } from './PortableIsolationBanner';
 // CommandPalette removed: search is redundant with filter chips
 import { ConnectionScreen } from '../ConnectionScreen';
+import { GuardedCloseConfirm } from '../GuardedCloseConfirm';
+import type { FormsGuard } from './formDraft';
+import { isSaving, useFormTabClose } from './useFormTabClose';
 import { ExportImportDialog } from '../ExportImportDialog';
 import { getTotalServiceCount } from './discoverData';
 import { getProviderById } from '../../providers';
@@ -66,6 +68,7 @@ export interface IntroHubProps {
     isAeroCloudConnected?: boolean;
     isAeroCloudPaused?: boolean;
     onOpenCloudPanel?: () => void;
+    onConnectToUrl?: () => void;
     onOpenCrossProfile?: (opts?: { sourceId?: string; sourcePath?: string; destId?: string; destPath?: string }) => void;
     onOpenMountManager?: () => void;
     hasExistingSessions?: boolean;
@@ -95,6 +98,8 @@ export interface IntroHubProps {
     onOpenMtpDeviceProfile?: (device: MtpDeviceInfo, profile: ServerProfile, scope?: ConnectScope) => void | Promise<void>;
     /** Puts the live session tab aside before a connect replaces its backend. */
     onParkActiveSession?: () => void;
+    /** Receives how to ask whether an open form tab has unsaved changes. */
+    formsGuardRef?: React.MutableRefObject<FormsGuard>;
 }
 
 function generateTabId(): string {
@@ -103,8 +108,6 @@ function generateTabId(): string {
 
 export function IntroHub(props: IntroHubProps) {
     const {
-        connectionParams,
-        quickConnectDirs,
         loading,
         onConnectionParamsChange,
         onQuickConnectDirsChange,
@@ -118,6 +121,7 @@ export function IntroHub(props: IntroHubProps) {
         isAeroCloudConnected,
         isAeroCloudPaused,
         onOpenCloudPanel,
+        onConnectToUrl,
         onOpenCrossProfile,
         onOpenMountManager,
         hasExistingSessions,
@@ -329,11 +333,21 @@ export function IntroHub(props: IntroHubProps) {
         });
     }, []);
 
-    // Close all form tabs
-    const handleCloseAllFormTabs = useCallback(() => {
-        setFormTabs([]);
-        setActiveTab('my-servers');
-    }, []);
+    // Every close the user asks for goes through here: a tab with unsaved
+    // changes is asked about first. A save or a connect closes its tab itself.
+    const formTabIds = useMemo(() => formTabs.map(ft => ft.id), [formTabs]);
+    const tabClose = useFormTabClose({ tabIds: formTabIds, close: handleCloseFormTab, activate: setActiveTab });
+    const requestCloseFormTabs = tabClose.requestClose;
+    const { draftOf } = tabClose;
+    const { formsGuardRef } = props;
+    useEffect(() => {
+        if (!formsGuardRef) return;
+        formsGuardRef.current = include => {
+            const guards = formTabIds.map(id => isSaving(id) ? 'busy' : draftOf(id).guard(include));
+            return guards.includes('dirty') ? 'dirty' : guards.includes('busy') ? 'busy' : null;
+        };
+        return () => { formsGuardRef.current = () => null; };
+    }, [formsGuardRef, formTabIds, draftOf]);
 
     // Drag-to-reorder form tabs (Ehud #347). The header's FormTab type does
     // not carry connectionParams, so map the reordered ids back onto the
@@ -421,24 +435,26 @@ export function IntroHub(props: IntroHubProps) {
                 if (isEditable) return;
                 if (formTabs.some(ft => ft.id === activeTab)) {
                     e.preventDefault();
-                    handleCloseFormTab(activeTab);
+                    requestCloseFormTabs([activeTab]);
                 }
             }
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [handleTabChange, handleCommandPalette, handleNewConnection, formTabs, activeTab, handleCloseFormTab]);
+    }, [handleTabChange, handleCommandPalette, handleNewConnection, formTabs, activeTab, requestCloseFormTabs]);
 
     return (
-        <div className="w-full relative z-10 flex flex-col h-full bg-slate-50/50 dark:bg-gray-800/40 backdrop-blur-md rounded-lg border border-gray-200/50 dark:border-gray-700/50 shadow-2xl overflow-hidden">
+        <div className="w-full relative z-10 flex flex-col h-full rounded-lg border border-gray-200/50 dark:border-gray-700/50 shadow-2xl overflow-hidden">
+            {/* The blur is a layer of its own: on the page itself it would hold every
+                dialog opened from here, which covers the whole window, inside the page. */}
+            <div className="absolute inset-0 -z-10 pointer-events-none rounded-lg bg-slate-50/50 dark:bg-gray-800/40 backdrop-blur-md" />
             {/* Tab Header */}
             <IntroHubHeader
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 onCommandPalette={handleCommandPalette}
                 formTabs={formTabs}
-                onCloseFormTab={handleCloseFormTab}
-                onCloseAllFormTabs={handleCloseAllFormTabs}
+                onCloseFormTabs={requestCloseFormTabs}
                 onReorderFormTabs={handleReorderFormTabs}
                 hasExistingSessions={hasExistingSessions}
                 sessionCount={sessionCount}
@@ -481,6 +497,7 @@ export function IntroHub(props: IntroHubProps) {
                             // List and account reload together (one scoped read).
                             void reloadPalette();
                         }}
+                        onConnectToUrl={onConnectToUrl}
                         onOpenCrossProfile={onOpenCrossProfile}
                         onOpenMountManager={onOpenMountManager}
                         activeProfileIds={activeProfileIds}
@@ -505,12 +522,22 @@ export function IntroHub(props: IntroHubProps) {
                     must retain local form state (name, icon, Crypt choices and
                     revealed fields), as well as the params stored above. */}
                 {formTabs.map(formTab => (
-                    <div key={formTab.id} data-form-tab-id={formTab.id} hidden={activeTab !== formTab.id} className={activeTab === formTab.id ? 'flex-1 flex flex-col' : 'hidden'}>
+                    <div
+                        key={formTab.id}
+                        data-form-tab-id={formTab.id}
+                        hidden={activeTab !== formTab.id}
+                        className={activeTab === formTab.id ? 'flex-1 flex flex-col' : 'hidden'}
+                        onPointerDownCapture={() => tabClose.interact(formTab.id)}
+                        onClickCapture={() => tabClose.interact(formTab.id)}
+                        onKeyDownCapture={() => tabClose.interact(formTab.id)}
+                        onInputCapture={() => tabClose.interact(formTab.id)}
+                    >
                         <ConnectionScreen
                             connectionParams={formTab.connectionParams}
                             quickConnectDirs={formTab.quickConnectDirs}
                             loading={loading}
                             active={activeTab === formTab.id}
+                            draft={tabClose.draftOf(formTab.id)}
                             onConnectionParamsChange={(params) => updateFormTabParams(formTab.id, params)}
                             onQuickConnectDirsChange={(dirs) => updateFormTabDirs(formTab.id, dirs)}
                             onTabLabelChange={(name) => updateFormTabLabel(formTab.id, name)}
@@ -538,6 +565,18 @@ export function IntroHub(props: IntroHubProps) {
                     </div>
                 ))}
             </div>
+
+            {tabClose.asking && (
+                <GuardedCloseConfirm
+                    key={tabClose.asking}
+                    kind={tabClose.kind}
+                    canAbort={false}
+                    saveState={tabClose.saveState}
+                    onSave={tabClose.save}
+                    onKeep={tabClose.keep}
+                    onConfirm={tabClose.discard}
+                />
+            )}
 
             {/* Export/Import Dialog */}
             {showExportImport && (

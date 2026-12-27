@@ -186,9 +186,39 @@ export function readEmptyDirAnswer(answer: unknown): { outcome: 'removed' } | { 
  * `/` separators (recursive sync) — the runner pre-creates parent dirs either
  * way.
  */
+/** A file as it was seen: no size means that there was none. */
+export interface SeenFile {
+    size: number | null;
+    modifiedMs: number | null;
+    /** A two-way sync takes the server's copy only because it is the newer one (`Compared::server_newer`). */
+    serverNewer?: boolean;
+    /** The compare found it spelled this way, relative to the root. Whether that is the same place only the disk knows: the native side asks it. */
+    foundAs?: string;
+}
+
+/** Starts the native error for a local file kept from its download: saved after the compare, or whole where the server's newer copy is only its beginning. */
+const LOCAL_CHANGED_MARKER = 'LOCAL_CHANGED:';
+const LOCAL_CHANGED_MESSAGE = 'The local file was kept: it was saved after the comparison, or the server copy is only its beginning. Compare again, and upload the file if the server copy is not whole.';
+const isLocalChanged = (error: unknown): boolean =>
+    String((error as { message?: string } | null)?.message ?? error).replace(/^Error: /, '').startsWith(LOCAL_CHANGED_MARKER);
+const localChangedError = (filePath: string): SyncErrorInfo => ({
+    kind: 'unknown', message: LOCAL_CHANGED_MESSAGE, retryable: false, file_path: filePath,
+});
+
+/** The native rule (`SeenLocal::is_still`): an empty place holds nothing to lose. */
+export const isStillAsSeen = (seen: SeenFile, now: SeenFile): boolean => {
+    if (now.size === null) return true;
+    if (seen.size !== now.size) return false;
+    if (seen.modifiedMs === null || now.modifiedMs === null) return true;
+    // The properties are read in whole seconds.
+    return Math.floor(seen.modifiedMs / 1000) === Math.floor(now.modifiedMs / 1000);
+};
+
 export interface SyncRunFile {
     /** Exact index entry this operation supersedes; retained across resume. */
     baselineKey?: string;
+    /** Observed active recovery fence token(s) matched by Compare (7Aa1RE). */
+    recoveryFenceTokens?: string[];
     relativePath: string;
     action: SyncRunAction;
     /** Source-side size in bytes (best-effort; 0 when unknown). */
@@ -202,6 +232,11 @@ export interface SyncRunFile {
      * archives regardless of this flag.
      */
     overwritesExisting?: boolean;
+    /**
+     * What the compare saw at the destination. On this computer, a file saved
+     * there since then is kept and the item fails. Absent: nothing is checked.
+     */
+    seenDestination?: SeenFile;
     /**
      * True for directory entries. Only meaningful for `delete-remote` /
      * `delete-local`: a directory skips the archive step and is removed only
@@ -262,6 +297,8 @@ export interface RemoteSyncConfig {
     transferBudget: number;
     /** Stored on the journal for resume bookkeeping. */
     direction: SyncDirection;
+    /** What the comparison left out. Stored on the journal for a resumed run, which has no comparison. */
+    leftOut?: string[];
     /** Optional bandwidth caps (KB/s, 0/undefined = unlimited) applied at start. */
     uploadLimitKbps?: number;
     downloadLimitKbps?: number;
@@ -430,6 +467,7 @@ export const filesFromJournal = (journal: SyncJournal): SyncRunFile[] =>
             relativePath: e.relative_path,
             ...(e.source_path ? { sourcePath: e.source_path } : {}),
             ...(e.baseline_key ? { baselineKey: e.baseline_key } : {}),
+            ...(e.recovery_fence_tokens?.length ? { recoveryFenceTokens: [...e.recovery_fence_tokens] } : {}),
             action: (e.action === 'upload' ? 'upload' : 'download') as SyncRunAction,
             size: e.action === 'upload' && (e.status === 'completed' || e.status === 'transferred')
                 ? (e.local_size ?? e.source_size ?? e.bytes_transferred ?? 0)
@@ -439,6 +477,7 @@ export const filesFromJournal = (journal: SyncJournal): SyncRunFile[] =>
                 : (e.source_mtime ?? null),
             expectedSha256: e.source_sha256 ?? null,
             overwritesExisting: e.overwrites_existing ?? (e.action === 'download'),
+            ...(e.seen_destination ? { seenDestination: e.seen_destination } : {}),
         }));
 
 /**
@@ -679,8 +718,20 @@ const runSync = async (
     const localRoot = normalizedSyncRoot(config.localRoot);
     const remoteRoot = normalizedSyncRoot(config.remoteRoot);
     const resumeEntries = new Map(deps.resumeJournal?.entries.map(entry => [entry.relative_path, entry] as const));
+    // Pass exact spellings to sync_intent_begin_cmd so independent Unicode
+    // twins never collide onto one intent row (7AaEWq), while keeping NFC
+    // fallback for legacy resume journals.
+    const intentExactKey = (entry: { baseline_key?: string | null; relative_path: string }) =>
+        entry.baseline_key ?? entry.relative_path;
     const intentKey = (entry: { baseline_key?: string | null; relative_path: string }) =>
-        (entry.baseline_key ?? entry.relative_path).normalize('NFC');
+        intentExactKey(entry).normalize('NFC');
+    // Own-property string lookup so root-level filenames like `constructor` or
+    // `toString` never read inherited `Object.prototype` functions (7Abf1l).
+    const ownIntentToken = (map: Record<string, string>, key: string): string | null => {
+        if (!Object.prototype.hasOwnProperty.call(map, key)) return null;
+        const value = map[key];
+        return typeof value === 'string' && value.length > 0 ? value : null;
+    };
     const observedIntents = await deps.invoke<Record<string,string> | undefined>('sync_intent_snapshot_cmd', {
         localPath: localRoot, remotePath: remoteRoot,
     }) ?? {};
@@ -709,7 +760,7 @@ const runSync = async (
             // vouches for, with or without EC: replaying it could overwrite an
             // edit made since. Only a new compare decides.
             || (entry.status === 'verify_failed' && entry.action === 'download')
-            || (entry.status !== 'completed' && (entry.intent_token ?? null) !== (observedIntents[intentKey(entry)] ?? null))
+            || (entry.status !== 'completed' && (entry.intent_token ?? null) !== (ownIntentToken(observedIntents, intentExactKey(entry)) ?? ownIntentToken(observedIntents, intentKey(entry))))
             || (entry.archive_state === 'archived' && (!entry.archive_receipt || !deps.resumeJournal?.backup_stamp))
             || (entry.status !== 'completed' && entry.action !== 'upload' && entry.action !== 'download')
             || (!!deps.resumeJournal?.backup_dir && entry.overwrites_existing == null))
@@ -863,6 +914,8 @@ const runSync = async (
                 if (targetError) return failed({ success: false, attempts: attempt, error: {
                     kind: 'unknown', message: errorText(targetError), retryable: false, file_path: filePath,
                 } });
+                // Nothing was written, and another attempt gets the same answer.
+                if (isLocalChanged(err)) return failed({ success: false, attempts: attempt, error: localChangedError(filePath) });
                 const rawMsg = (err as { toString?: () => string })?.toString?.()
                     || 'Unknown error';
                 const { info: errorInfo, classified } = await classifyRunError(invoke, rawMsg, filePath);
@@ -912,6 +965,7 @@ const runSync = async (
         side: 'local' | 'remote',
         dir: string,
         relativePath: string,
+        seen?: SeenFile,
     ): Promise<string | null | undefined> => {
         backupStamp ??= await invoke<string>('sync_backup_run_stamp');
         if (side === 'local' || config.isLocalLocal) {
@@ -920,6 +974,7 @@ const runSync = async (
                 dir,
                 stamp: backupStamp,
                 rel: relativePath,
+                ...(seen ? { seenLocal: seen } : {}),
             });
         }
         return invoke<string | null>('sync_backup_archive_remote', {
@@ -949,8 +1004,14 @@ const runSync = async (
         await saveRequiredCheckpoint();
         let kept: string | null | undefined;
         try {
-            kept = await archiveOne(side, backup.dir, relativePath);
+            kept = await archiveOne(side, backup.dir, relativePath, entry.seen_destination ?? undefined);
         } catch (e) {
+            if (isLocalChanged(e)) {
+                // Refused, and the file is in its place: nothing is left half done here.
+                entry.archive_state = previousReceipt ? 'archived' : null;
+                await saveRequiredCheckpoint();
+                throw e;
+            }
             throw new Error(`Backup failed for ${relativePath}: ${String(e)}`);
         }
         if (kept == null && previousReceipt) {
@@ -995,6 +1056,10 @@ const runSync = async (
             );
         }
     };
+    /** Whether the write can take the place of a file. One spelled in another way (`Foo.txt` for
+     *  `foo.txt`) is that file on Windows and on a Mac: the archive asks the disk, and where
+     *  nothing has the name there is nothing to keep. */
+    const mayReplace = (f: SyncRunFile): boolean => !!f.overwritesExisting || f.seenDestination?.foundAs != null;
     /** Best-effort removal of the `.aerocorrect` sidecar of a destination file. */
     const deleteRemoteSidecar = async (remoteFilePath: string): Promise<void> => {
         const sidecarPath = `${remoteFilePath}.aerocorrect`;
@@ -1008,7 +1073,7 @@ const runSync = async (
     /** Record a file refused before writing, by the backup step or for its name:
      *  its destination copy is untouched. */
     const failBackup = (item: SyncRunFile, journalEntry: SyncJournalEntry | undefined, e: unknown): void => {
-        const errInfo: SyncErrorInfo = {
+        const errInfo: SyncErrorInfo = isLocalChanged(e) ? localChangedError(item.relativePath) : {
             kind: 'disk_error',
             message: redactCredentials(withoutErrorTag((e as Error)?.message || String(e))),
             retryable: false,
@@ -1080,6 +1145,14 @@ const runSync = async (
         }).catch(() => undefined);
     }
 
+    /** Where a file is written or deleted, when that is on this computer. A
+     *  folder is removed only once it is empty, so nothing is asked of it. */
+    const localDestination = (f: SyncRunFile): string | null => {
+        if (f.isDir) return null;
+        if (f.action === 'download' || f.action === 'delete-local') return `${localBase}/${f.relativePath}`;
+        return config.isLocalLocal ? `${remoteBase}/${f.relativePath}` : null;
+    };
+
     // ── Build (or resume) the checkpoint journal ───────────────────────────
     const journal: SyncJournal = deps.resumeJournal ?? {
         id: makeId(),
@@ -1098,18 +1171,24 @@ const runSync = async (
         ec_max_file_size: errorCorrectionEnabled ? config.errorCorrection!.maxFileSize ?? null : null,
         remote_dirs: [...dirs.remote],
         local_dirs: [...dirs.local],
+        ...(config.leftOut?.length ? { left_out: [...config.leftOut] } : {}),
         direction: config.direction,
         retry_policy: config.retryPolicy,
         verify_policy: config.verifyPolicy,
         entries: files.map<SyncJournalEntry>((f) => ({
             relative_path: f.relativePath,
-            intent_token: observedIntents[(f.baselineKey ?? f.relativePath).normalize('NFC')] ?? null,
+            // Match exact own-property key only on a fresh run so an unrelated
+            // NFC twin's token or inherited Object.prototype property is never
+            // adopted (7Aa1Qx, 7Abf1l).
+            intent_token: ownIntentToken(observedIntents, f.baselineKey ?? f.relativePath),
+            ...(f.recoveryFenceTokens?.length ? { recovery_fence_tokens: [...f.recoveryFenceTokens] } : {}),
             overwrites_existing: f.overwritesExisting ?? false,
             source_size: f.size,
             source_mtime: f.mtime,
             source_sha256: f.expectedSha256 ?? null,
             source_path: f.sourcePath ?? null,
             ...(f.baselineKey != null ? { baseline_key: f.baselineKey } : {}),
+            ...(f.seenDestination && localDestination(f) ? { seen_destination: f.seenDestination } : {}),
             action: journalAction(f.action),
             status: 'pending',
             attempts: 0,
@@ -1136,12 +1215,35 @@ const runSync = async (
             'get_file_properties',
             { path },
         ).catch(() => undefined);
-        // get_file_properties formats UTC without the zone.
         return {
             size: typeof props?.size === 'number' ? props.size : null,
-            modified: props?.modified ? `${props.modified}Z` : null,
+            modified: props?.modified ?? null,
         };
     };
+    const readSeen = async (path: string): Promise<SeenFile> => {
+        const state = await readLocalState(path);
+        const ms = state.modified ? Date.parse(state.modified) : NaN;
+        return { size: state.size, modifiedMs: Number.isFinite(ms) ? ms : null };
+    };
+    // The backup moves the file away, and the transfer then finds nothing to
+    // keep: a file saved since the compare is recognised before that.
+    const keepSavedFile = async (f: SyncRunFile): Promise<void> => {
+        const path = localDestination(f);
+        if (!path || !f.seenDestination) return;
+        if (!isStillAsSeen(f.seenDestination, await readSeen(path))) throw new Error(`${LOCAL_CHANGED_MARKER} ${f.relativePath}`);
+    };
+    // A journal written before it kept what the compare saw: what is there as
+    // the resumed run starts may be replaced, a file saved from now on may
+    // not, neither by this run nor by one resumed after it.
+    if (deps.resumeJournal) {
+        for (const f of files) {
+            const path = localDestination(f);
+            const entry = resumeEntries.get(f.relativePath);
+            if (!path || f.seenDestination || entry?.status === 'completed' || entry?.status === 'transferred') continue;
+            f.seenDestination = await readSeen(path);
+            if (entry) entry.seen_destination = f.seenDestination;
+        }
+    }
     // What the index records for a completed transfer, kept in its journal
     // entry too: a run resumed from the journal reads nothing of the
     // transfers it skips, and takes this for them.
@@ -1158,12 +1260,26 @@ const runSync = async (
     const beginIntents = async (entries: SyncJournalEntry[]): Promise<void> => {
         try {
             const tokens = await invoke<string[]>('sync_intent_begin_cmd', {
-                localPath: localRoot, remotePath: remoteRoot, paths: entries.map(intentKey),
+                localPath: localRoot, remotePath: remoteRoot, paths: entries.map(intentExactKey),
             });
             if (!Array.isArray(tokens) || tokens.length !== entries.length || tokens.some(token => typeof token !== 'string' || !token)) {
                 throw new Error('Invalid durable sync intent response');
             }
-            entries.forEach((entry,index) => { entry.intent_token=tokens[index]; });
+            entries.forEach((entry, index) => {
+                // Preserve any previously owned legacy/recovery intent token
+                // (e.g. a resumed NFD retry that matched a legacy NFC fence)
+                // so publication conditionally retires that generation too
+                // without touching any independent NFC intent (7Aa1Qx, 7Abf1l).
+                const priorToken = entry.intent_token;
+                const nextToken = tokens[index];
+                if (typeof priorToken === 'string' && priorToken.length > 0 && priorToken !== nextToken) {
+                    const existing = entry.recovery_fence_tokens ?? [];
+                    if (!existing.includes(priorToken)) {
+                        entry.recovery_fence_tokens = [...existing, priorToken];
+                    }
+                }
+                entry.intent_token = nextToken;
+            });
         } catch (error) {
             checkpointError = new Error(`SYNC_RESUME_NEEDS_COMPARE: intent failed: ${errorText(error)}`);
             journal.resume_safe = false;
@@ -1297,8 +1413,9 @@ const runSync = async (
             const idx = journalEntryMap.get(f.relativePath);
             setStatus(f.relativePath, 'syncing');
             if (idx !== undefined) journal.entries[idx].status = 'in_progress';
-            if (config.versionedBackup && (f.overwritesExisting || deps.resumeJournal)) {
+            if (config.versionedBackup && (mayReplace(f) || deps.resumeJournal)) {
                 try {
+                    await keepSavedFile(f);
                     await archiveBeforeMutation(action === 'upload' ? 'remote' : 'local', f.relativePath, !f.overwritesExisting);
                 } catch (error) {
                     if (targetError || checkpointError) throw error;
@@ -1335,6 +1452,7 @@ const runSync = async (
                         remotePath: `${remoteBase}/${f.relativePath}`,
                         size: f.size,
                         modified: action === 'download' ? (f.mtime || null) : null,
+                        seenLocal: action === 'download' ? f.seenDestination : undefined,
                     })),
                     // The single-file timeout, per file: the bulk's own limit
                     // grows with its files. No race here: a timer in the page
@@ -1363,7 +1481,8 @@ const runSync = async (
         // A `failed` file may have reached the server, whatever the other
         // results say: the journal is unsafe to resume before the first
         // checkpoint below saves it, even when the run stops on a target change.
-        if (results?.some(result => result.status === 'failed')) journal.resume_safe = false;
+        // One kept for the user's own save was not written.
+        if (results?.some(result => result.status === 'failed' && !isLocalChanged(result.message))) journal.resume_safe = false;
         for (const [k, file] of send.entries()) {
             const result = results?.[k];
             const index = journalEntryMap.get(file.relativePath);
@@ -1401,6 +1520,9 @@ const runSync = async (
     /** The outcome of a file the bulk sent or failed, as the single-file path reports it. */
     const bulkOutcome = async (result: SyncBulkResult, filePath: string): Promise<TransferOutcome> => {
         if (result.status === 'completed') return { success: true, attempts: 1 };
+        if (result.status === 'failed' && isLocalChanged(result.message)) {
+            return { success: false, attempts: 1, error: localChangedError(filePath) };
+        }
         // A bulk `failed` file was handed to the native program and may have
         // reached the server: its journal row cannot say which. A resume must
         // not trust it as a plain failure, so a new compare decides.
@@ -1616,8 +1738,9 @@ const runSync = async (
                 callbacks.onProgress?.(completed, files.length);
                 continue;
             }
-            if (!sentByBulk && !preparedByBulk && config.versionedBackup && (item.overwritesExisting || deps.resumeJournal)) {
+            if (!sentByBulk && !preparedByBulk && config.versionedBackup && (mayReplace(item) || deps.resumeJournal)) {
                 try {
+                    await keepSavedFile(item);
                     await archiveBeforeMutation('remote', item.relativePath, !item.overwritesExisting);
                 } catch (e) {
                     if (checkpointError) { i--; continue; }
@@ -1632,7 +1755,7 @@ const runSync = async (
             let args: Record<string, unknown>;
             if (config.isLocalLocal) {
                 cmd = 'copy_local_file';
-                args = { from: localFilePath, to: remoteFilePath };
+                args = { from: localFilePath, to: remoteFilePath, seenLocal: item.seenDestination };
             } else if (config.isProvider) {
                 cmd = 'provider_upload_file';
                 args = { localPath: localFilePath, remotePath: remoteFilePath, useDelta: config.deltaSyncEnabled };
@@ -1712,8 +1835,9 @@ const runSync = async (
                 callbacks.onProgress?.(completed, files.length);
                 continue;
             }
-            if (!sentByBulk && !preparedByBulk && config.versionedBackup && (item.overwritesExisting || deps.resumeJournal)) {
+            if (!sentByBulk && !preparedByBulk && config.versionedBackup && (mayReplace(item) || deps.resumeJournal)) {
                 try {
+                    await keepSavedFile(item);
                     await archiveBeforeMutation('local', item.relativePath, !item.overwritesExisting);
                 } catch (e) {
                     if (checkpointError) { i--; continue; }
@@ -1723,18 +1847,19 @@ const runSync = async (
                     continue;
                 }
             }
+            const seenLocal = item.seenDestination;
             // GAP-10: a local-local download is a filesystem copy right → left.
             let cmd: string;
             let args: Record<string, unknown>;
             if (config.isLocalLocal) {
                 cmd = 'copy_local_file';
-                args = { from: remoteFilePath, to: localFilePath };
+                args = { from: remoteFilePath, to: localFilePath, seenLocal };
             } else if (config.isProvider) {
                 cmd = 'provider_download_file';
-                args = { remotePath: remoteFilePath, localPath: localFilePath, modified: item.mtime || undefined, useDelta: config.deltaSyncEnabled };
+                args = { remotePath: remoteFilePath, localPath: localFilePath, modified: item.mtime || undefined, useDelta: config.deltaSyncEnabled, seenLocal };
             } else {
                 cmd = 'download_file';
-                args = { params: { remote_path: remoteFilePath, local_path: localFilePath, modified: item.mtime || undefined, use_delta: config.deltaSyncEnabled } };
+                args = { params: { remote_path: remoteFilePath, local_path: localFilePath, modified: item.mtime || undefined, use_delta: config.deltaSyncEnabled, seen_local: seenLocal } };
             }
             const result = sentByBulk
                 ? await bulkOutcome(fromBulk, item.relativePath)
@@ -1909,11 +2034,12 @@ const runSync = async (
                 if (journalEntry) journalEntry.status = 'completed';
                 setStatus(item.relativePath, 'success');
             } else try {
+                const seen = item.seenDestination ? { seenLocal: item.seenDestination } : {};
                 if (item.action === 'delete-remote') {
                     if (config.isLocalLocal) {
                         // GAP-10: the "remote" side is a local directory,
                         // so the file goes through `delete_local_file`.
-                        await invoke('delete_local_file', { path: remoteFilePath });
+                        await invoke('delete_local_file', { path: remoteFilePath, ...seen });
                     } else if (config.isProvider) {
                         await invoke('provider_delete_file', { path: remoteFilePath });
                     } else {
@@ -1924,14 +2050,14 @@ const runSync = async (
                     // sidecar is excluded from comparison, so it is never its own action.
                     await deleteRemoteSidecar(remoteFilePath);
                 } else {
-                    await invoke('delete_local_file', { path: localFilePath });
+                    await invoke('delete_local_file', { path: localFilePath, ...seen });
                 }
                 deleted++;
                 didTransfer = true;
                 if (journalEntry) journalEntry.status = 'completed';
                 setStatus(item.relativePath, 'success');
             } catch (e) {
-                const errInfo: SyncErrorInfo = {
+                const errInfo: SyncErrorInfo = isLocalChanged(e) ? localChangedError(item.relativePath) : {
                     kind: 'permission_denied',
                     message: `Delete failed: ${item.relativePath} - ${redactCredentials(withoutErrorTag((e as { toString?: () => string })?.toString?.() || 'unknown'))}`,
                     retryable: false,
@@ -2156,7 +2282,18 @@ const runSync = async (
                 // another publisher removed after the read.
                 ...(existing?.read_seq != null ? { read_seq: existing.read_seq } : {}),
             };
-            await invoke('save_sync_index_cmd', { index, intentTokens: journal.entries.filter(entry => entry.status === 'completed' && entry.intent_token).map(entry => entry.intent_token!) });
+            // Forward observed recovery fence tokens ONLY for completed
+            // transfers (never for deletes; 7Abf1h).
+            const retireFenceTokens = Array.from(new Set(
+                journal.entries
+                    .filter(entry => entry.status === 'completed' && (entry.action === 'upload' || entry.action === 'download'))
+                    .flatMap(entry => entry.recovery_fence_tokens ?? []),
+            ));
+            await invoke('save_sync_index_cmd', {
+                index,
+                intentTokens: journal.entries.filter(entry => entry.status === 'completed' && entry.intent_token).map(entry => entry.intent_token!),
+                ...(retireFenceTokens.length > 0 ? { retireFenceTokens } : {}),
+            });
         } catch {
             // Index is an optimisation; never let it break the run. A target
             // change here left the baseline unpublished, so the report says so.
@@ -2175,7 +2312,8 @@ const runSync = async (
         let total_size = 0;
         for (const s of deps.deltaStats.values()) {
             files_using_delta += 1;
-            total_bytes_sent += s.bytes_sent;
+            // A download's data is what it received, an upload's what it sent.
+            total_bytes_sent += s.bytes_sent + (s.bytes_received ?? 0);
             total_size += s.total_size;
         }
         const average_speedup =

@@ -554,7 +554,7 @@ fn cyberduck_protocol(proto: &str, provider_id: Option<&str>) -> Option<&'static
         "ftps" => Some("ftps"),
         "webdav" => Some("davs"),
         "s3" => {
-            if provider_id == Some("backblaze-b2") {
+            if crate::bridge_shared::is_native_b2(proto, provider_id) {
                 Some("b2")
             } else {
                 Some("s3")
@@ -654,18 +654,24 @@ pub fn export_cyberduck(
             }
         }
 
-        let endpoint = match crate::bridge_shared::resolve_export_endpoint(
-            proto,
-            &server.host,
-            server.port,
-            &server.username,
-            server.options.as_ref(),
-            server.provider_id.as_deref(),
-        ) {
-            Ok(e) => e,
-            Err(reason) => {
-                outcome.skip(&server.name, reason);
-                continue;
+        // Native B2 talks to the B2 API host written below, so the profile
+        // needs no S3 endpoint.
+        let endpoint = if duck_proto == "b2" {
+            None
+        } else {
+            match crate::bridge_shared::resolve_export_endpoint(
+                proto,
+                &server.host,
+                server.port,
+                &server.username,
+                server.options.as_ref(),
+                server.provider_id.as_deref(),
+            ) {
+                Ok(e) => e,
+                Err(reason) => {
+                    outcome.skip(&server.name, reason);
+                    continue;
+                }
             }
         };
 
@@ -792,9 +798,15 @@ pub fn export_cyberduck(
             xml_escape(&hostname)
         ));
         body.push_str(&format!("\t<key>Port</key>\n\t<string>{}</string>\n", port));
+        // Same wire user as the rclone export: for Puter the account is in
+        // the Hostname/Path above and the bookmark's Username is `-token`.
+        let wire_user = crate::providers::types::puter_export_wire_user(
+            server.provider_id.as_deref(),
+            &server.username,
+        );
         body.push_str(&format!(
             "\t<key>Username</key>\n\t<string>{}</string>\n",
-            xml_escape(&server.username)
+            xml_escape(&wire_user)
         ));
         if let Some(p) = &path_value {
             body.push_str(&format!(

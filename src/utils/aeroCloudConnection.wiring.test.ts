@@ -2,13 +2,15 @@
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
 import { transformWithOxc } from 'vite';
+import { unlockCount, unlocksSettled } from './unlockCount';
 import app from '../App.tsx?raw';
 import { describe, expect, it, vi } from 'vitest';
 import { scpFallbackConnectParam } from './scpFallback';
 import { connectTlsMode, loadedCertificateCheck, loadedOption, loadedOptionOn, makeSafe, webdavConnectBasePath } from './profileSecurity';
 import { CONNECT_CANCELLED_MARKER, isConnectCancelledError } from './connectCancel';
 import { isSshProtocol } from '../types';
-import { AEROCLOUD_OPEN_SUPERSEDED } from './liveConnection';
+import { savedPasswordStaysInRust } from './savedCredentialConnect';
+import { AEROCLOUD_OPEN_SUPERSEDED, reusedForAeroCloud } from './liveConnection';
 import locationCases from '../shared/path-location-cases.json';
 import { LOCAL, REMOTE, fixture } from '../components/appTransfers.testkit';
 import { isDeletionCancelled } from './localTrash';
@@ -40,7 +42,7 @@ it('forwards the saved S3 SSE policy through the real AeroCloud connection build
     resolveProfileS3Location: () => ({ endpoint: 'https://s3.example.test', signingRegion: 'eu-west-1' }),
     cloudConfig: { remote_folder: '/backups' },
     cloudPassword: 'dummy-password',
-    cloudFilenApiKey: null,
+    cloudFilenApiKey: null, cloudPasswordStaysInRust: false,
     runConnect,
     scpFallbackConnectParam,
     connectTlsMode,
@@ -75,7 +77,7 @@ it('keeps an "SFTP only" profile on SFTP through the AeroCloud connection builde
       resolveProfileS3Location: () => ({ endpoint: null, signingRegion: 'us-east-1' }),
       cloudConfig: { remote_folder: '/' },
       cloudPassword: 'dummy-password',
-      cloudFilenApiKey: null,
+      cloudFilenApiKey: null, cloudPasswordStaysInRust: false,
       runConnect,
       scpFallbackConnectParam,
       connectTlsMode,
@@ -113,7 +115,7 @@ it('asks for the host key of an SCP or SFTP profile before it connects', async (
       resolveProfileS3Location: () => ({ endpoint: null, signingRegion: 'us-east-1' }),
       cloudConfig: { remote_folder: '/' },
       cloudPassword: 'dummy-password',
-      cloudFilenApiKey: null,
+      cloudFilenApiKey: null, cloudPasswordStaysInRust: false,
       runConnect,
       scpFallbackConnectParam,
       connectTlsMode,
@@ -155,9 +157,9 @@ it('forwards the effective scheme, S3 consent and preset id', async () => {
     const context = {
         confirmBackendConnection: () => undefined, remoteConnectPhaseVersionRef: { current: 0 }, phaseVersion: 0, invoke: async () => 0,
       isProvider: true, protocol,
-      cloudServer: { id: 'profile', providerId, host: 'dav.example.test', port: 80, username: 'user', options },
+      cloudServer: { id: 'profile', providerId, host: 'dav.example.test', port: 80, username: 'user', initialPath: '/photos', options },
       resolveProfileS3Location: () => ({ endpoint: options.endpoint ?? null, signingRegion: 'us-east-1' }),
-      cloudConfig: { remote_folder: '/' }, cloudPassword: 'secret', cloudFilenApiKey: null,
+      cloudConfig: { remote_folder: '/' }, cloudPassword: 'secret', cloudFilenApiKey: null, cloudPasswordStaysInRust: false,
       runConnect, scpFallbackConnectParam, connectTlsMode, webdavConnectBasePath, loadedCertificateCheck, loadedOption, loadedOptionOn,
       isSshProtocol, checkSftpHostKey: vi.fn(async () => true), CONNECT_CANCELLED_MARKER,
       AEROCLOUD_OPEN_SUPERSEDED, ownsPhase: () => true, supersedeOlderConnects: () => undefined,
@@ -167,6 +169,11 @@ it('forwards the effective scheme, S3 consent and preset id', async () => {
     return runConnect.mock.calls[0][1] as Record<string, unknown>;
   };
   expect(await connectWith('webdav', 'custom-webdav', { tls_mode: 'https' })).toMatchObject({ tls_mode: 'https', provider_id: 'custom-webdav' });
+  for (const anonymous of [true, false, 'true', 'false']) {
+    expect(await connectWith('webdav', 'jianguoyun', { anonymous })).toMatchObject({
+      anonymous: String(anonymous) === 'true', profile_start: '/photos', initial_path: '/',
+    });
+  }
   expect(await connectWith('s3', 'custom-s3', { allowCleartextEndpoint: true })).toMatchObject({ allow_cleartext_endpoint: true, provider_id: 'custom-s3' });
   expect(await connectWith('swift', 'blomp', {})).toMatchObject({ provider_id: 'blomp' });
   const reset = makeSafe({ host: 'dav.example.test', protocol: 'webdav', options: { webdavScheme: 'http' } }).profile;
@@ -389,7 +396,7 @@ async function cloudTabApp(overrides: Record<string, unknown> = {}) {
     invoke: vi.fn(async () => null),
     loadSavedServerProfiles: vi.fn(async () => [{ id: 'srv_a', name: 'nas', host: 'dav.example.test', port: 443, username: 'u', protocol: 'webdav', options: {} }]),
     selectAeroCloudProfile, openAeroCloudFolder, AEROCLOUD_OPEN_SUPERSEDED, isListingCancelled,
-    CONNECT_CANCELLED_MARKER, isConnectCancelledError, isSshProtocol, scpFallbackConnectParam,
+    CONNECT_CANCELLED_MARKER, isConnectCancelledError, isSshProtocol, scpFallbackConnectParam, savedPasswordStaysInRust,
     loadedCertificateCheck, loadedOption, loadedOptionOn,
     usesProviderApi: () => true,
     connectionViaLabel: () => 'WebDAV',
@@ -404,7 +411,7 @@ async function cloudTabApp(overrides: Record<string, unknown> = {}) {
     placeStartFolder: async (folder: string) => folder,
     normalizeProviderConnectionParams: (params: unknown) => params,
     isSameConnection: () => true,
-    mayReuseForAeroCloud: () => true,
+    mayReuseForAeroCloud: () => true, reusedForAeroCloud,
     liveSavedServerId: () => 'srv_a',
     remoteNavCounter: { current: 5 },
     remoteNavInFlightRef: { current: 0 },
@@ -465,7 +472,10 @@ it.each(['get_cloud_config', 'loadSavedServerProfiles', 'get_credential'])('open
     if (command === 'get_local_files') return [];
     return '';
   });
-  const profiles = [{ id: 'srv_a', name: 'nas', host: 'dav.example.test', port: 443, username: 'u', protocol: 'webdav', options: {} }];
+  // The credential read this case pends on only happens for a profile whose
+  // saved password the page still reads (`savedPasswordStaysInRust` false:
+  // InfiniCloud's discovery sends the password itself).
+  const profiles = [{ id: 'srv_a', name: 'nas', host: 'dav.example.test', port: 443, username: 'u', protocol: 'webdav', providerId: awaited === 'get_credential' ? 'infinicloud' : undefined, options: {} }];
   const loadSavedServerProfiles = vi.fn(async () => { if (awaited === 'loadSavedServerProfiles') switchToB(); return profiles; });
   const { handleCloudTabClick, given, spy } = await cloudTabApp({ invoke, loadSavedServerProfiles, ...refs });
   await handleCloudTabClick();
@@ -621,6 +631,60 @@ it('keeps a fresh AeroCloud connect disconnected until its folder has listed', a
   expect(spy('setIsConnected')).toHaveBeenLastCalledWith(true);
   expect(spy('setRemoteFiles')).toHaveBeenLastCalledWith(listing.files);
   expect(Math.max(...spy('setIsConnected').mock.invocationCallOrder)).toBeGreaterThan(Math.max(...spy('setRemoteFiles').mock.invocationCallOrder));
+});
+
+it('connects the AeroCloud profile with its saved credential staying in Rust', async () => {
+  // WebDAV is a provider protocol: `provider_connect` reads `server_srv_a`
+  // from the vault itself, so the page reads nothing and sends no password.
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'get_cloud_config') return CLOUD_CONFIG;
+    if (command === 'provider_change_dir' || command === 'provider_list_files') return { files: [], current_path: '/cloud' };
+    if (command === 'get_local_files') return [];
+    return '';
+  });
+  const runConnect = vi.fn(async () => undefined);
+  const { handleCloudTabClick } = await cloudTabApp({ invoke, runConnect, isConnected: false, activeSessionId: null });
+  await handleCloudTabClick();
+  expect(invoke.mock.calls.map(([command]) => command)).not.toContain('get_credential');
+  expect(runConnect).toHaveBeenCalledWith('provider_connect', expect.objectContaining({
+    profile_id: 'srv_a', password: '', use_saved_credential: true,
+  }));
+});
+
+it('keeps the live typed identity when an AeroCloud open reuses that connection', async () => {
+  // The connection on screen is a typed login B of the AeroCloud profile:
+  // the open reuses it (no new connect), so the params it installs must
+  // name password B and a page-held credential, not the saved profile's
+  // empty saved password. A saved-credential login (the control) installs
+  // the cloud params as built.
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'get_cloud_config') return CLOUD_CONFIG;
+    if (command === 'provider_change_dir' || command === 'provider_list_files') return { files: [], current_path: '/cloud' };
+    if (command === 'get_local_files') return [];
+    return 0;
+  });
+  const reuseWith = async (liveConnectionParams: Record<string, unknown>) => {
+    const runConnect = vi.fn(async () => undefined);
+    const opened = await cloudTabApp({
+      invoke, runConnect, backendServesTabOnScreen: () => true, liveConnectionParams,
+    });
+    await opened.handleCloudTabClick();
+    expect(runConnect).not.toHaveBeenCalled();
+    return opened.spy('setConnectionParams').mock.calls.map(([params]) => params as Record<string, unknown>);
+  };
+
+  const typed = await reuseWith({
+    server: 'dav.example.test', protocol: 'webdav', port: 443, username: 'u',
+    password: 'key-b', savedServerId: 'srv_a', useSavedCredential: false,
+  });
+  expect(typed.some(params => params.password === 'key-b' && params.useSavedCredential === false && params.savedServerId === 'srv_a')).toBe(true);
+  expect(typed.some(params => params.password === '' && params.useSavedCredential === true)).toBe(false);
+
+  const saved = await reuseWith({
+    server: 'dav.example.test', protocol: 'webdav', port: 443, username: 'u',
+    password: '', savedServerId: 'srv_a', useSavedCredential: true,
+  });
+  expect(saved.some(params => params.password === '' && params.useSavedCredential === true && params.savedServerId === 'srv_a')).toBe(true);
 });
 
 it('opens docs under the login folder from a kept session standing in /home/u/other', async () => {
@@ -829,7 +893,7 @@ async function appDelete() {
   const { code } = await transformWithOxc(source, 'delete.ts');
   const invoke = vi.fn(async (command: string) => command === 'provider_gui_target_epoch' ? 7 : undefined);
   const context: Record<string, unknown> = {
-    remoteActionGuard: () => () => {}, invoke, notify: { success: vi.fn(), error: vi.fn() }, t: (key: string) => key,
+    unlockCount, unlocksSettled, remoteActionGuard: () => () => {}, invoke, notify: { success: vi.fn(), error: vi.fn() }, t: (key: string) => key,
     liveConnectionParams: { protocol: 'webdav' }, gitHubRepoInfo: null, setGitHubCommitDialog: vi.fn(),
     humanLog: { logStart: () => 'log', logSuccess: vi.fn(), logError: vi.fn() },
     usesProviderApi: () => true, aeroVaultOverlaySession: null, confirmBeforeDelete: false,
@@ -986,8 +1050,8 @@ it('sends every legacy FTP path as a folder the tab means, never one the server 
   expect(calls).toEqual([
     'change_directory { path: savedPath }', // a saved session folder, only when it starts with '/'
     'change_directory { path: folder }', // the AeroCloud folder placed by the connection builder
-    'change_directory { path: legacyPath }', // the Up / navigation target, resolved below
-    'change_directory { path: newRemotePath }', // the sync base joined with a '/'-led tail
+    'change_directory { path: legacyPath, expectedGuiTarget: navTarget }', // the Up / navigation target, resolved below
+    'change_directory { path: newRemotePath, ...onTarget }', // the sync base joined with a '/'-led tail
     'create_remote_folder { path: syncNavDialog.targetPath, expectedGuiTarget }',
     'change_directory { path: syncNavDialog.targetPath, expectedGuiTarget }',
     'download_folder { params }', // remote_path from the listing entry

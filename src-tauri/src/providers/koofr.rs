@@ -95,7 +95,6 @@ impl KoofrConfig {
 
 #[derive(Debug, Deserialize)]
 struct KoofrUser {
-    #[allow(dead_code)]
     #[serde(default)]
     id: String,
     #[serde(rename = "firstName", default)]
@@ -334,6 +333,7 @@ pub struct KoofrProvider {
     space_total: i64,
     space_used: i64,
     account_email: Option<String>,
+    account_id: Option<String>,
     /// Multi-thread concurrent-Range download (rclone `--multi-thread-streams`).
     /// `1` = disabled (default). Set via `set_multi_thread_download`.
     multi_thread_streams: usize,
@@ -396,6 +396,7 @@ impl KoofrProvider {
             space_total: 0,
             space_used: 0,
             account_email: None,
+            account_id: None,
             download_time: Default::default(),
             expects_moved_source: false,
             multi_thread_streams: 1,
@@ -707,6 +708,22 @@ impl KoofrProvider {
 pub(crate) const KOOFR_TRASH_NOT_PURGED: &str =
     "Koofr keeps deleted items in its trash and AeroFTP cannot purge a single one there yet; empty it from Koofr to free the space";
 
+impl KoofrProvider {
+    fn apply_user(&mut self, user: &KoofrUser) {
+        self.account_id = (!user.id.trim().is_empty()).then(|| user.id.clone());
+        self.account_email = user.email.clone();
+    }
+
+    fn connected_account_id(&self) -> Option<&str> {
+        if !self.connected {
+            return None;
+        }
+        self.account_id
+            .as_deref()
+            .filter(|account_id| !account_id.trim().is_empty())
+    }
+}
+
 #[async_trait]
 impl StorageProvider for KoofrProvider {
     fn trash_left_unpurged(&self) -> Option<&'static str> {
@@ -729,7 +746,30 @@ impl StorageProvider for KoofrProvider {
         self.account_email.clone()
     }
 
+    fn sync_namespace_identity(&self) -> Option<String> {
+        let account_id = self.connected_account_id()?;
+        if self.mount_id.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!(["koofr", account_id, self.mount_id]).to_string())
+    }
+
+    fn endpoint_identity(&self) -> crate::transfer_dag::EndpointIdentity {
+        let mut endpoint = crate::transfer_dag::EndpointIdentity::new(
+            self.provider_type().to_string(),
+            self.display_name(),
+            self.account_email().unwrap_or_default(),
+        );
+        if let Some(account_id) = self.connected_account_id() {
+            endpoint.account = serde_json::json!(["koofr", account_id]).to_string();
+        }
+        endpoint
+    }
+
     async fn connect(&mut self) -> Result<(), ProviderError> {
+        self.connected = false;
+        self.account_id = None;
+        self.account_email = None;
         koofr_log("Connecting");
 
         // 1. Verify credentials by fetching user info
@@ -750,7 +790,6 @@ impl StorageProvider for KoofrProvider {
             ))
         })?;
 
-        self.account_email = user.email.clone();
         koofr_log(&format!(
             "Authenticated as {} {}",
             mask_credential(user.first_name.as_deref().unwrap_or("")),
@@ -838,30 +877,21 @@ impl StorageProvider for KoofrProvider {
             self.space_total as f64 / 1_073_741_824.0
         ));
 
-        // 3. Navigate to initial path if specified
         self.current_path = "/".into();
-        if let Some(ref initial) = self.config.initial_path {
-            let normalized = Self::normalize_path(initial);
-            if !normalized.is_empty() && normalized != "/" {
-                // Verify path exists
-                let url = format!(
-                    "{}/mounts/{}/files/info?path={}",
-                    self.api_base(),
-                    self.mount_id,
-                    urlencoding::encode(&normalized)
-                );
-                match self.get(&url).await {
-                    Ok(resp) if resp.status().is_success() => {
-                        self.current_path = normalized;
-                    }
-                    _ => {
-                        koofr_log(&format!("Initial path '{}' not found, using root", initial));
-                    }
+        self.apply_user(&user);
+        self.connected = true;
+
+        // 3. Open the start folder, or do not connect
+        if let Some(initial) = self.config.initial_path.clone() {
+            let folder = Self::normalize_path(&initial);
+            if !folder.is_empty() && folder != "/" {
+                if let Err(error) = self.cd(&folder).await {
+                    let _ = self.disconnect().await;
+                    return Err(super::start_folder_error(&folder, error));
                 }
             }
         }
 
-        self.connected = true;
         koofr_log("Connected successfully");
         Ok(())
     }
@@ -870,6 +900,8 @@ impl StorageProvider for KoofrProvider {
         self.connected = false;
         self.mount_id.clear();
         self.current_path = "/".into();
+        self.account_id = None;
+        self.account_email = None;
         koofr_log("Disconnected");
         Ok(())
     }
@@ -2329,6 +2361,202 @@ pub async fn koofr_empty_trash(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn identity_test_provider() -> KoofrProvider {
+        KoofrProvider::new(KoofrConfig {
+            email: "shared@example.test".to_string(),
+            password: secrecy::SecretString::from("pass".to_string()),
+            initial_path: None,
+        })
+    }
+
+    fn connect_account_for_test(provider: &mut KoofrProvider, account_id: &str) {
+        provider.connected = true;
+        provider.mount_id = "mount-a".into();
+        let user: KoofrUser = serde_json::from_value(serde_json::json!({
+            "id": account_id,
+            "email": "shared@example.test"
+        }))
+        .unwrap();
+        provider.apply_user(&user);
+    }
+
+    #[tokio::test]
+    async fn koofr_identity_uses_user_id_not_email() {
+        let mut provider = identity_test_provider();
+        assert!(provider.sync_namespace_identity().is_none());
+
+        connect_account_for_test(&mut provider, "user-a");
+        let stable = serde_json::json!(["koofr", "user-a", "mount-a"]).to_string();
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+        assert!(!stable.contains("shared@example.test"));
+
+        connect_account_for_test(&mut provider, "user-a");
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+        provider.account_email = Some("renamed@example.test".to_string());
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+
+        let budget = provider.endpoint_identity();
+        provider.mount_id = "mount-b".into();
+        assert_ne!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+        assert_eq!(provider.endpoint_identity(), budget);
+        provider.mount_id = "mount-a".into();
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+
+        connect_account_for_test(&mut provider, "user-b");
+        assert_ne!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(stable.as_str())
+        );
+
+        let user: KoofrUser = serde_json::from_value(serde_json::json!({
+            "email": "fallback@example.test"
+        }))
+        .unwrap();
+        provider.apply_user(&user);
+        assert!(provider.sync_namespace_identity().is_none());
+
+        provider.disconnect().await.unwrap();
+        assert!(provider.account_id.is_none());
+        assert!(provider.account_email.is_none());
+        assert!(provider.sync_namespace_identity().is_none());
+    }
+
+    #[tokio::test]
+    async fn koofr_failed_reconnect_clears_identity_and_retry_uses_new_account() {
+        use axum::response::IntoResponse;
+        use std::sync::{Arc, Mutex};
+        let stage = Arc::new(Mutex::new(1usize));
+        let current = stage.clone();
+        let app = axum::Router::new().fallback(axum::routing::get(move |uri: axum::http::Uri| {
+            let current = current.clone();
+            async move {
+                let stage = *current.lock().unwrap();
+                match (uri.path(), stage) {
+                    ("/user", 1) => (
+                        axum::http::StatusCode::OK,
+                        r#"{"id":"user-a","email":"shared@example.test"}"#,
+                    )
+                        .into_response(),
+                    ("/user", _) => (
+                        axum::http::StatusCode::OK,
+                        r#"{"id":"user-b","email":"shared@example.test"}"#,
+                    )
+                        .into_response(),
+                    ("/mounts", 2) => {
+                        (axum::http::StatusCode::UNAUTHORIZED, "expired").into_response()
+                    }
+                    ("/mounts", _) => (
+                        axum::http::StatusCode::OK,
+                        r#"[{"id":"m","name":"Main","isPrimary":true,"online":true}]"#,
+                    )
+                        .into_response(),
+                    ("/mounts/m", _) => (
+                        axum::http::StatusCode::OK,
+                        r#"{"id":"m","name":"Main","isPrimary":true,"online":true}"#,
+                    )
+                        .into_response(),
+                    _ => (axum::http::StatusCode::NOT_FOUND, "unexpected").into_response(),
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut provider = identity_test_provider();
+        provider.api_base_override = Some(origin);
+
+        provider.connect().await.unwrap();
+        assert!(provider.sync_namespace_identity().is_some());
+        *stage.lock().unwrap() = 2;
+        assert!(provider.connect().await.is_err());
+        assert!(!provider.is_connected());
+        assert!(provider.account_email().is_none());
+        assert!(provider.sync_namespace_identity().is_none());
+        assert!(provider.endpoint_identity().account.is_empty());
+
+        *stage.lock().unwrap() = 3;
+        provider.connect().await.unwrap();
+        server.abort();
+        assert_eq!(
+            provider.sync_namespace_identity().as_deref(),
+            Some(
+                serde_json::json!(["koofr", "user-b", "m"])
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            provider.account_email().as_deref(),
+            Some("shared@example.test")
+        );
+    }
+
+    /// Requested 265: a start folder that is missing, or is a file, connected
+    /// at the root without a word, and the next write went there.
+    #[tokio::test]
+    async fn a_start_folder_that_does_not_open_refuses_the_connect() {
+        let app =
+            axum::Router::new().fallback(axum::routing::get(|uri: axum::http::Uri| async move {
+                let asked = uri.query().unwrap_or_default().to_string();
+                let (status, body) = match uri.path() {
+                    "/user" => (200, r#"{"id":"user-a","email":"shared@example.test"}"#),
+                    "/mounts" => (
+                        200,
+                        r#"[{"id":"m","name":"Main","isPrimary":true,"online":true}]"#,
+                    ),
+                    "/mounts/m" => (
+                        200,
+                        r#"{"id":"m","name":"Main","isPrimary":true,"online":true}"#,
+                    ),
+                    "/mounts/m/files/info" if asked == "path=%2Ftarget" => {
+                        (200, r#"{"name":"target","type":"dir"}"#)
+                    }
+                    "/mounts/m/files/info" if asked == "path=%2Fnotes.txt" => {
+                        (200, r#"{"name":"notes.txt","type":"file","size":3}"#)
+                    }
+                    _ => (
+                        404,
+                        r#"{"error":{"code":"NotFound","message":"File not found"}}"#,
+                    ),
+                };
+                (axum::http::StatusCode::from_u16(status).unwrap(), body)
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        let mut provider = identity_test_provider();
+        provider.api_base_override = Some(origin);
+
+        provider.config.initial_path = Some("/target".into());
+        let opened = provider.connect().await;
+        assert!(opened.is_ok(), "setup, a folder that is there: {opened:?}");
+        assert_eq!(provider.current_path, "/target", "setup");
+
+        for folder in ["/missing", "/notes.txt"] {
+            provider.config.initial_path = Some(folder.into());
+            let outcome = provider.connect().await;
+            super::super::assert_start_folder_refused(&outcome, &provider, folder);
+            assert!(provider.account_email().is_none(), "{folder}");
+        }
+    }
+
     /// Koofr lists only past versions, oldest first; the versions dialog
     /// reads row 0 as the current one, so the file comes first.
     #[test]
@@ -2388,8 +2616,6 @@ mod tests {
             ProviderError::NotFound(_)
         ));
     }
-
-    use super::*;
 
     /// A byte cut inside a multibyte character panics: masking must cut on a
     /// character boundary (an email or a name is not always ASCII).

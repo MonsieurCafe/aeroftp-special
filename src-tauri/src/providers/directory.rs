@@ -112,6 +112,9 @@ pub struct DirectoryProvider {
     identity: DirectoryIdentity,
     display_name: String,
     cwd: String,
+    /// Which volume an existing path is on. A test puts its own here, since it
+    /// cannot mount one.
+    volume_of: fn(&Path) -> Option<String>,
 }
 
 // Kept separate so metadata failures after path resolution can be injected
@@ -133,6 +136,7 @@ impl DirectoryProvider {
             identity: DirectoryIdentity::Mtp { device_id },
             display_name,
             cwd: "/".to_string(),
+            volume_of: crate::providers::volume_id::volume_id,
         }
     }
 
@@ -146,6 +150,29 @@ impl DirectoryProvider {
             identity: DirectoryIdentity::Local,
             display_name,
             cwd: "/".to_string(),
+            volume_of: crate::providers::volume_id::volume_id,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_volume_of(mut self, volume_of: fn(&Path) -> Option<String>) -> Self {
+        self.volume_of = volume_of;
+        self
+    }
+
+    /// The volume the file at `path` is on, or will be: the one of its nearest
+    /// folder that exists, which can be mounted anywhere below the root.
+    fn volume_holding(&self, path: &str) -> Option<String> {
+        let mut vpath = self.virtual_path(path).ok()?;
+        loop {
+            match self.resolve_existing(&vpath) {
+                Ok(real) => return (self.volume_of)(&real),
+                Err(ProviderError::NotFound(_)) if vpath != "/" => {
+                    let parent = vpath.rfind('/').filter(|at| *at > 0).unwrap_or(1);
+                    vpath.truncate(parent);
+                }
+                Err(_) => return None,
+            }
         }
     }
 
@@ -612,7 +639,6 @@ impl StorageProvider for DirectoryProvider {
         local_path: &str,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let vpath = self.virtual_path(remote_path)?;
         let src = self.resolve_existing(&vpath)?;
         let meta = tokio::fs::metadata(&src)
@@ -623,8 +649,8 @@ impl StorageProvider for DirectoryProvider {
                 "{vpath} is a directory"
             )));
         }
-        // Opening the destination below truncates it. A full restart must
-        // not truncate its own source through the same path or an alias.
+        // In place, opening the destination below truncates it. A full restart
+        // must not truncate its own source through the same path or an alias.
         if let Ok(occupant) = std::fs::metadata(local_path) {
             #[cfg(windows)]
             let same = {
@@ -640,38 +666,8 @@ impl StorageProvider for DirectoryProvider {
             }
         }
         let total = meta.len();
-        let mut reader = self.open_contained(&vpath, &src).await?;
-        if let Some(parent) = Path::new(local_path).parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(ProviderError::IoError)?;
-            }
-        }
-        let mut writer = tokio::fs::File::create(local_path)
-            .await
-            .map_err(ProviderError::IoError)?;
-        let mut buf = vec![0u8; 1024 * 1024];
-        let mut done: u64 = 0;
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .await
-                .map_err(ProviderError::IoError)?;
-            if n == 0 {
-                break;
-            }
-            writer
-                .write_all(&buf[..n])
-                .await
-                .map_err(ProviderError::IoError)?;
-            done += n as u64;
-            if let Some(ref cb) = on_progress {
-                cb(done, total);
-            }
-        }
-        writer.flush().await.map_err(ProviderError::IoError)?;
-        Ok(())
+        let reader = self.open_contained(&vpath, &src).await?;
+        crate::providers::atomic_write::write_from(reader, local_path, total, on_progress).await
     }
 
     async fn download_to_bytes(&mut self, remote_path: &str) -> Result<Vec<u8>, ProviderError> {
@@ -1186,9 +1182,35 @@ impl StorageProvider for DirectoryProvider {
         self.is_local()
     }
 
+    fn local_upload_lock_path(&self, path: &str) -> Option<String> {
+        if !self.is_local() {
+            return None;
+        }
+        let vpath = self.virtual_path(path).ok()?;
+        let real = self
+            .resolve_existing(&vpath)
+            .or_else(|_| self.resolve_for_create(&vpath))
+            .or_else(|_| self.fs_path(&vpath))
+            .ok()?;
+        Some(format!("{real:?}"))
+    }
+
+    fn resume_target(&self, remote_path: &str) -> Option<crate::transfer_dag::EndpointIdentity> {
+        // Debug, not `display`: a root that is not UTF-8 keeps its own name.
+        let root = self.root.as_ref().filter(|_| self.is_local())?;
+        Some(crate::transfer_dag::EndpointIdentity {
+            protocol: "local".to_string(),
+            host: format!("{root:?}"),
+            // Another drive mounted at the same path is another target.
+            account: self.volume_holding(remote_path)?,
+        })
+    }
+
     /// Append the file from `offset` to the local copy, which must hold
     /// exactly `offset` bytes: a shorter or longer one is not the beginning
-    /// of this file, and appending to it would build a wrong file silently.
+    /// of this file, and appending to it would build a wrong file silently. Out
+    /// of place the local copy is a finished file, never a part, whatever its
+    /// length: the whole file is downloaded.
     async fn resume_download(
         &mut self,
         remote_path: &str,
@@ -1197,6 +1219,9 @@ impl StorageProvider for DirectoryProvider {
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
         self.local_only("resume_download")?;
+        if !crate::providers::atomic_write::inplace_active() {
+            return self.download(remote_path, local_path, on_progress).await;
+        }
         let (vpath, src) = self.resolve_file(remote_path)?;
         // Read from the file that was opened and checked (deep-scan 50).
         let reader = self.open_contained(&vpath, &src).await?;
@@ -1211,18 +1236,16 @@ impl StorageProvider for DirectoryProvider {
 
     /// Append the local file from `offset` to the stored one, which must hold
     /// exactly `offset` bytes, for the same reason.
-    async fn resume_upload(
+    async fn append_tail(
         &mut self,
-        local_path: &str,
+        source: std::fs::File,
         remote_path: &str,
         offset: u64,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
-        self.local_only("resume_upload")?;
+        self.local_only("append_tail")?;
         let (vpath, dest) = self.resolve_file(remote_path)?;
-        let reader = tokio::fs::File::open(local_path)
-            .await
-            .map_err(ProviderError::IoError)?;
+        let reader = tokio::fs::File::from_std(source);
         // Appended through the file that was opened and checked: a link
         // swapped in at the name or above it is refused (deep-scan 51).
         let mut append = tokio::fs::OpenOptions::new();
@@ -1388,6 +1411,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("pipe");
         let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: c_path is a CString built from the tempdir fifo path, NUL-terminated and alive for the call; 0o644 is a plain mode value.
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) }, 0);
         std::fs::write(dir.path().join("file.txt"), b"abc").unwrap();
         let mut provider = super::DirectoryProvider::local(dir.path().to_path_buf());
@@ -1578,6 +1602,7 @@ mod tests {
     #[tokio::test]
     async fn probe_contract_directory_cannot_hide_an_unreadable_item() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root the mode 0400 directory stays readable, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
@@ -2502,6 +2527,69 @@ mod tests {
         assert_eq!(std::fs::read(&source).unwrap(), b"precious");
     }
 
+    /// A download stages under names next to its destination, and clears what an
+    /// earlier one left there: a source with one of those names is refused before
+    /// anything is touched, by its name and through a link that leads to it. The
+    /// other names of the family are not cleared here, and such a source is copied.
+    #[tokio::test]
+    async fn a_download_never_clears_its_own_source_as_a_leftover() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut provider = local(dir.path()).await;
+        let destination = dir.path().join("report");
+        for (suffix, cleared) in [
+            (".aerosrctmp", true),
+            (".aerotmp", true),
+            (".aeroardtmp", false),
+            (".aerosegtmp", false),
+        ] {
+            let source = dir.path().join(format!("report{suffix}"));
+            std::fs::write(&source, b"precious").unwrap();
+            #[allow(unused_mut)]
+            let mut names = vec![format!("/report{suffix}")];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&source, dir.path().join("alias")).unwrap();
+                names.push("/alias".to_string());
+            }
+            for name in &names {
+                for resumed in [false, true] {
+                    std::fs::write(&destination, b"old").unwrap();
+                    let to = destination.to_str().unwrap();
+                    let result = if resumed {
+                        provider.resume_download(name, to, 3, None).await
+                    } else {
+                        provider.download(name, to, None).await
+                    };
+                    let what = format!("{name}, resumed {resumed}: {result:?}");
+                    assert_eq!(
+                        std::fs::read(&source).ok().as_deref(),
+                        Some(&b"precious"[..]),
+                        "{what}"
+                    );
+                    let refused = matches!(result, Err(ProviderError::InvalidPath(_)));
+                    assert_eq!(refused, cleared, "{what}");
+                    let expected: &[u8] = if cleared { b"old" } else { b"precious" };
+                    assert_eq!(std::fs::read(&destination).unwrap(), expected, "{what}");
+                }
+            }
+            #[cfg(unix)]
+            std::fs::remove_file(dir.path().join("alias")).unwrap();
+            std::fs::remove_file(&source).unwrap();
+        }
+        // A leftover next to the copy of another file goes, as before.
+        std::fs::write(dir.path().join("data.bin"), b"fresh").unwrap();
+        for suffix in [".aerotmp", ".aerosrctmp"] {
+            std::fs::write(dir.path().join(format!("report{suffix}")), b"stale").unwrap();
+        }
+        provider
+            .download("/data.bin", destination.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"fresh");
+        assert!(!dir.path().join("report.aerotmp").exists());
+        assert!(!dir.path().join("report.aerosrctmp").exists());
+    }
+
     /// A local folder answers the digest the caller names by reading the
     /// file; an algorithm it does not compute is absent, and a phone offers
     /// none (each byte would cross USB).
@@ -2604,9 +2692,11 @@ mod tests {
         assert!(staged.is_empty(), "{staged:?}");
     }
 
-    /// A transfer resumes from the byte the partial copy holds, in either
-    /// direction; a partial copy of another length is refused and left as it
-    /// was, since appending to it would build a wrong file without a word.
+    /// An upload resumes from the byte the partial copy holds; a partial copy of
+    /// another length is refused and left as it was, since appending to it would
+    /// build a wrong file without a word. A download out of place has no partial
+    /// copy at the final name: the file there is a finished one, also when it has
+    /// the length asked for, and is replaced whole.
     #[tokio::test]
     async fn a_local_directory_resumes_from_the_bytes_already_held() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2615,22 +2705,14 @@ mod tests {
         let mut p = local(dir.path()).await;
         assert!(p.supports_resume() && p.supports_resume_upload_append());
 
-        let part = work.path().join("f.part");
-        std::fs::write(&part, b"0123").unwrap();
-        p.resume_download("/f.bin", part.to_str().unwrap(), 4, None)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&part).unwrap(), b"0123456789");
-
-        std::fs::write(&part, b"01").unwrap();
-        let wrong = p
-            .resume_download("/f.bin", part.to_str().unwrap(), 4, None)
-            .await;
-        assert!(
-            matches!(wrong, Err(ProviderError::TransferFailed(_))),
-            "{wrong:?}"
-        );
-        assert_eq!(std::fs::read(&part).unwrap(), b"01");
+        let there = work.path().join("f.bin");
+        for held in ["0123", "mine", "01"] {
+            std::fs::write(&there, held).unwrap();
+            p.resume_download("/f.bin", there.to_str().unwrap(), 4, None)
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(&there).unwrap(), b"0123456789", "{held}");
+        }
 
         std::fs::write(dir.path().join("up.bin"), b"abc").unwrap();
         let src = work.path().join("up.bin");
@@ -2639,6 +2721,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(dir.path().join("up.bin")).unwrap(), b"abcdef");
+        std::fs::write(dir.path().join("up.bin"), b"ab").unwrap();
+        let wrong = p
+            .resume_upload(src.to_str().unwrap(), "/up.bin", 3, None)
+            .await;
+        assert!(
+            matches!(wrong, Err(ProviderError::TransferFailed(_))),
+            "{wrong:?}"
+        );
+        assert_eq!(std::fs::read(dir.path().join("up.bin")).unwrap(), b"ab");
 
         let caps = p.transfer_capabilities();
         assert!(caps.resume_download.is_available() && caps.resume_upload.is_available());

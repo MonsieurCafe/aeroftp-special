@@ -29,14 +29,19 @@ pub mod box_provider;
 pub mod bulk;
 pub mod checksum_matrix;
 pub mod cloudinary;
+pub(crate) mod commit_message;
 pub mod content_check;
+pub mod copy_stop;
 pub mod directory;
+pub mod dosya;
 pub mod drime_cloud;
 pub mod dropbox;
 pub mod filelu;
 pub mod filen;
 pub mod fourshared;
 pub mod ftp;
+#[cfg(test)]
+mod ftp_folder_copy_tests;
 pub mod ftp_listing;
 pub mod ftp_site;
 pub mod ftp_site_template;
@@ -77,14 +82,18 @@ pub mod s3;
 pub(crate) mod s3_delta;
 pub mod s3_delta_baseline;
 pub mod s3_delta_plan;
+pub(crate) mod s3_vendor_limits;
 pub mod scp;
+pub mod seen_local;
 pub mod served_file;
+pub mod server_copy_progress;
 pub mod sftp;
 #[cfg(test)]
 mod share_link_capability_guard;
 pub mod shell_quote;
 pub mod sts;
 pub mod swift;
+pub(crate) mod temp_reservation;
 pub mod totp_helper;
 pub mod tpslimit;
 pub mod twake;
@@ -95,6 +104,7 @@ pub mod upload_source;
 pub mod uploadcare;
 #[cfg(test)]
 mod url_text_guard;
+pub mod volume_id;
 pub mod webdav;
 pub mod xml_text;
 pub mod yandex_disk;
@@ -128,12 +138,14 @@ pub(crate) use proton_sign_in_hint;
 /// [`proton_sign_in_hint!`] for texts built at run time.
 pub const PROTON_SIGN_IN_HINT: &str = proton_sign_in_hint!();
 
+pub use server_copy_progress::{NoopServerCopyObserver, ServerCopyJob, ServerCopyObserver};
 pub use types::*;
 // GAP-A01: retry infrastructure ready: integration into providers deferred to v2.5.0
 pub use azure::AzureProvider;
 pub use b2::B2Provider;
 pub use box_provider::BoxProvider;
 pub use cloudinary::CloudinaryProvider;
+pub use dosya::DosyaProvider;
 pub use drime_cloud::DrimeCloudProvider;
 pub use dropbox::DropboxProvider;
 pub use filelu::FileLuProvider;
@@ -154,7 +166,7 @@ pub use internxt::InternxtProvider;
 pub use jottacloud::JottacloudProvider;
 pub use kdrive::KDriveProvider;
 pub use koofr::KoofrProvider;
-pub use mega::{MegaCmdProvider, MegaProvider};
+pub use mega::MegaCmdProvider;
 pub use mega_native::MegaNativeProvider;
 pub use mtp::{
     fingerprint_equal, list_mtp_devices, match_live_device_id, mtp_device_fingerprint, MtpProvider,
@@ -430,7 +442,9 @@ impl VersionListingBudget {
 /// A version listing answer as text, read up to [`VERSION_LISTING_MAX_BYTES`].
 pub async fn version_listing_text(resp: reqwest::Response) -> Result<String, ProviderError> {
     version_listing_text_with(resp, |e| {
-        http_send_error(e, |e| ProviderError::TransferFailed(e.to_string()))
+        http_send_error(e, |e| {
+            ProviderError::TransferFailed(e.without_url().to_string())
+        })
     })
     .await
 }
@@ -606,7 +620,8 @@ async fn stage_version_body_in(
         .map_err(ProviderError::IoError)?;
     let mut written: u64 = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| ProviderError::TransferFailed(format!("{what}: {e}")))?;
+        let chunk = chunk
+            .map_err(|e| ProviderError::TransferFailed(format!("{what}: {}", e.without_url())))?;
         atomic
             .write_all(&chunk)
             .await
@@ -834,6 +849,91 @@ mod version_class_guards {
             );
         }
     }
+
+    /// No provider writes a download over the file it replaces: a write that
+    /// fails half way would lose the file that was there. Every production
+    /// line that creates or truncates a whole file by path is listed here with
+    /// what it writes to, and a new one goes through
+    /// [`atomic_write::write_whole`] or [`atomic_write::AtomicFile`].
+    #[test]
+    fn no_provider_writes_a_download_in_place() {
+        const OWN_FILES: [(&str, &str, &str); 9] = [
+            ("google_drive.rs", "restore_version", "its private temp"),
+            ("mtp/backend.rs", "get_object", "the provider's partial"),
+            (
+                "mtp/windows_wpd.rs",
+                "copy_stream_to_file",
+                "the provider's partial",
+            ),
+            ("multi_thread.rs", "create_segmented_temp", "the temp"),
+            ("multi_thread.rs", "temp_for_tests", "a temp, in tests only"),
+            ("proton.rs", "stage_local_as_dest_in", "an upload's staging"),
+            ("proton_native/client.rs", "client_uid_in", "a setting"),
+            ("proton_native/provider.rs", "download", "its partial"),
+            ("seen_local.rs", "create", "the file, with `--inplace`"),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/providers");
+        let mut folders = vec![root.clone()];
+        let mut found = std::collections::BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let file = path.strip_prefix(&root).unwrap().to_string_lossy();
+                let file = file.replace('\\', "/");
+                if !file.ends_with(".rs")
+                    || file.ends_with("_tests.rs")
+                    || file == "atomic_write.rs"
+                {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let (mut test_module, mut gated, mut function) = (false, false, "");
+                for line in source.lines() {
+                    if test_module {
+                        // rustfmt closes a top-level module at the margin.
+                        test_module = line != "}";
+                        continue;
+                    }
+                    if line.starts_with("#[cfg(") && line.contains("test") {
+                        gated = true;
+                        continue;
+                    }
+                    if !line.is_empty() && !line.starts_with('#') {
+                        test_module = gated && line.contains("mod ") && line.ends_with('{');
+                        gated = false;
+                    }
+                    let code = line.trim_start();
+                    if test_module || code.starts_with("//") {
+                        continue;
+                    }
+                    if let Some((_, name)) = code.split_once("fn ") {
+                        function = name.split(['(', '<']).next().unwrap_or(name);
+                    }
+                    if [
+                        "fs::write(",
+                        "File::create(",
+                        "fs::copy(",
+                        ".truncate(true)",
+                    ]
+                    .iter()
+                    .any(|call| code.contains(call))
+                    {
+                        found.insert((file.clone(), function.to_string()));
+                    }
+                }
+            }
+        }
+        let allowed: std::collections::BTreeSet<_> = OWN_FILES
+            .iter()
+            .map(|(file, function, _)| (file.to_string(), function.to_string()))
+            .collect();
+        assert_eq!(found, allowed, "a provider writes a whole file in place");
+    }
+
     /// A restore is sent only after its version listing was read: only S3
     /// and B2 (list right apart from the copy right) may go on without it.
     #[test]
@@ -1256,7 +1356,7 @@ pub(crate) fn listed_as(row: &FileVersion, version_id: &str) -> bool {
 /// its outcome could not be confirmed: the operation may already be done,
 /// so nothing may send it again on its own (an auth-shaped text inside the
 /// error, from the read that checks it, is no proof the server refused it).
-pub(crate) const APPLIED_UNCONFIRMED: &str = "Applied, not confirmed:";
+pub const APPLIED_UNCONFIRMED: &str = "Applied, not confirmed:";
 
 /// An error of an operation the server may already have applied
 /// ([`APPLIED_UNCONFIRMED`]).
@@ -1318,7 +1418,7 @@ pub(crate) fn sent_change_unconfirmed(e: ProviderError, what: &str) -> ProviderE
 }
 
 /// Whether `error` is one of [`applied_unconfirmed`]: never retried.
-pub(crate) fn was_applied(error: &ProviderError) -> bool {
+pub fn was_applied(error: &ProviderError) -> bool {
     matches!(error, ProviderError::TransferFailed(m) if m.starts_with(APPLIED_UNCONFIRMED))
 }
 
@@ -1929,7 +2029,9 @@ pub async fn response_bytes_with_limit(
     limit: u64,
 ) -> Result<Vec<u8>, ProviderError> {
     body_bytes_with_limit(resp, limit, |e| {
-        http_send_error(e, |e| ProviderError::TransferFailed(e.to_string()))
+        http_send_error(e, |e| {
+            ProviderError::TransferFailed(e.without_url().to_string())
+        })
     })
     .await
 }
@@ -2155,6 +2257,93 @@ pub(crate) fn reply_with_a_sent_value(bytes: usize) -> String {
     format!("a reply of {bytes} bytes, withheld: it contains a value this session sent")
 }
 
+/// A JSON reply as an error may show it, as `without_sent_values` does for
+/// text. A reply that parses is read as its values, so an echo spelled with
+/// JSON's optional escapes (`\/`, `a`) is the value again: a value sent
+/// is cut out of each string, and a string (or key) holding a short one,
+/// which cannot be cut out of the word it touches, is replaced whole, so
+/// the rest of the reply (a reason code) is still shown. A reply that does
+/// not parse is taken as text, with each value also looked for in the
+/// escaped spelling JSON requires (a `"` in a password echoes as `\"`),
+/// unless it holds a `\` once its entities are decoded, when it is not
+/// shown. Entities are decoded first (`&#47;`), as the sanitizer that
+/// follows would decode them; a string that still holds a `\` after that
+/// (`&#92;u002f`) is replaced whole.
+pub(crate) fn json_reply_without_sent_values(body: &str, sent: &[String]) -> Option<String> {
+    let (long, short): (Vec<String>, Vec<String>) = sent
+        .iter()
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .partition(|value| value.len() >= 8);
+    if let Ok(mut reply) = serde_json::from_str::<serde_json::Value>(body) {
+        scrub_sent_values(&mut reply, &long, &short);
+        return serde_json::to_string(&reply).ok();
+    }
+    // Text that does not parse but holds an escape, once its entities are
+    // decoded, may spell a value in any of JSON's ways (a reply cut short):
+    // it is not shown.
+    let decoded = fully_unescaped(body)?;
+    if (!long.is_empty() || !short.is_empty()) && decoded.contains('\\') {
+        return None;
+    }
+    let mut spellings: Vec<String> = sent.to_vec();
+    spellings.extend(sent.iter().filter_map(|value| {
+        let quoted = serde_json::to_string(value).ok()?;
+        Some(quoted[1..quoted.len() - 1].to_string())
+    }));
+    // `sanitize_api_error` decodes entities after this: the scrub reads the
+    // text already decoded, so `&#47;` cannot bring a value back.
+    without_sent_values(&decoded, &spellings)
+}
+
+fn scrub_sent_values(value: &mut serde_json::Value, long: &[String], short: &[String]) {
+    // Each string is read decoded (`&#47;` is `/`), as `sanitize_api_error`
+    // will read it; one that does not settle goes whole.
+    let any_sent = !long.is_empty() || !short.is_empty();
+    let scrubbed = |text: &str| {
+        let Some(text) = fully_unescaped(text) else {
+            return "[REDACTED]".to_string();
+        };
+        // An escape left after the entities (`&#92;u002f` is `/`) can
+        // spell a value no matcher reads.
+        if (any_sent && text.contains('\\')) || contains_any_spelling(&text, short) {
+            "[REDACTED]".to_string()
+        } else {
+            redact_values(&text, long, "[REDACTED]")
+        }
+    };
+    match value {
+        serde_json::Value::String(text) => *text = scrubbed(text),
+        // A value sent can come back as a bare scalar (`true`, `42`). A
+        // number is read as a float, so its spelling here is not the one
+        // sent (`100000000000000000000` prints `1e20`): it is also compared
+        // by value with every sent value that reads as a number.
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            let text = value.to_string();
+            let equals_a_sent_number = value.as_f64().is_some_and(|number| {
+                long.iter()
+                    .chain(short)
+                    .filter_map(|sent| sent.parse::<f64>().ok())
+                    .any(|sent| sent == number)
+            });
+            if equals_a_sent_number || scrubbed(&text) != text {
+                *value = serde_json::Value::String("[REDACTED]".to_string());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_sent_values(item, long, short);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, mut item) in std::mem::take(map) {
+                scrub_sent_values(&mut item, long, short);
+                map.insert(scrubbed(&key), item);
+            }
+        }
+    }
+}
+
 /// `text` with each of `values` replaced by `placeholder`, in every spelling
 /// a reflection can take: as given, percent-encoded, and decoded the way the
 /// text was (`fully_unescaped`, so a value holding a literal `&amp;` matches
@@ -2167,6 +2356,163 @@ pub(crate) fn redact_values(text: &str, values: &[String], placeholder: &str) ->
             .into_owned(),
         Some(Err(_)) => placeholder.to_string(),
         None => text.to_string(),
+    }
+}
+
+/// The password and the secret `extra` values of a connection config, for
+/// [`redact_secret_values`], and the API key a Telnyx profile can hold as its
+/// user name. Does not include non-secret options.
+pub(crate) fn config_secret_values(config: &ProviderConfig) -> Vec<String> {
+    let endpoint = config
+        .extra
+        .get("endpoint")
+        .filter(|e| !e.trim().is_empty());
+    let key_as_name =
+        s3_vendor_limits::S3VendorLimits::for_endpoint(Some(endpoint.unwrap_or(&config.host)))
+            .access_key_is_secret
+            .then(|| {
+                crate::bridge_shared::telnyx_api_key(
+                    config.username.as_deref().unwrap_or_default(),
+                    config.password.as_deref(),
+                )
+                .map(|key| key.to_string())
+            })
+            .flatten();
+    config
+        .password
+        .iter()
+        .chain(
+            config
+                .extra
+                .iter()
+                .filter(|(key, _)| crate::ai_tools::is_secret_approval_key(key))
+                .map(|(_, value)| value),
+        )
+        .cloned()
+        .chain(key_as_name)
+        .collect()
+}
+
+/// `text` without the credentials a pattern can find, and without each of
+/// `secrets` of at least four characters, in its exact or percent-encoded
+/// spelling. A shorter one can be in ordinary words, and marking them would show
+/// it: a text that has it as a word of its own is not shown.
+pub(crate) fn redact_secret_values(text: &str, secrets: &[String]) -> String {
+    if holds_a_short_secret(text, secrets) {
+        return withheld_error(text, SHORT_SECRET_IN_ERROR);
+    }
+    let values: zeroize::Zeroizing<Vec<String>> = zeroize::Zeroizing::new(
+        secrets
+            .iter()
+            .filter(|value| value.chars().count() >= 4)
+            .cloned()
+            .collect(),
+    );
+    let known = |text: &str| match spellings_of(&values) {
+        Some(Ok(spellings)) => spellings
+            .find_iter(text)
+            .map(|found| found.range())
+            .collect(),
+        // `redact_values` then shows nothing of the text.
+        Some(Err(_)) | None => Vec::new(),
+    };
+    let labelled = crate::ai::sanitize_around(text, known);
+    without_cut_secrets(&redact_values(&labelled, &values, "[REDACTED]"), &values)
+}
+
+/// `text` without the first characters of one of `secrets`, eight or more, right
+/// before a `...`: [`sanitize_plain_error`] can have cut the text of a provider
+/// inside it, and what is left is no longer the secret.
+fn without_cut_secrets(text: &str, secrets: &[String]) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("...") {
+        let before = &rest[..at];
+        let held = |secret: &String| {
+            let ends = secret.char_indices().skip(8).map(|(end, _)| end);
+            ends.filter(|end| before.ends_with(&secret[..*end])).last()
+        };
+        match secrets.iter().filter_map(held).max() {
+            Some(cut) => {
+                clean.push_str(&before[..at - cut]);
+                clean.push_str("[REDACTED]");
+            }
+            None => clean.push_str(before),
+        }
+        clean.push_str("...");
+        rest = &rest[at + 3..];
+    }
+    clean.push_str(rest);
+    clean
+}
+
+/// `reason` in place of `text`, which cannot be shown. A refused sign-in still says
+/// that it is one: a caller, or `ai::safe_tool_error`, tells it apart.
+fn withheld_error(text: &str, reason: &str) -> String {
+    if crate::ai::sign_in_refused(text) {
+        format!("Authentication failed: {reason}")
+    } else {
+        reason.to_string()
+    }
+}
+
+/// Shown in place of the error of a connection whose secrets are not known.
+const UNREAD_SECRETS_IN_ERROR: &str = "the error text is not shown because the saved credentials could not be read again to keep them out of it.";
+
+/// [`redact_secret_values`] for the error of a connection. `None` when its
+/// secrets could not be read: nobody can then tell whether the text has one.
+pub(crate) fn redact_connection_secrets(text: &str, secrets: Option<&[String]>) -> String {
+    match secrets {
+        Some(secrets) => redact_secret_values(text, secrets),
+        None => withheld_error(text, UNREAD_SECRETS_IN_ERROR),
+    }
+}
+
+/// Shown in place of an error that has a short password in it.
+const SHORT_SECRET_IN_ERROR: &str = "the error text is not shown because it may contain the saved password. Only one of 4 or more characters can be cut out of it.";
+
+/// Whether one of `secrets` of fewer than four characters stands in `text` on its
+/// own, in any spelling: inside a longer word nobody can tell it from the word.
+fn holds_a_short_secret(text: &str, secrets: &[String]) -> bool {
+    let short: zeroize::Zeroizing<Vec<String>> = zeroize::Zeroizing::new(
+        secrets
+            .iter()
+            .filter(|value| value.chars().count() < 4)
+            .cloned()
+            .collect(),
+    );
+    let spellings = match spellings_of(&short) {
+        Some(Ok(spellings)) => spellings,
+        Some(Err(_)) => return true,
+        None => return false,
+    };
+    let joined = |left: Option<char>, right: Option<char>| {
+        left.is_some_and(char::is_alphanumeric) && right.is_some_and(char::is_alphanumeric)
+    };
+    let mut from = 0;
+    while let Some(found) = spellings.find_at(text, from) {
+        let word = found.as_str();
+        let before = joined(
+            text[..found.start()].chars().next_back(),
+            word.chars().next(),
+        );
+        let after = joined(word.chars().next_back(), text[found.end()..].chars().next());
+        if !before && !after {
+            return true;
+        }
+        // The next one can begin inside this one.
+        from = found.start() + word.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// The error of a connection as [`sanitize_api_error`] shows it, without the
+/// `secrets` of the connection. They go from the whole text: cut to its first
+/// line or to its length, it could end in half of one.
+pub(crate) fn sanitize_connect_error(error: &str, secrets: &[String]) -> String {
+    match fully_unescaped(error) {
+        Some(decoded) => sanitize_plain_error(&redact_secret_values(&decoded, secrets)),
+        None => deeply_escaped_reply(error.len()),
     }
 }
 
@@ -2519,20 +2865,20 @@ mod error_body_excerpt_tests {
 /// pipeline without performing a second XML entity decode.
 pub(crate) fn sanitize_plain_error(body: &str) -> String {
     let first_line = body.lines().next().unwrap_or("unknown error");
-    let truncated = if first_line.len() > 200 {
-        let boundary = first_line
-            .char_indices()
-            .take_while(|&(i, _)| i <= 200)
-            .last()
-            .map(|(i, c)| i + c.len_utf8())
-            .unwrap_or(200);
-        format!("{}...", &first_line[..boundary])
-    } else {
-        first_line.to_string()
-    };
     // Apply the same regex-based sanitization used by the AI pipeline
-    // (covers sk-*, Bearer tokens, x-api-key, Google key= params)
-    crate::ai::sanitize_error_message(&truncated)
+    // (covers sk-*, Bearer tokens, x-api-key, Google key= params), before the
+    // cut: half a key no longer looks like one.
+    let clean = crate::ai::sanitize_error_message(first_line);
+    if clean.len() <= 200 {
+        return clean;
+    }
+    let boundary = clean
+        .char_indices()
+        .take_while(|&(i, _)| i <= 200)
+        .last()
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(200);
+    format!("{}...", &clean[..boundary])
 }
 
 pub fn sanitize_api_error(body: &str) -> String {
@@ -2558,6 +2904,15 @@ pub struct TransferOptimizationHints {
     pub multipart_threshold: u64,
     pub multipart_part_size: u64,
     pub multipart_max_parallel: u8,
+    /// Most parts one multipart upload may carry when the provider allows
+    /// fewer than the 10000 of the S3 specification (Scaleway: 1000). `None`
+    /// means the specification limit. The DAG grows the part size to stay
+    /// within it, as the legacy upload path does.
+    pub multipart_max_parts: Option<u64>,
+    /// Largest part an S3 upload may take when the DAG rounds the part size up
+    /// to the delta grid of the file, which a later delta upload needs. `None`
+    /// means the parts follow no grid.
+    pub multipart_delta_part_max: Option<u64>,
     pub supports_resume_download: bool,
     pub supports_resume_upload: bool,
     pub supports_range_download: bool,
@@ -2592,6 +2947,8 @@ impl Default for TransferOptimizationHints {
             multipart_threshold: 0,
             multipart_part_size: 0,
             multipart_max_parallel: 1,
+            multipart_max_parts: None,
+            multipart_delta_part_max: None,
             supports_resume_download: false,
             supports_resume_upload: false,
             supports_range_download: false,
@@ -2735,6 +3092,14 @@ pub fn documented_file_limits(provider: ProviderType) -> DocumentedFileLimits {
             max_name_chars: Some(255),
             ..Default::default()
         },
+        // No plan caps a single file, total storage does; "1-255 characters
+        // after trimming" for a file name (folder segments: 100).
+        // https://dosya.dev/developer/api/
+        // https://help.dosya.dev/developers/api-rename-file
+        ProviderType::Dosya => DocumentedFileLimits {
+            max_name_chars: Some(255),
+            ..Default::default()
+        },
         // No limit to warn about, each for a stated reason. The match has no
         // wildcard on purpose: a new provider type does not compile until
         // someone answers for it.
@@ -2840,8 +3205,33 @@ pub enum ProviderListExecutorKind {
     HttpClonePool,
 }
 
+/// Why a share link is refused for a folder row, or `None` when the provider
+/// can share one. An object store signs a link for one object: its folders
+/// are key prefixes, so a link made for the folder row `reports` would sign
+/// the object `reports`, a file the user did not choose, whenever one exists
+/// beside the folder. The file list hides the item for the same providers
+/// (`sharesFoldersByLink` in `src/types.ts`); this refusal does not depend on
+/// that.
+pub fn folder_share_link_refusal(
+    provider_type: ProviderType,
+    path: &str,
+    is_dir: bool,
+) -> Option<String> {
+    let signs_one_object = matches!(
+        provider_type,
+        ProviderType::S3 | ProviderType::Backblaze | ProviderType::Azure
+    );
+    (is_dir && signs_one_object).then(|| {
+        format!(
+            "{path}: a {provider_type} share link opens one file, and a folder there is a name prefix, so no link is made"
+        )
+    })
+}
+
 /// Options for creating a share link - provider-specific fields are optional.
-/// Providers that don't support a given option simply ignore it.
+/// An option the provider does not declare in `share_link_capabilities` is
+/// refused by [`ShareLinkOptions::checked`] before the provider sees it: a
+/// provider that ignored it made an open link of one asked to be restricted.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct ShareLinkOptions {
     /// Link expiration in seconds from now (None = permanent/provider default)
@@ -2850,6 +3240,65 @@ pub struct ShareLinkOptions {
     pub password: Option<String>,
     /// Permission level: "view", "edit", "comment" (None = provider default)
     pub permissions: Option<String>,
+}
+
+impl ShareLinkOptions {
+    /// The options as asked for, or an error when the provider cannot honour
+    /// one: an expiry, a password or an access level `capabilities` does not
+    /// declare (Google Drive and MEGA made a permanent, open link of one asked
+    /// to expire), or an expiry that lands on no date (every provider turns
+    /// the duration into a date, and one past what a date holds overflows that
+    /// arithmetic or drops the expiry). Plain view access is no option: it is
+    /// what every link gives.
+    pub fn checked(self, capabilities: &ShareLinkCapabilities) -> Result<Self, ProviderError> {
+        let refused = |what: &str| {
+            Err(ProviderError::NotSupported(format!(
+                "This provider's share links cannot carry {what}, so no link is made"
+            )))
+        };
+        if self.expires_in_secs.is_some() && !capabilities.supports_expiration {
+            return refused("an expiry");
+        }
+        if self.password.is_some() && !capabilities.supports_password {
+            return refused("a password");
+        }
+        if let Some(access) = self
+            .permissions
+            .as_deref()
+            .filter(|access| *access != "view")
+        {
+            if !capabilities.supports_permissions
+                || !capabilities
+                    .available_permissions
+                    .iter()
+                    .any(|available| available == access)
+            {
+                return refused(&format!("{access} access"));
+            }
+        }
+        if let Some(secs) = self.expires_in_secs {
+            share_link_deadline(chrono::Utc::now(), secs)?;
+        }
+        Ok(self)
+    }
+}
+
+/// The instant, in whole seconds, a link asked to live `secs` seconds from
+/// `now` ends; an error when no date holds it (`secs` past `i64`, or a
+/// timestamp past chrono's range), never "no expiry".
+pub(crate) fn share_link_deadline(
+    now: chrono::DateTime<chrono::Utc>,
+    secs: u64,
+) -> Result<chrono::DateTime<chrono::Utc>, ProviderError> {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|secs| now.timestamp().checked_add(secs))
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .ok_or_else(|| {
+            ProviderError::InvalidConfig(format!(
+                "A share link cannot expire {secs} seconds from now: no date holds that"
+            ))
+        })
 }
 
 /// Result of creating a share link - contains the URL and optional metadata
@@ -2935,9 +3384,9 @@ pub(crate) const MULTIPART_RESTART_UPLOAD_HINT: &str = "start the upload again";
 /// kept for resume.
 pub(crate) fn is_unresumable_multipart_handle_error(err: &ProviderError) -> bool {
     match err {
-        ProviderError::Other(msg) | ProviderError::PermissionDenied(msg) => {
-            msg.contains(MULTIPART_RESTART_UPLOAD_HINT)
-        }
+        ProviderError::Other(msg)
+        | ProviderError::PermissionDenied(msg)
+        | ProviderError::TransferFailed(msg) => msg.contains(MULTIPART_RESTART_UPLOAD_HINT),
         _ => false,
     }
 }
@@ -3059,6 +3508,9 @@ pub fn declared_mtime_precision(provider: ProviderType) -> Option<std::time::Dur
         ProviderType::Backblaze => MILLI,
         // `created_at`, whole seconds.
         ProviderType::Cloudinary => SECOND,
+        // `updated_at`, Unix seconds: the source time an upload sent in
+        // `X-Dosya-Source-Mtime`, which cannot be changed afterwards.
+        ProviderType::Dosya => SECOND,
         // Vault entries carry no date.
         ProviderType::AeroVaultMount => None,
         // The peer's own file mtime, RFC 3339 with nanoseconds.
@@ -3079,6 +3531,61 @@ pub fn declared_mtime_precision(provider: ProviderType) -> Option<std::time::Dur
 /// `rclone serve` bridges on this machine with a local cache in front of Filen.
 pub const FILEN_DESKTOP_BRIDGE_NOTE: &str = "Filen Desktop preset: these figures measure the local Filen Desktop bridge and its cache, not the Filen servers. The bridge answers an upload from its cache and sends it on to Filen afterwards; a write-back wait printed apart is that send.";
 
+/// An upload the provider started but never finished, still holding storage
+/// on the server until it is cancelled. Returned by
+/// [`StorageProvider::list_abandoned_uploads`]; `id` is the provider's own
+/// handle for [`StorageProvider::cancel_abandoned_upload`], `path` is the
+/// remote path with a leading `/` like every other API in this crate, and
+/// `started_at_millis` is when the upload began, when the provider knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbandonedUpload {
+    pub id: String,
+    pub path: String,
+    pub started_at_millis: Option<i64>,
+}
+
+/// Default minimum age of an abandoned upload before `cleanup` may cancel
+/// it. Separate from the `.aerotmp` threshold because a large-file upload
+/// can legitimately run for hours, and cancelling one destroys the transfer
+/// it belongs to.
+pub const ABANDONED_UPLOAD_DEFAULT_MIN_AGE_SECS: i64 = 24 * 60 * 60;
+
+/// Whether an abandoned upload is old enough to cancel: its start time is
+/// known, not in the future and not negative, and its age is at least
+/// `min_age_secs` (`>=`, so an upload exactly at the threshold counts).
+/// An unknown start time is never stale: it is reported but never cancelled,
+/// because it cannot be proven abandoned.
+pub fn abandoned_upload_is_stale(
+    started_at_millis: Option<i64>,
+    now_millis: i64,
+    min_age_secs: i64,
+) -> bool {
+    let Some(started) = started_at_millis else {
+        return false;
+    };
+    if started < 0 {
+        return false;
+    }
+    let age_ms = now_millis.saturating_sub(started);
+    age_ms >= min_age_secs.max(0).saturating_mul(1000)
+}
+
+/// Whether a fresh identity capture of the one directory `path` still
+/// names `identity`, the one captured before: `Ok` when it does, the
+/// capture's error when it failed, `NotFound` when the path now holds
+/// another directory or none, so nothing is removed.
+pub(crate) fn still_the_captured_folder(
+    mut now: Vec<Result<Option<String>, ProviderError>>,
+    path: &str,
+    identity: &str,
+) -> Result<(), ProviderError> {
+    match (now.pop(), now.is_empty()) {
+        (Some(Ok(Some(id))), true) if id == identity => Ok(()),
+        (Some(Err(e)), true) => Err(e),
+        _ => Err(ProviderError::NotFound(path.to_string())),
+    }
+}
+
 /// Unified storage provider trait
 ///
 /// All storage backends must implement this trait to be used with AeroFTP.
@@ -3095,6 +3602,25 @@ pub trait StorageProvider: Send + Sync {
     /// token or unkeyed credential hash may cross IPC from this material.
     fn sync_owner_identity(&self) -> Result<Option<zeroize::Zeroizing<String>>, ProviderError> {
         Ok(None)
+    }
+
+    /// The one spelling of `path` among those this provider reads as the same
+    /// resource. A provider whose files live under a root found at connect
+    /// time (WebDAV on Nextcloud: `/remote.php/dav/files/<user>/`) reads
+    /// `/docs` and `<root>docs` as one folder, so a layer that compares paths
+    /// (the crypt overlay's folder) must compare this form. Relative paths
+    /// and providers with a single spelling are returned unchanged.
+    fn canonical_path(&self, path: &str) -> String {
+        path.to_string()
+    }
+
+    /// The folders, besides `canonical_path("/")`, whose paths this provider
+    /// reads as the same paths without them: a WebDAV URL that already ends
+    /// in the files root reads `<root>/docs` as `/docs`. A layer that must
+    /// recognize a path in every spelling (the raw-write guard) reads it with
+    /// each. Empty for providers with a single spelling.
+    fn root_aliases(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Downcast to concrete provider type for provider-specific operations
@@ -3126,10 +3652,19 @@ pub trait StorageProvider: Send + Sync {
         None
     }
 
-    /// Non-secret authenticated namespace for persistent sync authority, when an
-    /// account label alone omits the actual device, mount or client namespace.
+    /// Non-secret authenticated namespace for sync, resume and transfer authority,
+    /// when an account label alone omits the actual account, device, mount or
+    /// client namespace.
     fn sync_namespace_identity(&self) -> Option<String> {
         None
+    }
+
+    /// Account identity that survives reconnects and can scope AeroCloud
+    /// transfer receipts. A connection-local sync identity is not sufficient:
+    /// providers with no durable provider ID must return their documented
+    /// account compatibility key, or `None` when no such key exists.
+    fn durable_account_identity(&self) -> Option<String> {
+        self.sync_namespace_identity()
     }
 
     /// Raised once the tree this session reads and writes is no longer the
@@ -3146,16 +3681,20 @@ pub trait StorageProvider: Send + Sync {
         None
     }
 
-    /// Stable identity for the process-global transfer governor. Direct
-    /// providers normally expose a `user@host` display name; cloud providers
-    /// expose their account or tenant label. Implementations with richer
-    /// authority data may override this default.
+    /// Stable identity for the process-global transfer governor. Prefer the
+    /// case-sensitive authenticated namespace, then fall back to the account
+    /// display label. Implementations with richer authority data may override
+    /// this default.
     fn endpoint_identity(&self) -> crate::transfer_dag::EndpointIdentity {
-        crate::transfer_dag::EndpointIdentity::new(
+        let mut endpoint = crate::transfer_dag::EndpointIdentity::new(
             self.provider_type().to_string(),
             self.display_name(),
             self.account_email().unwrap_or_default(),
-        )
+        );
+        if let Some(identity) = self.sync_namespace_identity() {
+            endpoint.account = identity;
+        }
+        endpoint
     }
 
     /// Connect to the storage backend
@@ -3179,6 +3718,22 @@ pub trait StorageProvider: Send + Sync {
 
     /// Get current working directory
     async fn pwd(&mut self) -> Result<String, ProviderError>;
+
+    /// The absolute path this session opens for `path`, as the server
+    /// resolves it. A second channel to the same server (the native rsync
+    /// exec of a delta transfer) resolves a relative name against its own
+    /// login folder, not this session's working directory, so it must be
+    /// handed this path to read the same file. An absolute `path` comes back
+    /// as is; a provider that cannot resolve a relative one says so.
+    async fn server_absolute_path(&mut self, path: &str) -> Result<String, ProviderError> {
+        if path.starts_with('/') {
+            Ok(path.to_string())
+        } else {
+            Err(ProviderError::NotSupported(format!(
+                "resolve the relative remote path {path}"
+            )))
+        }
+    }
 
     /// The login folder the connect observed, when the protocol has one the
     /// client can name without asking the server (`~` is unreliable on FTP,
@@ -3274,6 +3829,7 @@ pub trait StorageProvider: Send + Sync {
         size_hint: Option<u64>,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
+        seen_local::ensure_not_refused(local_path)?;
         let Some(expected) = self.content_digest(remote_path, size_hint).await else {
             log::debug!("[content-check] {local_path}: no usable hash, size alone decides");
             return self
@@ -3326,6 +3882,7 @@ pub trait StorageProvider: Send + Sync {
         offset: u64,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
+        seen_local::ensure_not_refused(local_path)?;
         let expected = self.content_digest(remote_path, None).await;
         let (first, rest) = multi_thread::share_progress(on_progress);
         let check = content_check::ContentCheck::expecting(expected.clone(), local_path);
@@ -3392,6 +3949,48 @@ pub trait StorageProvider: Send + Sync {
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError>;
 
+    /// [`Self::upload`] for the second half of a copy, whose bytes the server
+    /// already holds. A provider that stores the same content once answers an
+    /// upload of it with the file it has: right for an upload, which a sync
+    /// repeats, but no copy. It must fail here when `remote_path` is not there
+    /// afterwards.
+    async fn upload_copy(
+        &mut self,
+        local_path: &str,
+        remote_path: &str,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    ) -> Result<(), ProviderError> {
+        if self.provider_type() != ProviderType::GooglePhotos {
+            return self.upload(local_path, remote_path, on_progress).await;
+        }
+        // The library keeps one item per content, so only an album can get a
+        // photo that is already there.
+        if !remote_path.trim_matches('/').contains('/') {
+            return Err(ProviderError::NotSupported(
+                "Google Photos copies a photo only into an album, as in /Album/photo.jpg".into(),
+            ));
+        }
+        // batchCreate can acknowledge an existing photo. Confirm that a
+        // previously absent name actually appeared in the requested album.
+        match self.stat(remote_path).await {
+            Err(ProviderError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+            Ok(_) => {
+                return Err(ProviderError::NotSupported(
+                    "Google Photos already has this destination".into(),
+                ))
+            }
+        }
+        self.upload(local_path, remote_path, on_progress).await?;
+        match self.stat(remote_path).await {
+            Ok(entry) if !entry.is_dir => Ok(()),
+            Err(ProviderError::NotFound(_)) | Ok(_) => Err(ProviderError::TransferFailed(
+                "Google Photos did not confirm the requested copy".into(),
+            )),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Optional native multi-file operation. Defaults are unsupported: enabling
     /// a capability is a promise to return positional per-file outcomes and to
     /// stop owned wire work when the future is dropped. Never replay a partially
@@ -3441,6 +4040,37 @@ pub trait StorageProvider: Send + Sync {
     /// This is independent of stat/list completeness and immutable size checks.
     fn supports_upload_if_absent(&self) -> bool {
         false
+    }
+
+    /// Whether a direct upload was interrupted while its session finish request
+    /// was already in flight, so callers can show reconciliation guidance
+    /// instead of claiming the file did not finish.
+    fn finish_was_in_flight(&self) -> bool {
+        false
+    }
+
+    /// Forget the finish of the upload before. The caller of an upload that
+    /// reads [`Self::finish_was_in_flight`] calls it first: an overlay reads and
+    /// encrypts the file before its provider begins, and a Stop meanwhile must
+    /// not be told that this upload may be stored.
+    fn forget_finish(&mut self) {}
+
+    /// Whether a multipart session must be left alone once
+    /// `complete_multipart_upload` has been dispatched: the abort could undo a
+    /// stored file (kDrive), or the file may be there already, and a plain
+    /// `Cancelled` would deny it (S3). Default `false`: ordinary `Cancelled` and
+    /// abort.
+    fn abort_after_finish_is_unsafe(&self) -> bool {
+        false
+    }
+
+    /// Install a flag that a provider with `abort_after_finish_is_unsafe() == true`
+    /// flips to `true` only at the exact moment its finish HTTP request is about
+    /// to be sent (after any request-limiter wait).
+    fn set_finish_dispatch_signal(
+        &mut self,
+        _signal: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
     }
 
     /// Create a file without replacing an existing destination. No fallback
@@ -3544,7 +4174,7 @@ pub trait StorageProvider: Send + Sync {
     /// their move without the look their rename makes, OneDrive replaces in
     /// the request that moves, Google Drive uploads the new content as a
     /// revision of the file there, and MEGA, Filen, FileLu, Dropbox, Koofr,
-    /// Drime and kDrive, which have neither, set the old item aside first
+    /// Drime, kDrive and Dosya, which have neither, set the old item aside first
     /// (see [`set_aside_name`]), as WebDAV does, whose overwriting MOVE
     /// deletes the destination before it moves (RFC 4918 section 9.9.3). A
     /// backend with none of these keeps the default, whose refusal is the
@@ -3570,7 +4200,7 @@ pub trait StorageProvider: Send + Sync {
     /// backend that has actually measured its own ground says otherwise:
     /// `SftpProvider`, which asks the server whether it offers
     /// `posix-rename@openssh.com`; the backends whose replace sets the old
-    /// item aside (MEGA, Filen, FileLu, Dropbox, Koofr, Drime, kDrive,
+    /// item aside (MEGA, Filen, FileLu, Dropbox, Koofr, Drime, kDrive, Dosya,
     /// WebDAV, see [`StorageProvider::replace_sets_aside`]); those whose move over a file is not
     /// documented as one step (MEGAcmd, Jottacloud); those with no replace
     /// at all, whose rename refuses a taken name or who have no rename (each
@@ -3650,6 +4280,18 @@ pub trait StorageProvider: Send + Sync {
         false
     }
 
+    /// Whether [`Self::rmdir`] is refused by the server itself, at the moment
+    /// of removal, for a directory that holds anything (FTP `RMD`, SFTP
+    /// `SSH_FXP_RMDIR`), and the removal is final, with no trash. A caller
+    /// may then remove an empty folder it made even where another client can
+    /// write: what arrives after a listing makes the removal fail instead of
+    /// going with it, and nothing is left in a trash to purge. `false` for a
+    /// backend that lists and then deletes (see the table of
+    /// [`Self::rmdir`]), that keeps a trash, or that is an overlay.
+    fn rmdir_is_final_and_empty_only(&self) -> bool {
+        false
+    }
+
     /// Whether [`replace`] puts a file over an existing one by setting the
     /// previous item aside first: it is renamed to [`set_aside_name`], the
     /// new one moves into its place, and only then is the old one deleted.
@@ -3664,7 +4306,7 @@ pub trait StorageProvider: Send + Sync {
     /// would upload a temporary that the replace then refuses to publish.
     ///
     /// `true` on MEGA through the native API, Filen, FileLu, Dropbox, Koofr,
-    /// Drime, kDrive and WebDAV (not on a single-file WebDAV profile). Not on
+    /// Drime, kDrive, Dosya and WebDAV (not on a single-file WebDAV profile). Not on
     /// MEGAcmd or Jottacloud: their replace is a server move over the file
     /// whose atomicity is not documented, not a set-aside. The overlays
     /// (crypt, compress) forward the inner answer. Onto a free name the
@@ -3674,6 +4316,15 @@ pub trait StorageProvider: Send + Sync {
     ///
     /// [`replace`]: StorageProvider::replace
     fn replace_sets_aside(&self) -> bool {
+        false
+    }
+
+    /// Whether the address this provider connected to serves one file and
+    /// no folder (a WebDAV bridge of a single file). Known after `connect`;
+    /// false for every provider that has no such mode. The MCP sync preview
+    /// records it: `/item` serving a file and `/item/` serving a folder are
+    /// two trees.
+    fn serves_single_file(&self) -> bool {
         false
     }
 
@@ -3760,6 +4411,64 @@ pub trait StorageProvider: Send + Sync {
         _identity: Option<&str>,
     ) -> Result<bool, ProviderError> {
         self.delete_permanent(path).await
+    }
+
+    /// Whether [`Self::capture_dir_trash_identities`] names a directory that
+    /// is there by an identity of its own (a Google Drive folder id, a
+    /// Nextcloud file id), so that its `None` means no directory is at the
+    /// path. `false`, the default, for a backend whose `None` says only that
+    /// it records no identity.
+    fn records_dir_identities(&self) -> bool {
+        false
+    }
+
+    /// [`Self::capture_trash_identities`] for paths the caller knows are
+    /// directories. A backend names a file and a directory of the same path
+    /// alike, so the default is that call; an overlay whose on-wire name of a
+    /// directory differs from a file's (rclone-crypt `off` with a suffix)
+    /// captures the directory's, never the file's.
+    async fn capture_dir_trash_identities(
+        &mut self,
+        paths: &[String],
+    ) -> Vec<Result<Option<String>, ProviderError>> {
+        self.capture_trash_identities(paths).await
+    }
+
+    /// [`Self::delete_permanent_with_identity`] for a path the caller knows
+    /// is a directory: it purges that directory and never a file of the same
+    /// name, which [`Self::delete_permanent`] behind an overlay tries first.
+    async fn delete_permanent_dir_with_identity(
+        &mut self,
+        path: &str,
+        identity: Option<&str>,
+    ) -> Result<bool, ProviderError> {
+        self.delete_permanent_with_identity(path, identity).await
+    }
+
+    /// [`Self::rmdir`], or [`Self::rmdir_recursive`] when `recursive`, of
+    /// the directory `path` only while it is still the one `identity` names,
+    /// an identity [`Self::capture_dir_trash_identities`] returned for it
+    /// before. A path that holds another directory by then (another client
+    /// removed this one and made one of the name) is `NotFound`, and nothing
+    /// is removed. With no identity, the plain removal. The default reads the
+    /// identity again just before the plain removal; a backend that removes
+    /// by its own id overrides it, so the check and the removal take one id
+    /// (CodeRabbit on #1745).
+    async fn rmdir_with_identity(
+        &mut self,
+        path: &str,
+        recursive: bool,
+        identity: Option<&str>,
+    ) -> Result<(), ProviderError> {
+        if let Some(identity) = identity {
+            let now = self.capture_dir_trash_identities(&[path.to_string()]).await;
+            still_the_captured_folder(now, path, identity)?;
+        }
+        if recursive {
+            self.rmdir_recursive(path).await
+        } else {
+            self.rmdir(path).await
+        }
     }
 
     /// Check if provider supports chmod
@@ -3924,6 +4633,53 @@ pub trait StorageProvider: Send + Sync {
         self.server_copy(from, to).await
     }
 
+    /// [`Self::server_side_copy`] that reports its progress to `observer`
+    /// and stops between objects when `observer` asks it to, with
+    /// [`ProviderError::Cancelled`].
+    ///
+    /// The default runs the copy as one opaque operation and reports nothing:
+    /// right for a provider whose copy is one server request (WebDAV `COPY`,
+    /// Dropbox `copy_v2`). A provider that copies a folder object by object in
+    /// our code overrides it (S3).
+    async fn server_side_copy_observed(
+        &mut self,
+        from: &str,
+        to: &str,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<(), ProviderError> {
+        // A Stop pressed while the copy waited (its preflight, a job slot,
+        // the provider lock) ends it before the one request is sent.
+        if observer.should_stop() {
+            return Err(ProviderError::Cancelled);
+        }
+        self.server_side_copy(from, to).await
+    }
+
+    /// The values this session sent its server that a diagnostic must not
+    /// show: a path can hold any text, one of them included. `None` when one
+    /// of them is no longer known, so no text can be checked for it. Read once
+    /// when a copy starts, for the messages composed outside the provider.
+    fn session_values(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
+    /// [`Self::server_side_copy_observed`] up to the point where only a job
+    /// the server accepted is left to wait for: that job is returned, for the
+    /// caller to wait on without holding this provider. `None` means the copy
+    /// is complete.
+    ///
+    /// The default runs the whole copy. A provider whose copy goes on after
+    /// the server's answer overrides it (OneDrive, Azure).
+    async fn start_server_side_copy(
+        &mut self,
+        from: &str,
+        to: &str,
+        observer: &dyn ServerCopyObserver,
+    ) -> Result<Option<Box<dyn ServerCopyJob>>, ProviderError> {
+        self.server_side_copy_observed(from, to, observer).await?;
+        Ok(None)
+    }
+
     /// Check if provider supports share links
     fn supports_share_links(&self) -> bool {
         false
@@ -4034,12 +4790,35 @@ pub trait StorageProvider: Send + Sync {
     /// bytes from a given offset (the GUI "Resume" action on the overwrite
     /// dialog). Kept deliberately separate from the DAG `transfer_capabilities`
     /// hints so enabling append-resume never reshapes DAG upload planning.
-    /// Default false; only providers with a real append path (currently SFTP)
-    /// override it. Crypt overlay providers MUST leave it false: a partial
-    /// ciphertext is not byte-resumable (per-file nonce / AEAD framing), so a
-    /// crypt-bound resume falls back to a full re-encrypt instead.
+    /// Default false; only providers with a real append path (SFTP, FTP and
+    /// the local folder) override it. Answering true only says the wire can
+    /// append: every caller that resumes must still prove the remote partial
+    /// is this upload's own bytes (`upload_resume::plan_upload`), because a
+    /// size check alone appends the local tail to whatever shorter file
+    /// happens to sit at the destination. Crypt overlay providers MUST leave
+    /// it false: a partial ciphertext is not byte-resumable (per-file nonce /
+    /// AEAD framing), so a crypt-bound resume falls back to a full re-encrypt
+    /// instead. OneDrive also stays false: its `resume_upload` opens a NEW
+    /// session at a middle offset and must never receive one from an
+    /// unproven source.
     fn supports_resume_upload_append(&self) -> bool {
         false
+    }
+
+    /// The exact storage an append would write to, for the record that proves
+    /// the partial at `remote_path` is this upload's own. Unlike [`Self::endpoint_identity`],
+    /// a key for sharing a transfer budget that folds case and leaves the port
+    /// out, two different targets must never answer the same here: the host
+    /// with its port, the account as the server reads it, a local folder by
+    /// its real root and the volume the file is on. `None` (the default) means it cannot be told, and the
+    /// upload goes whole. Every provider that can append overrides it.
+    fn resume_target(&self, _remote_path: &str) -> Option<crate::transfer_dag::EndpointIdentity> {
+        None
+    }
+
+    /// Lock-only destination for local storage without durable volume identity.
+    fn local_upload_lock_path(&self, _path: &str) -> Option<String> {
+        None
     }
 
     /// Resume a download from a given byte offset
@@ -4053,15 +4832,38 @@ pub trait StorageProvider: Send + Sync {
         Err(ProviderError::NotSupported("resume_download".to_string()))
     }
 
-    /// Resume an upload from a given byte offset
-    async fn resume_upload(
+    /// Append `source` from `offset` on to a remote file that holds exactly
+    /// `offset` bytes. The caller proved that offset, so any other length
+    /// found here is an error before a byte is written, never a reason to
+    /// write somewhere else or to send the whole file: that is the caller's
+    /// decision. `source` is the open file the caller checked, not a path
+    /// another file can take meanwhile. Every provider that answers
+    /// [`Self::supports_resume_upload_append`] with true implements it.
+    async fn append_tail(
         &mut self,
-        _local_path: &str,
+        _source: std::fs::File,
         _remote_path: &str,
         _offset: u64,
         _on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
-        Err(ProviderError::NotSupported("resume_upload".to_string()))
+        Err(ProviderError::NotSupported("append_tail".to_string()))
+    }
+
+    /// Resume an upload from a given byte offset: [`Self::append_tail`] of the
+    /// file at `local_path`, where there is one.
+    async fn resume_upload(
+        &mut self,
+        local_path: &str,
+        remote_path: &str,
+        offset: u64,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    ) -> Result<(), ProviderError> {
+        if !self.supports_resume_upload_append() {
+            return Err(ProviderError::NotSupported("resume_upload".to_string()));
+        }
+        let source = std::fs::File::open(local_path).map_err(ProviderError::IoError)?;
+        self.append_tail(source, remote_path, offset, on_progress)
+            .await
     }
 
     /// Whether [`Self::delete_version`] removes a single version here: the
@@ -4548,6 +5350,28 @@ pub trait StorageProvider: Send + Sync {
         _len: u64,
     ) -> Result<Vec<u8>, ProviderError> {
         Err(ProviderError::NotSupported("read_range".to_string()))
+    }
+
+    /// Upload sessions the provider started but never finished, still
+    /// billing their uploaded parts as storage until cancelled (Backblaze
+    /// B2 `b2_start_large_file` sessions; `rclone cleanup` removes the same
+    /// ones). `path` scopes the result to that folder and everything below
+    /// it. The default `Ok(None)` means this provider has no such concept;
+    /// callers must not report or cancel anything for it.
+    async fn list_abandoned_uploads(
+        &mut self,
+        _path: &str,
+    ) -> Result<Option<Vec<AbandonedUpload>>, ProviderError> {
+        Ok(None)
+    }
+
+    /// Cancel one abandoned upload by the `id`
+    /// [`Self::list_abandoned_uploads`] reported, releasing its parts. The
+    /// default refuses: only a provider that lists them can cancel them.
+    async fn cancel_abandoned_upload(&mut self, _id: &str) -> Result<(), ProviderError> {
+        Err(ProviderError::NotSupported(
+            "abandoned upload cancel".to_string(),
+        ))
     }
 }
 
@@ -5255,7 +6079,7 @@ pub async fn keep_edit_original(
 /// The name an item displaced by a replace takes until it is deleted, on a
 /// backend that can neither overwrite on a move nor swap two items in one
 /// call (MEGA, Filen, FileLu, Google Drive for folders, and through
-/// [`replace_by_setting_aside`] Dropbox, Koofr, Drime and kDrive), or whose
+/// [`replace_by_setting_aside`] Dropbox, Koofr, Drime, kDrive and Dosya), or whose
 /// overwriting move deletes the destination first (WebDAV, through the same
 /// helper). Their `replace` renames the item at the destination to this,
 /// moves the new one in, and only then deletes it: no step can lose either
@@ -5270,6 +6094,18 @@ pub async fn keep_edit_original(
 pub(crate) fn set_aside_name(name: &str) -> String {
     let unique = uuid::Uuid::new_v4().simple().to_string();
     format!(".aeroftp-replaced-{}.{name}", &unique[..8])
+}
+
+/// [`set_aside_name`] in at most `max` characters, for a server that holds
+/// no longer name: the end of `name` is what gives way, never the marker. A
+/// space the cut leaves at the end goes too: some servers trim it.
+fn set_aside_name_within(name: &str, max: usize) -> String {
+    let aside = set_aside_name(name);
+    if aside.chars().count() <= max {
+        return aside;
+    }
+    let kept: String = aside.chars().take(max).collect();
+    kept.trim_end().to_string()
 }
 
 /// Whether `entry` is a copy of `name` set aside by [`set_aside_name`]:
@@ -5528,6 +6364,18 @@ pub(crate) async fn replace_by_setting_aside(
     from: &str,
     to: &str,
 ) -> Result<(), ProviderError> {
+    replace_by_setting_aside_within(provider, from, to, |_| usize::MAX).await
+}
+
+/// [`replace_by_setting_aside`] on a server that refuses longer names:
+/// `name_max` is the most characters a name holds there, for a folder
+/// (`true`) or a file.
+pub(crate) async fn replace_by_setting_aside_within(
+    provider: &mut dyn StorageProvider,
+    from: &str,
+    to: &str,
+    name_max: fn(bool) -> usize,
+) -> Result<(), ProviderError> {
     let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
     if from == to {
         return Ok(());
@@ -5540,7 +6388,8 @@ pub(crate) async fn replace_by_setting_aside(
     let source = provider.stat(from).await?;
     refuse_replace_across_types(to, source.is_dir, occupant.is_dir)?;
     let (parent, name) = to.rsplit_once('/').unwrap_or(("", to));
-    let aside = format!("{parent}/{}", set_aside_name(name));
+    let aside = set_aside_name_within(name, name_max(occupant.is_dir));
+    let aside = format!("{parent}/{aside}");
 
     provider.rename(to, &aside).await?;
     if let Err(e) = provider.rename(from, to).await {
@@ -5725,6 +6574,39 @@ fn with_filled_start_folder(
     let mut config = config.clone();
     config.initial_path = Some(filled);
     Ok(std::borrow::Cow::Owned(config))
+}
+
+/// The error a connect ends with when the profile's start folder does not
+/// open. The connect must fail: a session left at the root instead takes the
+/// root for the profile's folder, and writes there. A folder that is missing,
+/// or is no folder, is an `InvalidPath`, as on FTP; any other failure keeps
+/// its kind, so a refused login or a dropped connection still reads as one.
+pub(crate) fn start_folder_error(folder: &str, error: ProviderError) -> ProviderError {
+    match error {
+        ProviderError::NotFound(reason) | ProviderError::InvalidPath(reason) => {
+            ProviderError::InvalidPath(format!(
+                "the start folder '{folder}' could not be opened: {reason}"
+            ))
+        }
+        other => other,
+    }
+}
+
+/// What a connect whose start folder does not open must leave: the folder
+/// named in an `InvalidPath`, and no connection standing at the root.
+#[cfg(test)]
+pub(crate) fn assert_start_folder_refused(
+    outcome: &Result<(), ProviderError>,
+    provider: &dyn StorageProvider,
+    folder: &str,
+) {
+    assert!(outcome.is_err(), "{folder}: connected at the root");
+    assert!(
+        matches!(outcome, Err(ProviderError::InvalidPath(m))
+            if m.contains(&format!("the start folder '{folder}' could not be opened"))),
+        "{folder}: {outcome:?}"
+    );
+    assert!(!provider.is_connected(), "{folder}: left connected");
 }
 
 /// Provider factory for creating provider instances
@@ -5915,6 +6797,10 @@ impl ProviderFactory {
                 let cloudinary_config = cloudinary::CloudinaryConfig::from_provider_config(config)?;
                 Ok(Box::new(CloudinaryProvider::new(cloudinary_config)))
             }
+            ProviderType::Dosya => {
+                let dosya_config = dosya::DosyaConfig::from_provider_config(config)?;
+                Ok(Box::new(DosyaProvider::new(dosya_config)))
+            }
             // AeroMount's unlocked-vault provider is constructed directly from an
             // in-memory `ReadableVault`, never from a persisted profile config.
             ProviderType::AeroVaultMount => Err(ProviderError::InvalidConfig(
@@ -5977,6 +6863,7 @@ impl ProviderFactory {
             ProviderType::Uploadcare,
             ProviderType::Backblaze,
             ProviderType::Cloudinary,
+            ProviderType::Dosya,
             ProviderType::Peer,
         ]
     }
@@ -6012,7 +6899,8 @@ async fn stream_answer_to_part(
     let mut transferred = part.offset();
 
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_http_err(|e| ProviderError::TransferFailed(e.to_string()))?;
+        let chunk =
+            chunk.map_http_err(|e| ProviderError::TransferFailed(e.without_url().to_string()))?;
         crate::transfer_dag::throttle::charge(
             crate::transfer_dag::governor::TransferDirection::Download,
             chunk.len() as u64,
@@ -6126,12 +7014,25 @@ impl HttpResume {
         (offset > 0).then(|| format!("bytes={}-", offset - 1))
     }
 
-    /// Judge `response`, the answer to a request with [`Self::range`], and
-    /// write it. `what` names the file in a not-found error.
+    /// [`Self::accept_sized`] of a file whose size is not known.
+    #[cfg(test)]
     async fn accept(
         self,
         response: reqwest::Response,
         what: &str,
+        on_progress: &mut ProgressCallback,
+    ) -> Result<HttpResumeStep, ProviderError> {
+        self.accept_sized(response, what, None, on_progress).await
+    }
+
+    /// Judge `response`, the answer to a request with [`Self::range`], and
+    /// write it. `what` names the file in a not-found error. A whole file sent
+    /// without its length must hold `listed` bytes, when the caller knows them.
+    async fn accept_sized(
+        self,
+        response: reqwest::Response,
+        what: &str,
+        listed: Option<u64>,
         on_progress: &mut ProgressCallback,
     ) -> Result<HttpResumeStep, ProviderError> {
         use reqwest::StatusCode;
@@ -6185,7 +7086,7 @@ impl HttpResume {
                 if let Some(answer) = answer.as_ref() {
                     part.record_source(answer).await;
                 }
-                let total = response.content_length();
+                let total = response.content_length().or(listed);
                 if let Err(error) =
                     stream_answer_to_part(response, &mut part, total, None, on_progress).await
                 {
@@ -6278,6 +7179,24 @@ where
     S: Fn(Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, ProviderError>>,
 {
+    resume_http_download_sized(local_path, what, source, None, send, on_progress).await
+}
+
+/// [`resume_http_download`] of a file the server lists with `listed` bytes: an
+/// answer that does not give its length and ends at another size is an error,
+/// not the file.
+pub async fn resume_http_download_sized<S, Fut>(
+    local_path: &str,
+    what: &str,
+    source: &atomic_write::ResumeSource,
+    listed: Option<u64>,
+    send: S,
+    on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+) -> Result<(), ProviderError>
+where
+    S: Fn(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response, ProviderError>>,
+{
     let mut on_progress = on_progress;
     let mut download = HttpResume::open(local_path, source).await?;
     loop {
@@ -6286,7 +7205,10 @@ where
             Ok(response) => response,
             Err(error) => return keep_failed_download(download.part, error).await,
         };
-        match download.accept(response, what, &mut on_progress).await? {
+        match download
+            .accept_sized(response, what, listed, &mut on_progress)
+            .await?
+        {
             HttpResumeStep::Done => return Ok(()),
             HttpResumeStep::StartOver(next) if resuming => download = *next,
             HttpResumeStep::StartOver(_) => {
@@ -6324,7 +7246,9 @@ where
                 request
                     .send()
                     .await
-                    .map_http_err(|e| ProviderError::NetworkError(e.to_string()))
+                    // reqwest puts the URL in the text, and a presigned one
+                    // carries its signature in the query.
+                    .map_http_err(|e| ProviderError::NetworkError(e.without_url().to_string()))
             }
         },
         on_progress,
@@ -6585,6 +7509,24 @@ mod http_resume_tests {
         }
     }
 
+    /// A presigned URL is a credential: a failed request must not put it in
+    /// the error, which ends in logs and on screen.
+    #[tokio::test]
+    async fn a_failed_request_keeps_the_presigned_url_out_of_the_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("f.bin");
+        let url = format!("http://{addr}/f.bin?X-Amz-Signature=secret");
+        let said = download(&url, local.to_str().unwrap())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!said.contains("secret"), "{said}");
+        assert!(!said.contains("f.bin?"), "{said}");
+    }
+
     #[tokio::test]
     async fn another_http_endpoint_cannot_resume_a_same_tagged_part() {
         let first = Case::new().await;
@@ -6668,6 +7610,43 @@ mod http_resume_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The abandoned-upload age gate `cleanup` shares: only a start time
+    /// that is known, not negative and not in the future, and at least
+    /// `min_age_secs` old (`>=`, an upload exactly at the threshold counts),
+    /// makes an upload eligible for cancel.
+    #[test]
+    fn abandoned_upload_is_stale_needs_a_known_age_past_the_threshold() {
+        use super::abandoned_upload_is_stale;
+        let now = 1_800_000_000_000i64; // millis
+        let hour_ms = 60 * 60 * 1000;
+        // Known and older than the threshold: stale.
+        assert!(abandoned_upload_is_stale(
+            Some(now - 25 * hour_ms),
+            now,
+            24 * 60 * 60
+        ));
+        // Known and recent: kept.
+        assert!(!abandoned_upload_is_stale(
+            Some(now - hour_ms),
+            now,
+            24 * 60 * 60
+        ));
+        // Exactly at the threshold counts as stale (>=).
+        assert!(abandoned_upload_is_stale(
+            Some(now - 24 * hour_ms),
+            now,
+            24 * 60 * 60
+        ));
+        // Unknown start time: reported, never cancelled.
+        assert!(!abandoned_upload_is_stale(None, now, 24 * 60 * 60));
+        // Negative and future timestamps never stale.
+        assert!(!abandoned_upload_is_stale(Some(-1), now, 0));
+        assert!(!abandoned_upload_is_stale(Some(now + hour_ms), now, 0));
+        // A zero threshold still needs a known, non-future start.
+        assert!(abandoned_upload_is_stale(Some(now), now, 0));
+        assert!(!abandoned_upload_is_stale(None, now, 0));
+    }
+
     /// A start folder the user name cannot fill is refused by the factory for
     /// every family, before a provider exists (so no request can be sent); a
     /// folder the user name fills, or one with no template, still builds.
@@ -6875,6 +7854,165 @@ mod tests {
         assert!(!out.contains("&apos;"));
     }
 
+    /// An expiry no date holds is an error, never "no expiry": a provider
+    /// that read it as none made a permanent link. A plain one is the whole
+    /// second it ends on.
+    #[test]
+    fn a_share_expiry_no_date_holds_is_refused() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        for secs in [u64::MAX, i64::MAX as u64, 300_000_000_000_000] {
+            assert!(
+                matches!(
+                    share_link_deadline(now, secs),
+                    Err(ProviderError::InvalidConfig(_))
+                ),
+                "{secs}"
+            );
+            assert!(ShareLinkOptions {
+                expires_in_secs: Some(secs),
+                ..Default::default()
+            }
+            .checked(&all_options())
+            .is_err());
+        }
+        assert_eq!(
+            share_link_deadline(now, 3600).unwrap().timestamp(),
+            1_800_003_600
+        );
+        assert!(ShareLinkOptions::default().checked(&all_options()).is_ok());
+    }
+
+    fn all_options() -> ShareLinkCapabilities {
+        ShareLinkCapabilities {
+            supports_expiration: true,
+            supports_password: true,
+            supports_permissions: true,
+            available_permissions: vec!["view".into(), "edit".into()],
+            ..Default::default()
+        }
+    }
+
+    /// A folder row of an object store gets no share link: the link would
+    /// sign the object of the same name. The refusal is the command's own,
+    /// whatever the file list offers, and the file list hides the item for
+    /// the same providers.
+    #[test]
+    fn a_folder_row_gets_no_link_where_a_link_opens_one_file() {
+        for provider in [
+            ProviderType::S3,
+            ProviderType::Backblaze,
+            ProviderType::Azure,
+        ] {
+            let refusal = folder_share_link_refusal(provider, "/reports", true)
+                .unwrap_or_else(|| panic!("{provider:?}: a folder row was not refused"));
+            assert!(refusal.starts_with("/reports: "), "{refusal}");
+            assert_eq!(folder_share_link_refusal(provider, "/reports", false), None);
+        }
+        for provider in [
+            ProviderType::Dropbox,
+            ProviderType::GoogleDrive,
+            ProviderType::OneDrive,
+            ProviderType::Box,
+            ProviderType::Mega,
+        ] {
+            assert_eq!(folder_share_link_refusal(provider, "/reports", true), None);
+        }
+        let command = include_str!("../provider_commands.rs");
+        let body = &command[command
+            .find("pub async fn provider_create_share_link(")
+            .expect("the share-link command")..];
+        let body = &body[..body.find("\n}\n").expect("the end of the command")];
+        // The refusal is a live call on the row's own type, made before the
+        // provider is asked for a link.
+        let call = "folder_share_link_refusal(provider.provider_type(), &path, is_dir)";
+        let refused_at = body
+            .lines()
+            .position(|line| {
+                line.trim_start()
+                    .starts_with(&format!("crate::providers::{call}"))
+            })
+            .expect("provider_create_share_link must refuse a folder row itself");
+        let created_at = body
+            .lines()
+            .position(|line| line.contains(".create_share_link(&path"))
+            .expect("the provider call");
+        assert!(body.contains("is_dir: bool,") && refused_at < created_at);
+        assert!(
+            include_str!("../../../src/types.ts")
+                .contains(r#"!["s3", "backblaze", "azure"].includes(type)"#),
+            "sharesFoldersByLink in src/types.ts must name the providers folder_share_link_refusal refuses"
+        );
+    }
+
+    /// An option the provider does not declare is refused before it is
+    /// sent, never dropped: dropped, it made an open, permanent link of one
+    /// asked to be restricted. Plain view access needs no declaration.
+    #[test]
+    fn a_share_option_the_provider_cannot_honour_is_refused() {
+        let none = ShareLinkCapabilities::default();
+        let asks = [
+            ShareLinkOptions {
+                expires_in_secs: Some(3600),
+                ..Default::default()
+            },
+            ShareLinkOptions {
+                password: Some("Chosen-pw42".into()),
+                ..Default::default()
+            },
+            ShareLinkOptions {
+                permissions: Some("edit".into()),
+                ..Default::default()
+            },
+        ];
+        for ask in asks {
+            assert!(
+                matches!(
+                    ask.clone().checked(&none),
+                    Err(ProviderError::NotSupported(_))
+                ),
+                "{ask:?}"
+            );
+            assert!(ask.clone().checked(&all_options()).is_ok(), "{ask:?}");
+        }
+        // An access level the provider lists none of is refused too.
+        let comment = ShareLinkOptions {
+            permissions: Some("comment".into()),
+            ..Default::default()
+        };
+        assert!(comment.checked(&all_options()).is_err());
+        for plain in [
+            ShareLinkOptions::default(),
+            ShareLinkOptions {
+                permissions: Some("view".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(plain.checked(&none).is_ok());
+        }
+    }
+
+    /// A password that reads as a number is withheld when the reply echoes
+    /// it as a bare JSON number, whose float form is spelled otherwise
+    /// (`1e20`), as well as quoted; the rest of the reply stays readable.
+    #[test]
+    fn a_numeric_password_echoed_as_a_number_is_withheld() {
+        let sent = vec!["100000000000000000000".to_string()];
+        for body in [
+            r#"{"code":"bad_password","password":100000000000000000000}"#,
+            r#"{"code":"bad_password","password":"100000000000000000000"}"#,
+            r#"{"code":"bad_password","password":1e20}"#,
+        ] {
+            let shown = json_reply_without_sent_values(body, &sent).unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&shown).unwrap();
+            // serde_json prints the float `1e+20`: no spelling of it is left.
+            assert_eq!(reply["password"], "[REDACTED]", "{body}: {shown}");
+            assert_eq!(reply["code"], "bad_password", "{shown}");
+        }
+        // A number not sent is still shown.
+        let shown = json_reply_without_sent_values(r#"{"retry":30}"#, &sent).unwrap();
+        assert!(shown.contains("30"), "{shown}");
+    }
+
     /// A sent value is found in every spelling of its reflection: percent
     /// escapes in either case, any mix of encoded and raw characters, and a
     /// value holding a literal entity against
@@ -6912,6 +8050,88 @@ mod tests {
         assert_eq!(
             without_sent_values("code accepted", &short).as_deref(),
             Some("code accepted")
+        );
+    }
+
+    /// A JSON reply echoing a sent value with an optional escape (`\/`,
+    /// `\u0061`) or with the escape JSON requires (`\"`) shows the value as
+    /// `[REDACTED]`; a string holding a short value is replaced whole, and
+    /// text that is not JSON holding one is not shown.
+    #[test]
+    fn a_sent_value_echoed_in_json_is_redacted_in_every_escape() {
+        let sent = vec!["a/b\"c-secret".to_string()];
+        for body in [
+            r#"{"message":"Invalid value 'a/b\"c-secret'."}"#,
+            r#"{"message":"Invalid value 'a\/b\"c-secret'."}"#,
+            r#"{"message":"Invalid value '\u0061\/b\u0022c-secret'."}"#,
+        ] {
+            let shown = json_reply_without_sent_values(body, &sent).expect("shown");
+            assert!(!shown.contains("secret"), "{body}: {shown}");
+            assert!(shown.contains("Invalid value '[REDACTED]'"), "{shown}");
+        }
+        // An entity the sanitizer decodes afterwards cannot bring it back.
+        let entity = json_reply_without_sent_values(
+            r#"{"message":"Invalid value 'a&#47;b&quot;c-secret'."}"#,
+            &sent,
+        )
+        .expect("shown");
+        assert!(!sanitize_api_error(&entity).contains("secret"), "{entity}");
+        // A backslash behind an entity is still an escape: in a string it
+        // goes whole, in text the reply is not shown.
+        let shown = json_reply_without_sent_values(
+            r#"{"reason":"bad","message":"refused a/b&#92;u0022c-secret"}"#,
+            &sent,
+        )
+        .expect("shown");
+        assert!(!sanitize_api_error(&shown).contains("secret"), "{shown}");
+        assert!(shown.contains("\"reason\":\"bad\""), "{shown}");
+        assert_eq!(
+            json_reply_without_sent_values("refused a/b&#92;u0022c-secret", &sent),
+            None
+        );
+        // A sent value echoed as a bare scalar, anywhere; others stay.
+        let scalars = vec!["true".to_string(), "null".to_string()];
+        let shown = json_reply_without_sent_values(
+            r#"{"password":true,"list":[null,1],"other":false}"#,
+            &scalars,
+        )
+        .map(|shown| serde_json::from_str::<serde_json::Value>(&shown).unwrap());
+        assert_eq!(
+            shown,
+            Some(
+                serde_json::json!({"password": "[REDACTED]", "list": ["[REDACTED]", 1], "other": false})
+            )
+        );
+        assert_eq!(
+            json_reply_without_sent_values("true", &scalars).as_deref(),
+            Some("\"[REDACTED]\"")
+        );
+        // JSON cut short with an escape: not shown.
+        assert_eq!(
+            json_reply_without_sent_values(r#"{"message":"Invalid value 'a\/b\"c-secret'"#, &sent),
+            None
+        );
+        // Not JSON: taken as text.
+        assert_eq!(
+            json_reply_without_sent_values("refused a/b\"c-secret", &sent).as_deref(),
+            Some("refused [REDACTED]")
+        );
+        // A short value is not cut out of its string: the string goes, the
+        // rest of the reply stays.
+        let short = vec!["p/w".to_string()];
+        assert_eq!(
+            json_reply_without_sent_values(
+                r#"{"reason":"invalid_parameter","message":"bad 'p\/w'","p\/w":1}"#,
+                &short
+            )
+            .map(|shown| serde_json::from_str::<serde_json::Value>(&shown).unwrap()),
+            Some(
+                serde_json::json!({"reason": "invalid_parameter", "message": "[REDACTED]", "[REDACTED]": 1})
+            )
+        );
+        assert_eq!(
+            json_reply_without_sent_values("not json: p/w", &short),
+            None
         );
     }
 
@@ -7267,6 +8487,19 @@ mod tests {
         }
     }
 
+    /// The length asked is a limit in characters, and only shortens a name
+    /// past it: a server without one keeps the whole name, as before.
+    #[test]
+    fn a_set_aside_name_is_cut_only_past_the_length_given() {
+        let name = "\u{e9}".repeat(100);
+        for (max, kept) in [(usize::MAX, 100), (127, 100), (126, 99), (30, 3)] {
+            let aside = set_aside_name_within(&name, max);
+            let (_, rest) = aside[1..].split_once('.').expect("the marker");
+            assert_eq!(rest.chars().count(), kept, "{max}");
+            assert_eq!(is_set_aside_copy_of(&aside, &name), kept == 100, "{max}");
+        }
+    }
+
     /// Row 4: an empty body degrades to a stable placeholder, never panics.
     #[test]
     fn sanitize_api_error_empty_body_falls_back() {
@@ -7342,6 +8575,7 @@ mod non_recursive_delete_tests {
 
     /// Scripted `stat`, `list`, `delete` and `rmdir`; every call is recorded.
     struct Scripted {
+        photos: bool,
         stat: Answer<RemoteEntry>,
         list: Answer<Vec<RemoteEntry>>,
         delete: Answer<()>,
@@ -7353,6 +8587,7 @@ mod non_recursive_delete_tests {
     impl Scripted {
         fn new(stat: Answer<RemoteEntry>, list: Answer<Vec<RemoteEntry>>) -> Self {
             Self {
+                photos: false,
                 stat,
                 list,
                 delete: || Ok(()),
@@ -7387,13 +8622,33 @@ mod non_recursive_delete_tests {
         Err(ProviderError::NotFound("/d".to_string()))
     }
 
+    #[tokio::test]
+    async fn a_photo_copy_must_appear_in_its_album() {
+        let mut p = Scripted::new(not_found, no_child);
+        p.photos = true;
+        assert!(p
+            .upload_copy("local", "/album/photo.jpg", None)
+            .await
+            .is_err());
+        assert_eq!(p.calls, ["stat", "upload", "stat"]);
+
+        p.calls.clear();
+        let outside = p.upload_copy("local", "/photo.jpg", None).await;
+        assert!(matches!(outside, Err(ProviderError::NotSupported(_))));
+        assert!(p.calls.is_empty(), "{:?}", p.calls);
+    }
+
     #[async_trait]
     impl StorageProvider for Scripted {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
         fn provider_type(&self) -> ProviderType {
-            ProviderType::S3
+            if self.photos {
+                ProviderType::GooglePhotos
+            } else {
+                ProviderType::S3
+            }
         }
         fn display_name(&self) -> String {
             "scripted".to_string()
@@ -7440,6 +8695,10 @@ mod non_recursive_delete_tests {
             _remote_path: &str,
             _progress: Option<Box<dyn Fn(u64, u64) + Send>>,
         ) -> Result<(), ProviderError> {
+            if self.photos {
+                self.calls.push("upload");
+                return Ok(());
+            }
             Err(ProviderError::NotSupported("upload".to_string()))
         }
         async fn mkdir(&mut self, _path: &str) -> Result<(), ProviderError> {
@@ -8784,6 +10043,10 @@ mod http_timeout_class_tests {
     /// why. A best-effort cleanup or discovery logs and gives up; a probe
     /// falls back to the path that reports its own failure.
     const ARM_OUTSIDE: &[(&str, &str)] = &[
+        // A failed read of a copy monitor, a timeout included, is one of the
+        // unreadable reads the wait allows; the wait's own end says whether
+        // the copy finished, not the request's error.
+        ("onedrive.rs", "wait_for_copy_monitor"),
         // Logs and moves on; the upload it follows has already succeeded.
         ("onedrive.rs", "purge_old_versions"),
         // Optional discovery: the listing goes on without team folders.
@@ -8794,6 +10057,13 @@ mod http_timeout_class_tests {
         ("multi_thread.rs", "try_http_concurrent_range_download"),
         // A reason string for "did the object change", not an error.
         ("multi_thread.rs", "http_range_source_moved"),
+        // The answer to a copy, or to the end of an upload in parts, that the
+        // server already took (a 2xx): a body that cannot be read, a timeout
+        // included, leaves it unconfirmed. The destination is read, and an
+        // object not seen there is `applied_unconfirmed`: a plain `Timeout`
+        // would be sent again. Any other status is the error.
+        ("s3.rs", "copy_object_single_detailed"),
+        ("s3.rs", "complete_multipart_upload_answered"),
     ];
 
     /// The body of the arm that starts at `start` (just past its `=>`): a
@@ -9274,6 +10544,175 @@ mod http_timeout_class_tests {
             misplaced.is_empty(),
             "map_http_err where nothing was sent yet (use `map_err`): {misplaced:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod connect_secret_tests {
+    use super::*;
+
+    #[test]
+    fn a_known_secret_is_removed_in_plain_and_percent_encoded_form() {
+        let secrets = vec!["fixture-pw-9911".to_string(), "fixture+pw/99".to_string()];
+        let text = "421 fixture-pw-9911 and fixture%2Bpw%2F99 and fixture%2Bpw/99 are all echoes";
+        let clean = redact_secret_values(text, &secrets);
+        assert_eq!(
+            clean,
+            "421 [REDACTED] and [REDACTED] and [REDACTED] are all echoes"
+        );
+    }
+
+    /// CodeRabbit on #1794: a password of up to three characters stayed in the
+    /// error. Its letters in other words are no sign of it.
+    #[test]
+    fn an_error_with_a_short_password_in_it_is_not_shown() {
+        let shown = |text: &str, secret: &str| {
+            let secrets = [secret.to_string(), "fixture-pw-9911".to_string()];
+            let clean = redact_secret_values(text, &secrets);
+            assert_eq!(sanitize_connect_error(text, &secrets), clean, "{text}");
+            clean
+        };
+        for (text, secret) in [
+            ("421 go away abc", "abc"),
+            ("421 abc: go away", "abc"),
+            ("421 abcabc and 'abc'", "abc"),
+            ("421 go away a%2Fb", "a/b"),
+            ("421 go away xa-a-a", "a-a"),
+            ("421 go away p$$", "$$"),
+        ] {
+            assert_eq!(shown(text, secret), SHORT_SECRET_IN_ERROR, "{text}");
+        }
+        let refused = shown("Authentication failed: 530 no abc", "abc");
+        assert!(!refused.contains("abc") && !refused.contains("530"));
+        assert!(crate::ai::safe_tool_error(&refused).contains("refused the sign-in"));
+        for (text, secret) in [
+            ("421 abcd is no word of it", "abc"),
+            ("421 go away", ""),
+            ("421 ABC", "abc"),
+        ] {
+            assert_eq!(shown(text, secret), text, "{secret}");
+        }
+        assert_eq!(shown("421 abcfixture-pw-9911", "abc"), "421 abc[REDACTED]");
+    }
+
+    /// Greptile and CodeRabbit on #1794: a secret that is part of a label took
+    /// the label apart, and the credential behind it stayed.
+    #[test]
+    fn a_secret_in_a_label_does_not_hide_the_credential_behind_it() {
+        for (secret, text) in [
+            ("api-key", "401 x-api-key: FIXTURE-TOKEN refused"),
+            ("authorization", "401 Authorization: Basic FIXTURE-TOKEN"),
+            ("Bearer", "401 Bearer FIXTURE-TOKEN-0123456789 refused"),
+            ("key=", "GET /list?key=FIXTURE-TOKEN refused"),
+        ] {
+            let secrets = [secret.to_string()];
+            for clean in [
+                redact_secret_values(text, &secrets),
+                sanitize_connect_error(text, &secrets),
+            ] {
+                assert!(!clean.contains("FIXTURE-TOKEN"), "{secret}: {clean}");
+                assert!(clean.contains("[REDACTED]"), "{secret}: {clean}");
+            }
+        }
+    }
+
+    /// A rule ends at a space or at `&`, and a password can have both.
+    #[test]
+    fn a_secret_a_rule_would_cut_goes_whole() {
+        for (secret, text) in [
+            (
+                "first second third",
+                "401 x-api-key: first second third refused",
+            ),
+            ("a?key=b&second third", "530 no a?key=b&second third here"),
+            (
+                "first sk-0123456789abcdefghijklm second",
+                "530 first sk-0123456789abcdefghijklm second",
+            ),
+        ] {
+            let clean = redact_secret_values(text, &[secret.to_string()]);
+            for word in ["first", "second", "third"] {
+                assert!(!clean.contains(word), "{secret}: {clean}");
+            }
+        }
+    }
+
+    /// The cut to the first line and to its length comes last.
+    #[test]
+    fn a_connection_error_is_cut_after_its_secrets() {
+        let secret = "FIXTURE-first\nFIXTURE-second".to_string();
+        let error = format!("{} {secret} end", "x".repeat(20));
+        let clean = sanitize_connect_error(&error, &[secret]);
+        assert_eq!(clean, format!("{} [REDACTED] end", "x".repeat(20)));
+
+        let long = format!("{} FIXTURE-PASSWORD-0123456789 end", "x".repeat(190));
+        let clean = sanitize_connect_error(&long, &["FIXTURE-PASSWORD-0123456789".to_string()]);
+        assert!(!clean.contains("FIXTURE"), "{clean}");
+        let long = format!("{} sk-0123456789abcdefghijklmnop end", "x".repeat(190));
+        assert!(!sanitize_api_error(&long).contains("sk-"));
+    }
+
+    #[test]
+    fn text_without_a_known_secret_is_identical() {
+        let text = "421 service unavailable, retry after 30 seconds";
+        assert_eq!(
+            redact_secret_values(text, &["fixture-pw-9911".to_string()]),
+            text
+        );
+        assert_eq!(redact_secret_values(text, &[]), text);
+    }
+
+    #[test]
+    fn config_secrets_cover_the_password_and_secret_extra_values_only() {
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("session_token".to_string(), "session-value-77".to_string());
+        extra.insert("bucket".to_string(), "ordinary-bucket".to_string());
+        let config = ProviderConfig {
+            name: "fixture".to_string(),
+            provider_type: ProviderType::S3,
+            host: "127.0.0.1".to_string(),
+            port: Some(9000),
+            username: Some("user".to_string()),
+            password: Some("fixture-pw-9911".to_string()),
+            initial_path: None,
+            extra,
+        };
+        let values = config_secret_values(&config);
+        let clean = redact_secret_values(
+            "echo fixture-pw-9911, session-value-77, ordinary-bucket",
+            &values,
+        );
+        assert_eq!(clean, "echo [REDACTED], [REDACTED], ordinary-bucket");
+
+        // A Telnyx profile saved before its preset holds the API key as its
+        // user name.
+        let telnyx = ProviderConfig {
+            host: "https://us-central-1.telnyxcloudstorage.com".to_string(),
+            username: Some("KEY-FIXTURE-0011".to_string()),
+            password: None,
+            extra: std::collections::HashMap::new(),
+            ..config
+        };
+        assert_eq!(config_secret_values(&telnyx), ["KEY-FIXTURE-0011"]);
+    }
+
+    /// CodeRabbit on #1794: Google Drive cuts what the server said to 200
+    /// characters before anyone compares it with the token.
+    #[test]
+    fn a_token_the_provider_cut_in_half_is_not_shown() {
+        let token = "opaque-token-0123456789".repeat(4);
+        let secrets = [token.clone()];
+        for shown in [8, 60] {
+            let body = format!("{} {token}", "a".repeat(200 - shown));
+            let cut = sanitize_api_error(&body);
+            assert!(cut.contains(&token[..8]), "setup: {cut}");
+            let error = format!("About failed 500: {cut} [retry]");
+            let clean = redact_secret_values(&error, &secrets);
+            assert!(clean.ends_with(" [REDACTED]... [retry]"), "{clean}");
+            assert!(!clean.contains("opaque"), "{clean}");
+        }
+        let text = "opaque... reading the folder...";
+        assert_eq!(redact_secret_values(text, &secrets), text);
     }
 }
 

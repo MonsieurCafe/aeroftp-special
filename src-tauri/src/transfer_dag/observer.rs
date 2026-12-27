@@ -380,6 +380,7 @@ mod tests {
         );
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             overwrites_existing: None,
             archive_state: None,
             archive_receipt: None,
@@ -399,9 +400,11 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         journal.entries.push(SyncJournalEntry {
             intent_token: None,
+            recovery_fence_tokens: Vec::new(),
             overwrites_existing: None,
             archive_state: None,
             archive_receipt: None,
@@ -421,6 +424,7 @@ mod tests {
             local_size: None,
             local_modified: None,
             uploaded_at: None,
+            seen_destination: None,
         });
         journal
     }

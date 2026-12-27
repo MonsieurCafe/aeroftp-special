@@ -3,15 +3,15 @@
   "generated_by": "scripts/gen-provider-inventory.ts",
   "counts": {
     "transport_protocols": 8,
-    "native_integrations": 26,
-    "presets": 53,
-    "presets_over_transport": 49,
-    "connection_forms": 58,
+    "native_integrations": 27,
+    "presets": 65,
+    "presets_over_transport": 60,
+    "connection_forms": 70,
     "connection_forms_generic": 2,
     "connection_forms_named_without_defaults": 3,
-    "providers": 62,
-    "connection_methods": 76,
-    "catalog_services": 85
+    "providers": 72,
+    "connection_methods": 89,
+    "catalog_services": 98
   },
   "transport_protocols": [
     "ftp",
@@ -27,6 +27,7 @@
     "backblaze",
     "box",
     "cloudinary",
+    "dosya",
     "drime",
     "dropbox",
     "filelu",
@@ -53,6 +54,7 @@
   ],
   "presets_by_category": {
     "ftp": [
+      "dosya-sftp",
       "filelu-ftp",
       "filelu-ftps",
       "hetzner-storage-box",
@@ -61,6 +63,9 @@
     "mega": [
       "mega"
     ],
+    "oauth": [
+      "dosya"
+    ],
     "object": [
       "cloudinary",
       "imagekit",
@@ -68,11 +73,14 @@
     ],
     "s3": [
       "alibaba-oss",
+      "altare-u3",
       "amazon-s3",
       "backblaze",
       "cloudflare-r2",
       "coritan",
       "digitalocean-spaces",
+      "dosya-s3",
+      "edge-storage",
       "fastly",
       "filebase",
       "filelu-s3",
@@ -86,7 +94,10 @@
       "oracle-cloud",
       "quotaless-s3",
       "s3drive",
+      "scaleway",
       "storj",
+      "strg",
+      "telnyx",
       "tencent-cos",
       "tigris",
       "wasabi",
@@ -98,16 +109,20 @@
     "webdav": [
       "4shared-webdav",
       "cloudme",
+      "dosya-webdav",
       "drivehq",
       "felicloud",
       "filelu-webdav",
       "filen-desktop-webdav",
+      "gmx-webdav",
       "infinicloud",
       "jianguoyun",
       "koofr",
       "lifetimecloud",
+      "mailcom-webdav",
       "mailru-cloud",
       "megacmd-webdav",
+      "murena",
       "nextcloud",
       "opendrive-webdav",
       "pcloud-webdav",
@@ -128,10 +143,10 @@
     "filelu"
   ],
   "catalog_categories": {
-    "protocols": 8,
-    "object-storage": 26,
-    "webdav": 21,
-    "cloud-storage": 21,
+    "protocols": 9,
+    "object-storage": 33,
+    "webdav": 25,
+    "cloud-storage": 22,
     "media-services": 5,
     "developer": 3
   },
@@ -145,6 +160,12 @@
     },
     {
       "id": "alibaba-oss",
+      "protocols": [
+        "s3"
+      ]
+    },
+    {
+      "id": "altare",
       "protocols": [
         "s3"
       ]
@@ -211,6 +232,15 @@
       ]
     },
     {
+      "id": "dosya",
+      "protocols": [
+        "dosya",
+        "s3",
+        "webdav",
+        "sftp"
+      ]
+    },
+    {
       "id": "drime",
       "protocols": [
         "drime"
@@ -226,6 +256,12 @@
       "id": "dropbox",
       "protocols": [
         "dropbox"
+      ]
+    },
+    {
+      "id": "edge-storage",
+      "protocols": [
+        "s3"
       ]
     },
     {
@@ -273,6 +309,12 @@
       "id": "gitlab",
       "protocols": [
         "gitlab"
+      ]
+    },
+    {
+      "id": "gmx",
+      "protocols": [
+        "webdav"
       ]
     },
     {
@@ -361,6 +403,12 @@
       ]
     },
     {
+      "id": "mailcom",
+      "protocols": [
+        "webdav"
+      ]
+    },
+    {
       "id": "mailru-cloud",
       "protocols": [
         "webdav"
@@ -378,6 +426,12 @@
       "id": "minio",
       "protocols": [
         "s3"
+      ]
+    },
+    {
+      "id": "murena",
+      "protocols": [
+        "webdav"
       ]
     },
     {
@@ -450,6 +504,12 @@
       ]
     },
     {
+      "id": "scaleway",
+      "protocols": [
+        "s3"
+      ]
+    },
+    {
       "id": "seafile",
       "protocols": [
         "webdav"
@@ -468,9 +528,27 @@
       ]
     },
     {
+      "id": "strg",
+      "protocols": [
+        "s3"
+      ]
+    },
+    {
+      "id": "swift",
+      "protocols": [
+        "swift"
+      ]
+    },
+    {
       "id": "tabdigital",
       "protocols": [
         "webdav"
+      ]
+    },
+    {
+      "id": "telnyx",
+      "protocols": [
+        "s3"
       ]
     },
     {

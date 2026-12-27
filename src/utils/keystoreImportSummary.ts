@@ -19,6 +19,8 @@ export interface KeystoreImportOutcome {
     profilePartitionSkipped?: boolean;
     profileDecisionsError?: string;
     sqliteDbsFailed?: string[];
+    /** Those of `sqliteDbsFailed` that do not hold what they held before, each with the backend's account of it. */
+    sqliteDbsNotKept?: { name: string; detail: string }[];
     /** Restored profiles whose security-relaxing options were put back to safe. */
     securityReset?: { name: string; keys: string[] }[];
     securityResetFailed?: number;
@@ -45,6 +47,21 @@ const asSentence = (error: string): string => {
     const trimmed = error.trim();
     return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 };
+
+/** The code's own line says in English what the translation says; the lines
+ * after it, when present, name vault values that could not be put back. */
+export function partitionRestoreWarning(error: string | undefined, t: TranslationFunction): string | null {
+    if (!error || !/^PARTITION_NOT_RESTORED(?::|$)/.test(error)) return null;
+    const detail = error.split('\n').slice(1).join(' ').trim();
+    const warning = t('settings.keystorePartitionNotRestored');
+    return detail ? `${warning} ${asSentence(detail)}` : warning;
+}
+
+/** The databases that were not restored and still hold what they held before the import. */
+export const databasesLeftAsTheyWere = (
+    result: Pick<KeystoreImportOutcome, 'sqliteDbsFailed' | 'sqliteDbsNotKept'>,
+): string[] => (result.sqliteDbsFailed ?? [])
+    .filter(name => !result.sqliteDbsNotKept?.some(db => db.name === name));
 
 export function keystoreImportModalResult(result: KeystoreImportOutcome): KeystoreImportOutcome | null {
     const needed = !!result.requiresRestart
@@ -94,7 +111,8 @@ export function keystoreImportSummary(
         // default plan itself. When that fails, the user made no choices, so
         // the note says what was not done: the two lists were not merged.
         const key = context.reviewed ? 'settings.keystoreDecisionsFailed' : 'settings.keystoreListMergeFailed';
-        extraNotes.push(t(key, { error: asSentence(result.profileDecisionsError) }));
+        extraNotes.push(partitionRestoreWarning(result.profileDecisionsError, t)
+            ?? t(key, { error: asSentence(result.profileDecisionsError) }));
     }
     if (result.securityReset?.length) {
         // CodeRabbit on #1524: a restore takes no option that turns a
@@ -110,9 +128,11 @@ export function keystoreImportSummary(
     if (result.securityResetQuarantine) {
         extraNotes.push(t('settings.keystoreSecurityResetQuarantine', { path: result.securityResetQuarantine }));
     }
-    if (result.sqliteDbsFailed?.length) {
-        extraNotes.push(t('settings.keystoreDatabasesFailed', { names: result.sqliteDbsFailed.join(', ') }));
+    const leftAsTheyWere = databasesLeftAsTheyWere(result);
+    if (leftAsTheyWere.length) {
+        extraNotes.push(t('settings.keystoreDatabasesFailed', { names: leftAsTheyWere.join(', ') }));
     }
+    extraNotes.push(...(result.sqliteDbsNotKept ?? []).map(db => asSentence(db.detail)));
     if (preferencesError) {
         extraNotes.push(t('settings.keystorePreferencesFailed', { error: asSentence(preferencesError) }));
     }

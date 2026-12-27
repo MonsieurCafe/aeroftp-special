@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
+import { requestSshShell, sendTerminalCommand } from './components/DevTools/terminalCommands';
 import { useRemoteSearchRequest } from './hooks/useRemoteSearchRequest';
+import { swiftServerOrPresetDefault } from './components/swiftAuthUrl';
 import { ConnectScope, type ProfileConnector, type RegisterProfileConnector } from './gui/connectScope';
 import { runOwnedConnectionCleanup } from './gui/connectionCleanup';
 import { buildGeneralProjection, type AiSettingsProjection } from './gui/settingsSchema';
 import { createSettingsHandlers } from './gui/settingsHandlers';
 import { createToolsHandlers } from './gui/toolsHandlers';
-import type { ToolsControl, RegisterToolsControl } from './gui/toolsWorkspace';
+import { type ToolsControl, type RegisterToolsControl } from './gui/toolsWorkspace';
 import type { GuiToolsProjection } from './gui/toolsSchema';
 import { bindSettingsScope } from './gui/settingsScope';
 import {
@@ -17,8 +19,10 @@ import { useGuiController } from './hooks/useGuiController';
 import { GuiControllerBanner } from './components/GuiControllerBanner';
 import { GuiError } from './gui/controller';
 import { TID, type GuiPanelId } from './utils/testIds';
+import { connectionSecurity } from './utils/connectionSecurity';
 import { connectTlsMode, loadedCertificateCheck, loadedOption, loadedOptionOn, RELAXATION_LABEL_KEYS, webdavConnectBasePath } from './utils/profileSecurity';
 import { isTargetChangedRefusal } from './utils/targetChanged';
+import { isFolderGone, startFolderToEnter, tabConnectFolder, tabStartFolder } from './utils/tabReopenFolder';
 import { keystoreImportModalResult, keystoreImportSummary } from './utils/keystoreImportSummary';
 import { applyPanelSelection, type PanelSelectionMode } from './utils/panelSelection';
 import { quickLookStartIndex, quickLookView, type QuickLookPanelId } from './utils/quickLookPanel';
@@ -27,11 +31,12 @@ import * as React from 'react';
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { ackNativeQuitRequest, prepareQuitApp, cancelPreparedQuit, quitApp, isQuitShortcut, hasActiveTransfers } from './utils/quitApp';
 import { useTauriListener, guardedUnlisten } from './hooks/useTauriListener';
 import { useSelectionFolderSizes } from './hooks/useSelectionFolderSizes';
 import type { BackendSwapDetail } from './hooks/useOAuth2';
 import { connectionProtocol, getConnectionPreset } from './providers/connectionManifest';
-import { launchFolderToOpen, launchStartFolder, matchSignInProfile, openSessionMatchesLaunch, redactServerForLog, savedProfileMatchesLaunch, splitInlineHostPort } from './utils/launchUrlProfile';
+import { launchConnectFolder, launchLandingOf, listLaunchFolder, launchEntryStep, launchEntryToOpen, launchFolderToOpen, sameLaunchFolder, type LaunchEntryWait, launchProfileEndpoint, launchS3Location, launchStartFolder, matchSignInProfile, openSessionMatchesLaunch, redactServerForLog, savedProfileMatchesLaunch, splitInlineHostPort } from './utils/launchUrlProfile';
 import { protocolDisplayName } from './utils/protocolDisplayName';
 import { pickFile } from './utils/pickPath';
 import { homeDir, downloadDir } from '@tauri-apps/api/path';
@@ -41,20 +46,20 @@ import { getVersion } from '@tauri-apps/api/app';
 import {
   FileListResponse, ConnectionParams, DownloadParams, UploadParams,
   LocalFile, TransferEvent, TransferProgress, RemoteFile, FtpSession, ServerProfile,
-  ProviderType, isOAuthProvider, isFourSharedProvider, isNativeApiProtocol, isNonFtpProvider, usesProviderApi, isFtpProtocol, isSshProtocol, providerSupportsCryptOverlay, connectionSupportsStorageQuota, s3PresetReportsUsage, s3PresetOffersObjectTags, s3PresetOffersTrash, supportsNativeShareLink,
+  ProviderType, isOAuthProvider, isFourSharedProvider, isNativeApiProtocol, isNonFtpProvider, usesProviderApi, isFtpProtocol, isSshProtocol, providerSupportsCryptOverlay, connectionSupportsStorageQuota, s3PresetReportsUsage, s3PresetOffersObjectTags, s3OffersShareLinks, shownConnectionUsername, supportsNativeShareLink, sharesFoldersByLink,
   resolveEffectiveQuota, effectiveManualCap,
   AeroVaultOverlaySession,
   DeltaEligibilityProbeResult,
   SyncDirection, VerifyPolicy, DeltaTransferStats,
   CompareReport, RetryPolicy, SyncJournal, OpenRequest
 } from './types';
-import { assertOverlayActivationCurrent, profileOverlayApplyParams } from './utils/profileOverlayUnlock';
+import { assertOverlayActivationCurrent, isOverlayOfProfile, profileOverlayApplyParams } from './utils/profileOverlayUnlock';
 import { cryptUnlockTargetKey, overlayAnchor, type CryptUnlockTarget } from './utils/cryptUnlockTarget';
 import type { OverlayActivationOwnership, ProviderCryptOverlayApply, ProviderCryptOverlayKind } from './utils/profileOverlayUnlock';
 import { bannerAnchorFolder, bannerOverlayParams } from './utils/rcloneCryptBanner';
-import { overlayWarningTitleKey } from './utils/overlayWarningTitle';
+import { overlayWarningTitleKey, undecryptedEntriesNotice, type UndecryptedEntries } from './utils/overlayWarningTitle';
 import { refusalFor, type OverlayRefusal } from './utils/overlayRefusal';
-import { canonicalSyncSuffixEqual, isWithinSyncFolder, relativeSyncSegments } from './utils/syncNavigationPath';
+import { canonicalSyncSuffixEqual, isWithinSyncFolder, joinedMirrorPath, relativeSyncSegments } from './utils/syncNavigationPath';
 import { cryptSyncBoundaryActive, planProviderSyncMirror, syncMirrorConflictText } from './utils/syncNavigationMirror';
 
 
@@ -110,6 +115,8 @@ interface ConnectedRemoteRunOptions {
    * value when the launch is asked for.
    */
   planBatchGeneration?: number;
+  /** What that comparison left out (`CompareResult.leftOut`), for the result. */
+  leftOut?: string[];
   /**
    * E1, E3, P1, and #1561's target binding: the connection the plan's
    * comparison was taken on, captured by `openAeroSync`
@@ -173,6 +180,8 @@ interface LocalLocalRunOptions {
   maniac?: boolean;
   /** As in `ConnectedRemoteRunOptions`. */
   planBatchGeneration?: number;
+  /** What that comparison left out (`CompareResult.leftOut`), for the result. */
+  leftOut?: string[];
   /** The folders the plan was compared on: the left one (source) and the
    *  right one (destination). The run acts on these, never on the panels'
    *  folders at launch, which may have moved since. */
@@ -200,8 +209,11 @@ interface ProviderApplyCryptOverlayResult {
   markerRestored?: boolean;
   markerPath?: string | null;
   warning?: string | null;
+  undecrypted?: UndecryptedEntries | null;
   hasLegacyMarker?: boolean;
   hasCurrentMarker?: boolean;
+  /** The GUI target this overlay is. */
+  guiTarget?: number | null;
 }
 
 interface ServerProfilesImportResult {
@@ -236,8 +248,14 @@ type MountManagerOpenOptions = {
 // the target (the caller's check, or the backend's for a stale epoch) is
 // thrown, as QueuedTargetChangedError, so the loop stops at that entry.
 type TransferErrorMode = 'notify' | 'throw' | 'notify-stop-on-target';
+/** How a paused batch ends its wait: the user's Resume or Cancel, or `leave`
+ *  when another account came into the window. */
+type BatchPauseAnswer = 'resume' | 'cancel' | 'leave';
 const throwsTransferError = (mode: TransferErrorMode, error: unknown): boolean =>
   mode === 'throw' || (mode === 'notify-stop-on-target' && (error instanceof QueuedTargetChangedError || isTargetChangedRefusal(error)));
+
+// Why a request of AeroAgent did nothing: read by the model, not translated.
+const TURN_CONNECTION_GONE = 'the open connection is not the one this turn started on';
 
 import { SessionTabs } from './components/SessionTabs';
 import { PermissionsDialog } from './components/PermissionsDialog';
@@ -246,6 +264,7 @@ import { forgetSiteSession } from './components/SiteCommand/siteSessionMemory';
 import { siteCommandAvailable, type SiteCommandReport } from './components/SiteCommand/siteCommand';
 import { ToastContainer, useToast } from './components/Toast';
 import { ContextMenu, useContextMenu, ContextMenuItem } from './components/ContextMenu';
+import { CryptOverlayBadge } from './components/CryptOverlayBadge';
 import { useAeroShareEnabled } from './hooks/useAeroShareEnabled';
 import { openAeroShareDialog, openAeroShareSend } from './utils/aeroShare';
 import { AeroShareHub } from './components/AeroShare/AeroShareHub';
@@ -261,25 +280,28 @@ import { MountManagerDialog } from './components/MountManagerDialog';
 import { SettingsPanel } from './components/SettingsPanel';
 import { StatusBar } from './components/StatusBar';
 import { TransferQueue, useTransferQueue } from './components/TransferQueue';
-import { createFileBatchDispatcher, dispatchGuardForGesture, rearmedOnUserAction } from './components/transferQueueActions';
+import { unlockCount, unlocksSettled } from './utils/unlockCount';
+import { createFileBatchDispatcher, dispatchGuardForGesture, isInterruptibleTransfer, rearmedOnUserAction } from './components/transferQueueActions';
 import { useCircuitBreaker } from './hooks/useCircuitBreaker';
-import { RECONNECT_ERROR_KINDS, getErrorKindI18nKey, withoutErrorTag } from './utils/transferErrorClassifier';
+import { RECONNECT_ERROR_KINDS, formatTransferErrorReason, getErrorKindI18nKey, redactCredentialParams, sanitizeTransferErrorText, withoutErrorTag } from './utils/transferErrorClassifier';
 import {
   buildJournalEntries,
   displayPathForRestore,
+  entriesNotShown,
   groupIdsByProfileId,
   isCancelledTransferError,
   isRestorableJournalEntry,
   joinRemotePath,
   parentDir,
   type JournalDescriptorFields,
-  type TransferQueueJournalDto,
+  type RestoredQueueDto,
   type TransferQueueJournalEntryDto,
 } from './utils/transferQueueJournal';
 import { copyText } from './utils/clipboard';
 import { nativeMenuLabels } from './utils/nativeMenuLabels';
 import { openUrl } from './utils/openUrl';
 import { openOnGitLab } from './utils/gitlabWeb';
+import { githubLinks } from './utils/githubWeb';
 import { connectionViaLabel } from './utils/connectionViaLabel';
 import { getCredentialWithRetry } from './utils/profileVaultSecrets';
 import { loadFourSharedCredentials } from './utils/fourSharedCredentials';
@@ -293,14 +315,17 @@ import { useOpenRequests } from './hooks/useOpenRequests';
 import { createNavigationGate, OS_OPEN_NAV_WAIT_MS } from './utils/navigationGate';
 import { addFolderTabs, mergeOpenBatch, openInFolderTab, planLocalOpen, sameLocalFolder, settleReusedTab, takeTabSelection, type LastLocalOpen, type LocalOpenGroup } from './utils/openRequestPlan';
 import { CONNECT_CANCELLED_MARKER, CONNECT_HARD_TIMEOUT_MARKER, CONNECT_SUPERSEDED_MARKER, ConnectEarlierNotStoppedError, isConnectCancelledError, isConnectEarlierNotStoppedError, isConnectHardTimeoutError, isConnectSupersededError } from './utils/connectCancel';
+import type { HeldConnectAttempt } from './utils/connectCancel';
 import { shouldPersistUsedScan } from './utils/usedScanPersist';
 import { usedScanBoundKey } from './utils/usedScanBound';
 import type { UpdateVerificationInfo } from './utils/updateVerification';
+import { updateInstallFailure } from './utils/updateInstallError';
+import { localFolderHere, localRootOf, systemRoot } from './utils/localStartFolder';
 import { UpdateVerificationPanel } from './components/UpdateVerificationPanel';
 import { safePickerStartDir } from './utils/safePickerDir';
 import { loginRelativeForm, normalizeOverlayAnchor } from './utils/overlayScope';
-import { connectStartFolder } from './utils/usernameTemplate';
-import { isLoginRelativeScope, knownCryptScope, placeUnderLoginFolder, profileOverlayScope, normCryptScope, normLandingPath, restoredTransferCryptScope, restoredTransferRequiresOverlay, connectLandsOutsideOverlay, isWithinCryptScope, resolveBoundCryptScope, resolveUsernameTemplate, shouldAutoUnlockOverlayOnConnect } from './utils/cryptScope';
+import { connectStartFolder, hasUnresolvedUsernameTemplate, USERNAME_TEMPLATE_UNRESOLVED } from './utils/usernameTemplate';
+import { isLoginRelativeScope, knownCryptScope, placeRemotePath, placeUnderLoginFolder, profileOverlayScope, normCryptScope, normLandingPath, restoredTransferCryptScope, restoredTransferRequiresOverlay, connectLandsOutsideOverlay, isWithinCryptScope, resolveBoundCryptScope, resolveUsernameTemplate, shouldAutoUnlockOverlayOnConnect } from './utils/cryptScope';
 import { migrateFilenApiKeysToVault } from './utils/filenApiKeyMigration';
 import { CustomTitlebar } from './components/CustomTitlebar';
 import { ExportImportDialog } from './components/ExportImportDialog';
@@ -311,6 +336,7 @@ import { UniversalPreview, isPreviewable as isMediaPreviewable } from './compone
 // while the unified AeroSync modal absorbs delete/verify/journal/retry
 // (GAP-2..GAP-4). Reachable only via the Command Palette for now.
 import { UnifiedTransferPlanDialog } from './components/UnifiedTransferPlanDialog';
+import { withOverlayBusyLock } from './utils/aerovaultOverlayBusy';
 import {
   buildSftpDownloadPresetPayload,
   getSftpDownloadPresetDefinition,
@@ -318,7 +344,7 @@ import {
 } from './utils/sftpDownloadPresets';
 import { connectionProtocolLabel, scpFallbackConnectParam, wentOnOverScpAfter } from './utils/scpFallback';
 import { remoteCopyUrl } from './utils/copyUrl';
-import { serverHost } from './utils/serverHost';
+import { serverHost, sshHost } from './utils/serverHost';
 import {
   TRANSFER_SPEED_PRESETS,
   deriveTransferSpeedPreset,
@@ -376,12 +402,16 @@ import { NextcloudTrashManager } from './components/NextcloudTrashManager';
 import { OpenDriveTrashManager } from './components/OpenDriveTrashManager';
 import { YandexTrashManager } from './components/YandexTrashManager';
 import { PCloudTrashManager } from './components/PCloudTrashManager';
+import { dosyaWorkspace, withDosyaWorkspace } from './utils/storageDedup';
 import { S3TrashManager } from './components/S3TrashManager';
 import { KDriveTrashManager } from './components/KDriveTrashManager';
+import { DosyaTrashManager } from './components/DosyaTrashManager';
 import { AzureTrashManager } from './components/AzureTrashManager';
 import { FilenNotesPanel } from './components/FilenNotesPanel';
 import { CompressDialog, CompressOptions } from './components/CompressDialog';
 import { ShareLinkModal } from './components/ShareLinkModal';
+import { ConnectUrlModal } from './components/ConnectUrlModal';
+import { ExternalUrlConfirm, type ExternalUrlConfirmAnswer } from './components/ExternalUrlConfirm';
 import CryptomatorCreateDialog from './components/CryptomatorCreateDialog';
 import { CloudPanel } from './components/CloudPanel';
 import { OverwriteDialog } from './components/OverwriteDialog';
@@ -390,7 +420,10 @@ import { BatchRenameDialog, BatchRenameFile, type BatchRenameSibling } from './c
 import { CyberToolsModal } from './components/CyberToolsModal';
 import { nativeDropOwnerAt } from './utils/nativeDropOwner';
 import { useLockNow } from './hooks/useLockNow';
-import { LockNowError } from './components/LockNowError';
+import type { LockScope } from './utils/lockNow';
+import { LEAVE_ACCOUNT_EVENT, type LeaveAccountDetail } from './components/UserDropdown';
+import { GuardedCloseConfirm } from './components/GuardedCloseConfirm';
+import { LockNotice, LockNowError } from './components/LockNowError';
 import { LockScreen } from './components/LockScreen';
 import { AccountLockScreen } from './components/AccountLockScreen';
 import {
@@ -432,44 +465,6 @@ import {
   Lock, LockOpen, Unlock, Server, XCircle, History, Users, FolderSync, Replace, PanelLeft, Rows3, Zap,
   MoreHorizontal, Tag, Layers, Snowflake, Bot, Terminal, Star, MessageSquare, FileSpreadsheet, Presentation, LinkIcon, ArrowRight, ArrowRightLeft, Columns2, FileKey, KeyRound
 } from 'lucide-react';
-
-/**
- * Strip a legacy initialPath that points exactly at a Nextcloud WebDAV root
- * for a provider that no longer needs it. TAB.DIGITAL saved profiles created
- * before commit efb5a27f shipped with `initialPath = "/remote.php/dav/files/<user>/"`
- * (template resolved at save time). With basePath dropped from the preset,
- * the WebDAV auto-detect in connect() finds the same path on its own and
- * lists it under Depth: 0, while passing the literal path here forces a
- * Depth: 1 PROPFIND that the Cloudflare edge has been observed to 404 on
- * fie.nl.tab.digital. Returning null lets the auto-detect drive instead,
- * matching the behaviour of a freshly-saved profile.
- *
- * Only strips when the profile is identifiably Nextcloud-based and the path
- * is the exact wk_path the auto-detect would have found anyway. Sub-folders
- * (e.g. /remote.php/dav/files/<user>/Documents/) survive unchanged.
- */
-const stripLegacyNextcloudWebdavRoot = (
-  initialPath: string | null | undefined,
-  providerId: string | undefined,
-  username: string | null | undefined,
-): string | null => {
-  if (!initialPath) return initialPath ?? null;
-  const pid = providerId || '';
-  const isNextcloudBased =
-    pid === 'tabdigital' ||
-    pid === 'tabdigital-webdav' ||
-    pid === 'felicloud' ||
-    pid === 'felicloud-webdav' ||
-    pid === 'nextcloud';
-  if (!isNextcloudBased) return initialPath;
-  const u = (username || '').trim();
-  if (!u) return initialPath;
-  // Exact wk_path with optional trailing slash.
-  const wkExact = `/remote.php/dav/files/${u}`;
-  const trimmed = initialPath.replace(/\/+$/, '');
-  if (trimmed === wkExact) return null;
-  return initialPath;
-};
 
 const isMegaCmdQuotaProfile = (
   params?: Pick<ConnectionParams, 'protocol' | 'providerId' | 'options'> | null,
@@ -522,6 +517,7 @@ import { updateAppSettings } from './utils/appSettings';
 import { notifyVaultReady, secureGetWithFallback } from './utils/secureStorage';
 import {
   loadSavedServerProfiles,
+  loadSavedServerProfilesStrict,
   loadSavedServerProfilesWithAccount,
   mergeSavedServerProfile,
   storeSavedServerProfiles,
@@ -549,6 +545,8 @@ import { syncRunQueueBridge } from './utils/syncRunQueueBridge';
 import { buildRemoteSyncInput, buildMirrorSyncInput } from './utils/presetToSyncRun';
 import { adaptFileComparisons } from './utils/recursiveCompare';
 import { usedScanRoot } from './utils/protonPaths';
+import { withQuotaAnswer, type QuotaFigure } from './utils/quotaView';
+import { profileHoldsAccount, profileMatchesConnection, profileOwnsConnection, quotaScanRoot, quotaTabOf, resolveQuotaOwner, scanMeasuresProfileStart, type QuotaOwner, type QuotaTab } from './utils/quotaOwner';
 import { compareOutcome, describeScanIncompleteError, isCompareCancelled, isScanIncompleteError } from './utils/scanCompleteness';
 import { useCancelStaleCompare } from './hooks/useCancelStaleCompare';
 import { translationsInEveryLanguage, useTranslation } from './i18n';
@@ -601,7 +599,9 @@ import { usePreview } from './hooks/usePreview';
 import { useOverwriteCheck } from './hooks/useOverwriteCheck';
 import { useDragAndDrop, type RemoteDragTarget } from './hooks/useDragAndDrop';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
-import { useTransferEvents, TRANSFER_EVENT_BRIDGE } from './hooks/useTransferEvents';
+import type { FormsGuard } from './components/IntroHub/formDraft';
+import { isLockScreenShown, type GuardKind } from './hooks/useGuardedClose';
+import { useTransferEvents, TRANSFER_EVENT_BRIDGE, pushPendingFileEntry, removePendingFileEntry } from './hooks/useTransferEvents';
 import type { BatchProgressSnapshot } from './hooks/useTransferEvents';
 import { useCloudSync } from './hooks/useCloudSync';
 import { useFileTags } from './hooks/useFileTags';
@@ -611,14 +611,23 @@ import { useLocalPanel } from './hooks/useLocalPanel';
 import { useTerminalCwd } from './hooks/useTerminalCwd';
 import { useUnifiedPanelController } from './hooks/useUnifiedPanelController';
 import { isFilenDesktopBridge, withFilenBridgeCredentialDefaults } from './utils/filenDesktopBridge';
-import { AEROCLOUD_OPEN_SUPERSEDED, connectionNumberOf, connectionTargetKey, isAeroCloudConnection, isSameConnection, liveSavedServerId, mayReuseForAeroCloud, openAeroCloudFolder, resolveLiveConnectionParams, savedProfileIdOf, selectAeroCloudProfile } from './utils/liveConnection';
+import { AEROCLOUD_OPEN_SUPERSEDED, connectionNumberOf, connectionTargetKey, isAeroCloudConnection, isSameConnection, liveSavedServerId, mayReuseForAeroCloud, openAeroCloudFolder, resolveLiveConnectionParams, reusedForAeroCloud, savedProfileIdOf, selectAeroCloudProfile } from './utils/liveConnection';
 import { QueuedTargetChangedError, type QueuedTarget } from './utils/queuedTarget';
+import { quickConnectServer, type QuickConnectServer } from './utils/quickConnectServer';
 import { countedOAuthLogin, oauthLoginCount, oauthLoginKey } from './utils/oauthLogins';
+import { noteSavedAccountStamp, savedAccountStamp } from './utils/savedAccountStamps';
+import { savedPasswordStaysInRust } from './utils/savedCredentialConnect';
 import { remoteFolderSizes, type RemoteFolderSizes, type RemoteSizeProgress } from './utils/remoteFolderSizes';
 import { probeAliveArgs, reusesOpenTab } from './utils/probeAliveArgs';
-import { serverCopySource } from './utils/serverCopySource';
+import { canPasteOnRemote } from './utils/remotePaste';
+import { isServerCopyStoppedError, serverCopySource, takeServerCopyLogOwner } from './utils/serverCopySource';
 import type { BackendMark, ConnectReceipt } from './utils/backendMark';
+import { connectLogHost, dnsLogHostname, DNS_LOG_TIMEOUT_MS, isLocalBridge, settleDnsLookup } from './utils/connectLogHost';
+import { connectWaitOf, duringConnectWait } from './utils/connectWait';
+import { StillConnectingReason } from './components/StillConnectingReason';
+import { connectEndpoint, liveProfileScanRoot, profileStartAndScope, resolveSavedKeepWritten, scanCaptureAfterReconnect, scanCaptureOf, providerRootsAtInitialPath, sameEndpoint, startAndScope, type ScanCapture } from './utils/legacyStartFolder';
 import { asLocalFileEntry, deepestLocalRowsFirst, focusedLocalPanel, localClipboardEntries, localRowFolder, localRowFolderKey, localRowName, localRowNameClashes, localPanelShows, selectedLocalRows, selectedLocalTrees } from './utils/localSelection';
+import { useEscapeCancelsConnect } from './hooks/useEscapeCancelsConnect';
 
 // W3.1 (#270.5): marker the backend connect commands return when the user
 // aborts an in-progress connection (Esc / "still connecting" Cancel). The
@@ -679,6 +688,14 @@ const UPDATE_COMPLETE_MIN_DWELL_MS = 700;
 const LISTING_CANCELLED = 'LISTING_CANCELLED';
 const isListingCancelled = (error: unknown): boolean =>
   String(error).includes(LISTING_CANCELLED);
+
+// A connect that signed in (`opened`, where it left the backend) and whose
+// start folder is not on the server. Keeps the server's words.
+class StartFolderMissing extends Error {
+  constructor(readonly folder: string, readonly opened: BackendMark, cause: unknown) {
+    super(String((cause as { message?: unknown })?.message ?? cause));
+  }
+}
 
 // A connect that reaches a 550 has ALREADY logged in: the server accepted the
 // credentials and then rejected the initial-path navigation (a CWD/LIST of the
@@ -781,6 +798,29 @@ const localEntryProperties = (f: LocalFile, dir: string): FileProperties => ({
   isRemote: false,
 });
 
+/** What a launch hands its connect (`connectToFtpImpl`). A 2FA challenge
+ *  keeps it for the retry, so the retried connect opens the link's folder
+ *  and reports its own landing (`onLanded`, with the retry's phase). */
+type LaunchConnectOpts = {
+  initialRemotePath?: string;
+  reusedTabFolder?: string | null;
+  launchReady?: () => boolean;
+  reuseOpenTab?: boolean;
+  onLanded?: (folder: string, phase: number) => void;
+};
+
+/** The folder a listing shows in the path bar: its plaintext path when the
+ *  backend reports one, else the path it listed. */
+const listedFolder = (response: FileListResponse): string =>
+  (response as FileListResponse & { display_current_path?: string }).display_current_path || response.current_path;
+
+/** An open tab and the account that opened it. */
+type OwnedSession = FtpSession & {
+  account: number | null | undefined;
+  /** The backend replacements ended when its connect returned. */
+  connectedAt?: number;
+};
+
 const App: React.FC = () => {
   // Mouse Back button (button code 3) → synthetic Escape, so any open
   // modal / dialog / dropdown closes via its existing Esc handler. See
@@ -872,6 +912,7 @@ const App: React.FC = () => {
     return 'checking';
   });
   const [showMigrationWizard, setShowMigrationWizard] = useState(false);
+  const [settingsInitialOAuthProvider, setSettingsInitialOAuthProvider] = useState<string | undefined>(undefined);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'connection' | 'filehandling' | 'transfers' | 'cloudproviders' | 'ui' | 'security' | 'privacy' | undefined>(undefined);
   // Sub-tab for the Appearance pane. The Settings panel stays mounted, so its
   // sub-tab remembers the last visit: the status bar language chip has to name
@@ -880,6 +921,32 @@ const App: React.FC = () => {
   // Path of a .aeroftp-keystore opened via OS file association: routes the
   // Settings panel to the Backup tab with the file preloaded (issue #214 pt.4a).
   const [settingsInitialKeystorePath, setSettingsInitialKeystorePath] = useState<string | undefined>(undefined);
+  // Counts the requests below: a panel that is already open follows a repeated
+  // request too, when the user has moved to another tab since the first one.
+  const [settingsRequest, setSettingsRequest] = useState(0);
+  // The one way to open Settings on something: a tab, a provider, a file.
+  const openSettingsOn = useCallback((target: {
+    tab?: typeof settingsInitialTab;
+    appearanceSubTab?: typeof settingsInitialAppearanceSubTab;
+    oauthProvider?: string;
+    keystorePath?: string;
+  }) => {
+    setSettingsInitialTab(target.tab);
+    setSettingsInitialAppearanceSubTab(target.appearanceSubTab);
+    setSettingsInitialOAuthProvider(target.oauthProvider);
+    setSettingsInitialKeystorePath(target.keystorePath);
+    setSettingsRequest(count => count + 1);
+    setShowSettingsPanel(true);
+  }, []);
+  // The one way to close Settings: what an opening asked for (a tab, a
+  // provider, a file) must not come back at the next ordinary one.
+  const closeSettings = useCallback(() => {
+    setShowSettingsPanel(false);
+    setSettingsInitialTab(undefined);
+    setSettingsInitialAppearanceSubTab(undefined);
+    setSettingsInitialOAuthProvider(undefined);
+    setSettingsInitialKeystorePath(undefined);
+  }, []);
 
   const localFilesInitStarted = useRef(false);  // Guard against re-running init effect
 
@@ -1025,8 +1092,29 @@ const App: React.FC = () => {
   // open. Code that runs in a session reads `liveConnectionParams` below.
   const [connectionParams, setConnectionParams] = useState<ConnectionParams>({ server: '', username: '', password: '' });
   // Multi-Session Tabs (Hybrid Cache Architecture)
-  const [sessions, setSessions] = useState<FtpSession[]>([]);
+  // The account the window shows, `undefined` until it is known, and the tabs
+  // with the account that opened each. A tab holds its sign-in, so only its
+  // account sees it and can reopen it: `sessions` are those of the account in
+  // the window, also if another one's were not closed when it changed.
+  const [tabsAccount, setTabsAccount] = useState<number | null | undefined>(undefined);
+  const tabsAccountRef = useRef<number | null | undefined>(undefined);
+  const [allSessions, setAllSessions] = useState<OwnedSession[]>([]);
+  const sessions = useMemo(() => allSessions.filter(tab => tab.account === tabsAccount), [allSessions, tabsAccount]);
+  // `backendReplacementSeqRef` when the account in the window came in: a tab
+  // whose connect ended before is of the previous one, and is not added.
+  const accountSinceRef = useRef(0);
+  const setSessions = useCallback((update: SetStateAction<FtpSession[]>) => {
+    const account = tabsAccountRef.current;
+    const since = accountSinceRef.current;
+    setAllSessions(prev => (typeof update === 'function' ? update(prev) : update)
+      .filter(tab => 'account' in tab || ((tab as Partial<OwnedSession>).connectedAt ?? since) >= since)
+      .map(tab => 'account' in tab ? tab as OwnedSession : { ...tab, account }));
+  }, []);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // Moves on when another account comes in: DevTools is mounted anew, which
+  // ends its terminals with their sessions, and so is the servers screen,
+  // which drops its connection drafts with the passwords typed in them.
+  const [windowMount, setWindowMount] = useState(0);
   // The params of the connection on screen: the active session's, else the
   // form (before a connect, during one from the servers screen, and on the
   // AeroCloud tab, which has no session). See resolveLiveConnectionParams.
@@ -1219,7 +1307,15 @@ const App: React.FC = () => {
   // too, where it really runs: `launchBatch`, `runSingles`, `uploadFile` and
   // `downloadFile`.
   const registerTransferCallback = (id: string, callback: () => unknown) => {
-    retryCallbacksRef.current.set(id, withTransferGeneration(callback));
+    retryCallbacksRef.current.set(id, withTransferGeneration(async () => {
+      // The one place every Start and Retry goes through: a row starts only
+      // for the account that queued it.
+      if (!transferQueue.isMineNow(id)) {
+        transferQueue.failTransfer(id, t('transfer.queuedForAnotherServer'));
+        return;
+      }
+      await callback();
+    }));
   };
   useEffect(() => {
     batchOpInFlightRef.current = scanningState.active;
@@ -1285,6 +1381,14 @@ const App: React.FC = () => {
   } | null>(null);
   // A sync or a restore runs inside the window, which owns their state.
   const [aeroSyncBusy, setAeroSyncBusy] = useState(false);
+  const aeroSyncBusyRef = useRef(false);
+  const devToolsDirtyRef = useRef(false);
+  /** Whether a server form in its tab has unsaved changes: IntroHub answers. */
+  const formsGuardRef = useRef<FormsGuard>(() => null);
+  const handleAeroSyncBusyChange = useCallback((busy: boolean) => {
+    aeroSyncBusyRef.current = busy;
+    setAeroSyncBusy(busy);
+  }, []);
   // CO-5: SFTP delta eligibility prompt. When the unified runner is
   // about to execute a connected-SFTP preset, we run
   // `sftp_probe_delta_eligibility`; if the verdict is "not eligible",
@@ -1362,6 +1466,22 @@ const App: React.FC = () => {
   const [showSupportDialog, setShowSupportDialog] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showShortcutsDialog, setShowShortcutsDialog] = useState(false);
+  const [showConnectUrlModal, setShowConnectUrlModal] = useState(false);
+  // The Connect to URL dialog can hold a URL with inline credentials or a
+  // masked password: discard that state when the account locks or changes,
+  // so the next account never sees a URL typed under the previous one.
+  useEffect(() => {
+    if (accountLockState === 'needed' || isAppLocked) setShowConnectUrlModal(false);
+  }, [accountLockState, isAppLocked]);
+  useEffect(() => {
+    const handleAccountChanged = (event: Event) => {
+      if ((event as CustomEvent<{ accountChanged?: boolean }>).detail?.accountChanged) {
+        setShowConnectUrlModal(false);
+      }
+    };
+    window.addEventListener(PROFILES_CHANGED_EVENT, handleAccountChanged);
+    return () => window.removeEventListener(PROFILES_CHANGED_EVENT, handleAccountChanged);
+  }, []);
   const [showCyberTools, setShowCyberTools] = useState(false);
   const [showProvidersDialog, setShowProvidersDialog] = useState(false);
   const [showMountManager, setShowMountManager] = useState<false | MountManagerOpenOptions>(false);
@@ -1416,6 +1536,7 @@ const App: React.FC = () => {
   const [remoteSyncResult, setRemoteSyncResult] = useState<{
     report: SyncRunReport;
     localLocal: boolean;
+    leftOut?: string[];
   } | null>(null);
   const remoteSyncRunningRef = useRef(false);
   const syncPreflightPendingRef = useRef<symbol | null>(null);
@@ -1524,8 +1645,11 @@ const App: React.FC = () => {
   // marker, etc.). Distinct from a plain server: surface a locked affordance so the
   // user can unlock in-panel instead of staring at raw ciphertext with no recovery.
   const [lockedOverlayProfile, setLockedOverlayProfile] = useState<{
-    savedServerId: string;
+    savedServerId?: string;
     kind: 'rclone-crypt' | 'aerocrypt';
+    /** The folder of an overlay the profile's binding does not open (one opened
+     *  from the dialog): it is unlocked there, not as the profile's. */
+    adHocScope?: string;
     /** Why the backend refused it, when it said (rclone-crypt: how to answer). */
     reason?: string;
   } | null>(null);
@@ -1550,13 +1674,22 @@ const App: React.FC = () => {
   const [cryptOverlayOwner, setCryptOverlayOwner] = useState<
     { savedServerId: string | null; sessionId: string | null } | null
   >(null);
+  // The account that opened the AeroCloud connection on screen, which has no tab.
+  const [cloudConnectionOwner, setCloudConnectionOwner] = useState<string>();
   // Guards the post-unlock reload against double-firing (React 18 StrictMode
   // double-invokes the effect in dev; a stable ref keyed by the activated vault
   // id makes the decrypted reload + activity log run exactly once per unlock).
   const overlayReloadedVaultRef = useRef<string | null>(null);
   // Serializes the auto-unlock so activeSessionId churn during the long Argon2id
   // window can't launch a second unlock (which would double the decrypted reload).
-  const overlayUnlockInFlightRef = useRef(false);
+  // Holds the connection (`quotaConnectionRef`) the unlock runs on: one left
+  // behind does not hold back the unlock of the connection that took over.
+  const overlayUnlockInFlightRef = useRef<number | false>(false);
+  // The connection whose pending unlock was asked from the badge: the panel
+  // stays on its folder, where a connect opens the Remote Path.
+  const overlayUnlockInPlaceRef = useRef<number | null>(null);
+  // Moved when an unlock was left behind and its tab was not: it is tried again.
+  const [overlayUnlockRetry, setOverlayUnlockRetry] = useState(0);
   // Activity-log entry id for the live "Opening encrypted overlay" -> green
   // "Encrypted overlay unlocked" phase, finalized by the phase-2 reload effect.
   const overlayLogIdRef = useRef<string | null>(null);
@@ -1637,6 +1770,7 @@ const App: React.FC = () => {
   const [showPCloudTrash, setShowPCloudTrash] = useState(false);
   const [showS3Trash, setShowS3Trash] = useState(false);
   const [showKDriveTrash, setShowKDriveTrash] = useState(false);
+  const [showDosyaTrash, setShowDosyaTrash] = useState(false);
   const [showAzureTrash, setShowAzureTrash] = useState(false);
   const [showNextcloudTrash, setShowNextcloudTrash] = useState(false);
   // The session and the backend connection generation the Nextcloud trash was
@@ -1646,7 +1780,27 @@ const App: React.FC = () => {
   // another sessionless connection, has another one).
   const [nextcloudTrashOwner, setNextcloudTrashOwner] = useState<{ sessionId: string | null; generation: number } | null>(null);
   const nextcloudTrashOpenSeqRef = useRef(0);
-  const [shareLinkDialog, setShareLinkDialog] = useState<{ path: string; fileName: string; providerName: string; providerIcon?: React.ReactNode } | null>(null);
+  // Same session and backend connection generation binding for the Dosya trash.
+  const [dosyaTrashOwner, setDosyaTrashOwner] = useState<{ sessionId: string | null; generation: number } | null>(null);
+  const dosyaTrashOpenSeqRef = useRef(0);
+  // A trash window lists and empties the connection it was opened on. It goes
+  // when that one is no longer on screen: its Empty button would act on the
+  // trash of the account that took over. Ctrl+L, a link, a dropped connection
+  // or a lock change it without a click outside the window.
+  const trashWindowOpen = showZohoTrash || showJottaTrash || showMegaTrash || showGDriveTrash || showBoxTrash
+    || showDropboxTrash || showOneDriveTrash || showFileLuTrash || showKoofrTrash || showInternxtTrash
+    || showB2Hidden || showOpenDriveTrash || showYandexTrash || showPCloudTrash || showS3Trash
+    || showKDriveTrash || showDosyaTrash || showAzureTrash || showNextcloudTrash;
+  useEffect(() => {
+    [setShowZohoTrash, setShowJottaTrash, setShowMegaTrash, setShowGDriveTrash, setShowBoxTrash,
+      setShowDropboxTrash, setShowOneDriveTrash, setShowFileLuTrash, setShowKoofrTrash, setShowInternxtTrash,
+      setShowB2Hidden, setShowOpenDriveTrash, setShowYandexTrash, setShowPCloudTrash, setShowS3Trash,
+      setShowKDriveTrash, setShowDosyaTrash, setShowAzureTrash, setShowNextcloudTrash].forEach(show => show(false));
+    // An open still waiting for its generation was asked for the window just closed.
+    nextcloudTrashOpenSeqRef.current += 1;
+    dosyaTrashOpenSeqRef.current += 1;
+  }, [activeSessionId, cloudConnectionOwner, isConnected, isAppLocked, accountLockState]);
+  const [shareLinkDialog, setShareLinkDialog] = useState<{ path: string; isDir: boolean; fileName: string; providerName: string; providerIcon?: React.ReactNode } | null>(null);
   const [fileLuFolderSettingsDialog, setFileLuFolderSettingsDialog] = useState<{
     path: string; name: string; filedrop: boolean; isPublic: boolean;
     target: QueuedTarget; preparedTarget: ReturnType<typeof prepareGuiTarget>;
@@ -1758,6 +1912,7 @@ const App: React.FC = () => {
   const [gitHubSyncWarning, setGitHubSyncWarning] = useState<{
     unpushedCount: number;
     branch: string;
+    canPushFirst: boolean;
     resolve: (action: 'push' | 'continue' | 'cancel') => void;
   } | null>(null);
   // SEC-P1-06: TOFU host key dialog state
@@ -1999,12 +2154,18 @@ const App: React.FC = () => {
   // TQ-7b: side map of re-executable descriptors (local/remote/profile).
   // TransferItem has a single `path` and cannot reconstruct a journal entry alone.
   const journalDescriptorsRef = React.useRef<Map<string, JournalDescriptorFields>>(new Map());
-  // Do not persist until the startup restore pass finishes (avoids wiping the journal on first paint).
-  const journalHydratedRef = React.useRef(false);
+  // The accounts whose journal was read, each with its creation time: only
+  // theirs is written, or a queue not restored yet would be wiped.
+  const journalHydratedRef = React.useRef(new Map<number | null, number | null>());
   const journalPersistTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const recordQueueDescriptor = React.useCallback((id: string, fields: JournalDescriptorFields) => {
+  // A quick connect row also keeps the server of `queuedFor`: after a restart
+  // no profile says where it goes.
+  const recordQueueDescriptor = React.useCallback((id: string, fields: JournalDescriptorFields, queuedFor?: QueuedTarget) => {
     journalDescriptorsRef.current.set(id, fields);
+    if (fields.profile_id !== null || !queuedFor) return;
+    void quickConnectServer(queuedFor).then(server => { if (server) fields.server = server; })
+      .catch(error => logger.warn('[TQ-7b] the server of a queued transfer was not recorded', error));
   }, []);
 
   // TQ-4-routing: dispatcher for staged -> pending transitions.
@@ -2040,24 +2201,29 @@ const App: React.FC = () => {
     prevQueueStatusRef.current = next;
 
     // TQ-7b: debounced journal persist (~450ms)
-    if (!journalHydratedRef.current) return;
+    if (journalHydratedRef.current.size === 0) return;
     if (journalPersistTimerRef.current) {
       clearTimeout(journalPersistTimerRef.current);
     }
     journalPersistTimerRef.current = setTimeout(() => {
       journalPersistTimerRef.current = null;
       const items = queueItemsRef.current;
-      if (items.length === 0) {
-        journalDescriptorsRef.current.clear();
-        void invoke('clear_transfer_queue_journal_cmd').catch(() => undefined);
-        return;
-      }
       const entries = buildJournalEntries(items, journalDescriptorsRef.current, {
         pruneMissing: true,
       });
-      // If nothing is journalable yet (descriptors lagging), skip rather than clear.
-      if (entries.length === 0) return;
-      void invoke('save_transfer_queue_journal_cmd', { entries }).catch(() => undefined);
+      // Each account's rows go to its own journal, also while another one is
+      // in the window: a transfer it left running ends in there.
+      for (const [account, created] of journalHydratedRef.current) {
+        const rows = new Set(items.filter(item => item.account === account).map(item => item.id));
+        if (rows.size === 0) {
+          void invoke('clear_transfer_queue_journal_cmd', { account, created }).catch(() => undefined);
+          continue;
+        }
+        const own = entries.filter(entry => rows.has(entry.id));
+        // If nothing is journalable yet (descriptors lagging), skip rather than clear.
+        if (own.length === 0) continue;
+        void invoke('save_transfer_queue_journal_cmd', { account, created, entries: own }).catch(() => undefined);
+      }
     }, 450);
 
     return () => {
@@ -2072,12 +2238,14 @@ const App: React.FC = () => {
   const circuitBreaker = useCircuitBreaker();
   const [isBatchPaused, setIsBatchPaused] = React.useState(false);
   const [batchPauseReason, setBatchPauseReason] = React.useState<string | null>(null);
-  const batchResumeResolverRef = React.useRef<((action: 'resume' | 'cancel') => void) | null>(null);
+  const batchResumeResolverRef = React.useRef<((action: BatchPauseAnswer) => void) | null>(null);
 
   // Race condition guard for loadLocalFiles: increments on each call,
   // stale responses are discarded when callId !== current counter value.
   const loadLocalCallIdRef = React.useRef(0);
   const loadLocalPendingRef = React.useRef<number | null>(null);
+  // Counts the folders asked for over the one shown: a reload is not one.
+  const loadLocalNavigationRef = React.useRef(0);
   const loadLocalWaitersRef = useRef(new Set<() => void>());
   const syncRefreshAbortRef = useRef<AbortController | null>(null);
   const syncCancelPendingRef = useRef<Promise<void> | null>(null);
@@ -2100,7 +2268,9 @@ const App: React.FC = () => {
   // Track if any transfer is active (for Logo animation)
   const hasQueueActivity = transferQueue.hasActiveTransfers;
   // Force stop mode: soft cancel was pressed, current file still transferring
-  const isForceStopMode = cancelLevelRef.current === 1 && transferQueue.items.some(i => i.status === 'transferring');
+  const isForceStopMode = cancelLevelRef.current === 1 && transferQueue.canStop('transferring');
+  // Stop acts on the queue of the account in the window alone.
+  const hasOwnQueueActivity = transferQueue.canStop('transferring', 'pending');
 
   // T-FLATTEN-DESCENDANTS: typing `*` or `**` (alone, or followed by a name
   // filter) flattens the entire subtree under currentLocalPath. We keep the
@@ -2539,8 +2709,34 @@ const App: React.FC = () => {
     };
   }, [masterPasswordSet, isAppLocked]);
 
+  /** A switch or a lock from the menu lets another account in, and that closes
+   *  the editors of this one: unsaved edits are asked about first. The lock
+   *  shortcut and the automatic lock lock at once and ask nothing: who comes
+   *  back to the same account finds the edits still there. */
+  const [leaveQuestion, setLeaveQuestion] = useState<{ kind: GuardKind; answer: (leave: boolean) => void } | null>(null);
+  const mayLeaveAccount = useLatestCallback((): Promise<boolean> => {
+    const kind = previewDirtyRef.current || devToolsDirtyRef.current ? 'dirty' : formsGuardRef.current();
+    if (!kind) return Promise.resolve(true);
+    leaveQuestion?.answer(false);
+    return new Promise(resolve => {
+      setLeaveQuestion({ kind, answer: leave => { setLeaveQuestion(null); resolve(leave); } });
+    });
+  });
+  const lockFromWindow = useLatestCallback(async (scope: LockScope) => await mayLeaveAccount() && lockNow.lock(scope));
+  const windowLocked = isAppLocked || !vaultBootComplete || accountLockState !== 'ready';
+  useEffect(() => {
+    const onLeave = (event: Event) => {
+      (event as CustomEvent<LeaveAccountDetail>).detail.answer = mayLeaveAccount();
+    };
+    window.addEventListener(LEAVE_ACCOUNT_EVENT, onLeave);
+    return () => window.removeEventListener(LEAVE_ACCOUNT_EVENT, onLeave);
+  }, [mayLeaveAccount]);
+  // Locked while the question was open: it is not asked again after the unlock.
+  const dropLeaveQuestion = useLatestCallback(() => leaveQuestion?.answer(false));
+  useEffect(() => { if (windowLocked) dropLeaveQuestion(); }, [windowLocked, dropLeaveQuestion]);
+
   const lockControllerInterrupt = useRef<() => void>(() => {});
-  const lockNow = useLockNow({ interruptController: () => lockControllerInterrupt.current(), vaultConfigured: masterPasswordSet, locked: isAppLocked || !vaultBootComplete || accountLockState !== 'ready', onVaultLocked: () => setIsAppLocked(true) });
+  const lockNow = useLockNow({ interruptController: () => lockControllerInterrupt.current(), vaultConfigured: masterPasswordSet, locked: windowLocked, onVaultLocked: () => setIsAppLocked(true) });
 
   // === Core hooks (must be before keyboard shortcuts) ===
   const { theme, setTheme, isDark } = useTheme();
@@ -2687,7 +2883,7 @@ const App: React.FC = () => {
   // AeroCloud state + event listeners (extracted hook)
   const {
     showCloudPanel, setShowCloudPanel,
-    cloudSyncing, isCloudActive,
+    cloudSyncing, cloudStopping, isCloudActive,
     isCloudPaused,
     cloudServerName,
     cloudLastSync,
@@ -2697,11 +2893,11 @@ const App: React.FC = () => {
     cloudPublicUrlBase,
     adoptOpenedCloudFolder,
   } = useCloudSync({
-    activityLog, humanLog, t, checkForUpdate, isAppLocked,
-    onSyncComplete: () => {
-      // Refresh both panels after AeroCloud sync completes
-      loadRemoteFiles(undefined, true);
-      loadLocalFiles(currentLocalPath);
+    activityLog, humanLog, t, checkForUpdate, isAppLocked, windowLocked, account: tabsAccount,
+    filePanels: {
+      isConnected,
+      refreshRemote: () => { void loadRemoteFiles(undefined, true); },
+      refreshLocal: () => { void loadLocalFiles(currentLocalPath); },
     },
   });
 
@@ -2718,11 +2914,24 @@ const App: React.FC = () => {
     error: (title: string, rawMessage?: string): string | null => {
       // A runner command's error ends with its classification tag, which the
       // user never sees (see `withoutErrorTag`).
-      const message = rawMessage === undefined ? undefined : withoutErrorTag(rawMessage);
+      // Central redaction for every notify.error: the title too can carry a
+      // raw error (e.g. t('toast.renameFailed', { error: String(e) })), so
+      // the Activity Log line, the toast and the debug panel all carry
+      // sanitized text only.
+      const safeTitle = sanitizeTransferErrorText(title);
+      const message = rawMessage === undefined ? undefined : sanitizeTransferErrorText(rawMessage);
       // Activity log: short title only. Debug panel: full details via console.error
-      logActivity('INFO', message ? `${title}: ${message}` : title, 'error');
-      if (message) console.error(`[ERROR] ${title}: ${message}`);
-      return showToastNotifications ? toastError(title, message) : null;
+      logActivity('INFO', message ? `${safeTitle}: ${message}` : safeTitle, 'error');
+      if (message) console.error(`[ERROR] ${safeTitle}: ${message}`);
+      return showToastNotifications ? toastError(safeTitle, message) : null;
+    },
+    // Toast + Debug panel only, NO Activity Log line: for failures whose log
+    // line was already written, so the log keeps exactly one entry per failure.
+    errorToastOnly: (title: string, rawMessage?: string): string | null => {
+      const safeTitle = sanitizeTransferErrorText(title);
+      const message = rawMessage === undefined ? undefined : sanitizeTransferErrorText(rawMessage);
+      if (message) console.error(`[ERROR] ${safeTitle}: ${message}`);
+      return showToastNotifications ? toastError(safeTitle, message) : null;
     },
     info: (title: string, message?: string): string | null => {
       logActivity('INFO', message ? `${title}: ${message}` : title, 'success');
@@ -2731,7 +2940,13 @@ const App: React.FC = () => {
     warning: (title: string, message?: string): string | null => {
       logActivity('INFO', message ? `${title}: ${message}` : title, 'success');
       return showToastNotifications ? toastWarning(title, message) : null;
-    }
+    },
+    // Toast only, NO Activity Log line: for outcomes whose log entry the
+    // operation's own events already closed (a server copy, #1633).
+    infoToastOnly: (title: string, message?: string): string | null =>
+      showToastNotifications ? toastInfo(title, message) : null,
+    warningToastOnly: (title: string, message?: string): string | null =>
+      showToastNotifications ? toastWarning(title, message) : null,
   }), [showToastNotifications, toastSuccess, toastError, toastInfo, toastWarning, logActivity]);
 
   useEffect(() => {
@@ -2770,17 +2985,22 @@ const App: React.FC = () => {
   // the backend, which makes the connect's tokio::select return CONNECT_CANCELLED;
   // `runConnect` then surfaces the calm cancelled toast. Idempotent and safe to
   // call when nothing is connecting.
-  const cancelActiveConnect = useCallback(async () => {
-    const token = activeConnectTokenRef.current;
-    if (!token) return;
-    connectCancelledRef.current = true;
+  // Cancels one attempt by its token: the cancel flag is that attempt's only
+  // while it is the live one, so a stale attempt's cancel never marks another.
+  const cancelConnectAttempt = useCallback(async (token: string) => {
+    if (activeConnectTokenRef.current === token) connectCancelledRef.current = true;
     try {
       await invoke('cancel_connection', { token });
     } catch (e) {
       // The backend call is best-effort: the connect may have already resolved.
-      logger.debug('[cancelActiveConnect] cancel_connection failed (likely already resolved):', e);
+      logger.debug('[cancelConnectAttempt] cancel_connection failed (likely already resolved):', e);
     }
   }, []);
+  const cancelActiveConnect = useCallback(async () => {
+    const token = activeConnectTokenRef.current;
+    if (!token) return;
+    await cancelConnectAttempt(token);
+  }, [cancelConnectAttempt]);
 
   // Arm a fresh connect attempt: mint a token, register it as the live attempt
   // so the Esc handler / "still connecting" Cancel can abort it, and start the
@@ -2792,6 +3012,8 @@ const App: React.FC = () => {
     activeConnectTokenRef.current = token;
     connectCancelledRef.current = false;
     if (stillConnectingTimerRef.current) clearTimeout(stillConnectingTimerRef.current);
+    // A dialog still open is of the attempt this one replaces, and says what that one waits for.
+    setStillConnecting(false);
     stillConnectingTimerRef.current = setTimeout(() => {
       // Only show the modal if this very attempt is still the live one.
       if (activeConnectTokenRef.current === token) setStillConnecting(true);
@@ -2799,16 +3021,35 @@ const App: React.FC = () => {
     return token;
   }, []);
 
+  // Ends one attempt: a no-op for an attempt another one replaced as the live
+  // one, whose still-connecting timer belongs to the live attempt.
   const endConnectAttempt = useCallback((token: string) => {
+    if (activeConnectTokenRef.current !== token) return;
     if (stillConnectingTimerRef.current) {
       clearTimeout(stillConnectingTimerRef.current);
       stillConnectingTimerRef.current = null;
     }
-    if (activeConnectTokenRef.current === token) {
-      activeConnectTokenRef.current = null;
-      setStillConnecting(false);
-    }
+    activeConnectTokenRef.current = null;
+    setStillConnecting(false);
   }, []);
+
+  // A saved connect's preparation (the Jianguoyun `dav` probe, the profile
+  // read and what follows until the connect command) runs under one held
+  // attempt that its own connect takes over, by passing the held token to
+  // `runConnect` / `cancellableConnect`, instead of arming a fresh one.
+  // Escape anywhere in that stretch cancels the whole logical connect: a fresh
+  // attempt would reset `connectCancelledRef`, and between the two attempts no
+  // token would be armed at all (Titan review 4604, F4/T10). The token has one
+  // owner: no other connect consumes, cancels or ends it (review 4612).
+  const holdConnectAttempt = useCallback((): string => beginConnectAttempt(), [beginConnectAttempt]);
+  // Ends a held attempt (an early return, a failure before the connect
+  // command, or after its connect); a no-op once it was ended or replaced.
+  const releaseHeldAttempt = useCallback((token: string) => {
+    endConnectAttempt(token);
+  }, [endConnectAttempt]);
+  // Whether this attempt was cancelled while it was the live one.
+  const attemptCancelled = (token: string): boolean =>
+    activeConnectTokenRef.current === token && connectCancelledRef.current;
 
   // Every connect in flight, by its connect token, with the connect phase that
   // was current when it began. The backend keeps one provider slot: a connect
@@ -2921,8 +3162,13 @@ const App: React.FC = () => {
   const cancellableConnect = useCallback(async <T,>(
     run: (connectToken: string) => Promise<T>,
     receipt?: ConnectReceipt,
+    held?: HeldConnectAttempt,
   ): Promise<T> => {
-    const token = beginConnectAttempt();
+    // Take over this connect's own held preparation attempt
+    // (`holdConnectAttempt`): same token, same cancel state, no gap in which
+    // Escape finds nothing armed. Never a fresh attempt then: arming one would
+    // make it the live attempt and reset the cancel of a newer connect's.
+    const token = held?.token ?? beginConnectAttempt();
     let hardTimer: ReturnType<typeof setTimeout> | null = null;
     // This connect replaces the backend's provider (`replacingBackend`),
     // unless the backend refuses it as cancelled before its install.
@@ -2941,6 +3187,9 @@ const App: React.FC = () => {
       }
     };
     try {
+      // Cancelled while it was held: the connect command is never sent, and
+      // the catch below shows the cancel toast.
+      if (held && attemptCancelled(token)) throw new Error(CONNECT_CANCELLED_MARKER);
       // Race the connect against a hard-timeout deadline so even a backend
       // command that can never answer (a panic strands the IPC resolver) still
       // resolves the UI. The deadline is re-armable so "Keep waiting" extends it.
@@ -2970,13 +3219,13 @@ const App: React.FC = () => {
       // calm "cancelled" path. Detect it before the cancel check because the
       // best-effort cancel below flips connectCancelledRef.
       if (isConnectHardTimeoutError(error)) {
-        void cancelActiveConnect();
+        void cancelConnectAttempt(token);
         throw t('toast.connectTimedOut');
       }
       // A user cancel surfaces a calm toast here (single point), then re-throws
       // so the connect flow's success path is aborted. The per-flow catch sees
       // the CONNECT_CANCELLED marker and skips its "connection failed" report.
-      if (connectCancelledRef.current || isConnectCancelledError(error)) {
+      if (attemptCancelled(token) || isConnectCancelledError(error)) {
         notify.info(t('toast.connectionCancelled'));
         throw new Error(CONNECT_CANCELLED_MARKER);
       }
@@ -2984,11 +3233,13 @@ const App: React.FC = () => {
     } finally {
       if (hardTimer) clearTimeout(hardTimer);
       extendHardTimeoutRef.current = null;
-      endConnectAttempt(token);
+      // A held attempt borrowed for a step of the preparation stays armed for
+      // the connect that follows; its owner ends it.
+      if (!held?.keep) endConnectAttempt(token);
       const mark = endReplacement(sent && !refusedBeforeInstall);
       if (receipt) receipt.mark = mark;
     }
-  }, [beginConnectAttempt, cancelActiveConnect, endConnectAttempt, notify, t]);
+  }, [beginConnectAttempt, cancelConnectAttempt, endConnectAttempt, notify, t]);
 
   // Whether the live connection is an SFTP profile that went on over SCP:
   // cleared by every connect, set by the `scp-mode` session event that
@@ -3022,30 +3273,235 @@ const App: React.FC = () => {
     params: Record<string, unknown>,
     scope?: ConnectScope,
     receipt?: ConnectReceipt,
+    heldToken?: string | null,
   ): Promise<T> => cancellableConnect<T>((token) => {
     wentOnOverScpRef.current = false;
-    return scope ? scope.cancellable(() => invoke<void>('cancel_connection', { token }),
+    return duringConnectWait(token, connectWaitOf(params), () => scope ? scope.cancellable(() => invoke<void>('cancel_connection', { token }),
       () => invoke<T>(command, { params: { ...params, connectToken: token } })) :
-      invoke<T>(command, { params: { ...params, connectToken: token } });
-  }, receipt).then((answer) => {
-    if (command === 'provider_connect') showConnectWarnings(answer);
+      invoke<T>(command, { params: { ...params, connectToken: token } }));
+  }, receipt, heldToken ? { token: heldToken } : undefined).then((answer) => {
+    if (command === 'provider_connect') {
+      noteSavedAccountStamp(params, answer);
+      showConnectWarnings(answer);
+    }
     return answer;
   }), [cancellableConnect, showConnectWarnings]);
 
-  // Esc aborts an in-progress connection. Always-mounted listener that only
-  // acts while a token is live, so it never competes with other Esc handlers
-  // when nothing is connecting.
+  // Esc aborts an in-progress connection (see useEscapeCancelsConnect).
+  useEscapeCancelsConnect(
+    () => !!activeConnectTokenRef.current,
+    () => { void cancelActiveConnect(); },
+  );
+
+  // File > Quit and the Ctrl+Q shortcut share one guarded handler. Quitting
+  // while a transfer is in flight would end the process immediately
+  // (exit_app), and an interrupted upload that writes the final remote name
+  // can truncate the remote file, so the quit is refused and the activity log
+  // is surfaced with the existing "Transfer in progress" string (no new i18n
+  // keys). The keydown binds the shortcut on every platform except macOS
+  // (whose app-global menu delivers Cmd+Q natively); on Windows the native
+  // menu bar is hidden by default, so its accelerator never fires. The
+  // EXITING guard in exit_app makes a double fire harmless.
+  // True while the preview's AeroImage has unsaved edits (reported by
+  // UniversalPreview): File > Quit must not discard them silently.
+  const previewDirtyRef = useRef(false);
+  // Count of internal local drag copies/moves in progress (maintained by
+  // useDragAndDrop), so overlapping drops keep quit blocked until the last
+  // drop settles (CodeRabbit 7AUFnl, Greptile 7AU0a_).
+  const localTransferCountRef = useRef(0);
+  // Live mirror of cloudSyncing so post-await quit rechecks never read a
+  // stale closure value.
+  const cloudSyncingRef = useRef(cloudSyncing);
+  useLayoutEffect(() => {
+    cloudSyncingRef.current = cloudSyncing;
+  }, [cloudSyncing]);
+  // Prevents concurrent File > Quit invocations while phase 1/2 awaits the
+  // backend worker or mount teardown, and locks AeroImage editing so no edit
+  // can be accepted and discarded while quit is committing (7AUFng).
+  const quitPendingRef = useRef(false);
+  const [quitPending, setQuitPending] = useState(false);
+
+  const quitLocked = useLatestCallback(() => windowLocked);
+  /** Why a quit asked from the lock screen, which covers the toasts, was refused. */
+  const [lockedRefusal, setLockedRefusal] = useState<string | null>(null);
+  useEffect(() => { if (!windowLocked) setLockedRefusal(null); }, [windowLocked]);
+  const lockFeedback = lockNow.error
+    ? <LockNowError error={lockNow.error} onClose={lockNow.dismissError} />
+    : lockedRefusal && <LockNotice title={lockedRefusal} onClose={() => setLockedRefusal(null)} />;
+  /** From the last question to the exit, a server form takes no more edits. */
+  const [formsLocked, setFormsLocked] = useState(false);
+  const handleQuit = useLatestCallback(async () => {
+    if (quitPendingRef.current) return;
+    const refuseQuit = (title: string) => {
+      setShowActivityLog(true);
+      if (quitLocked()) setLockedRefusal(title);
+      window.dispatchEvent(
+        new CustomEvent('aeroftp-toast', {
+          detail: {
+            type: 'warning',
+            title,
+            important: true,
+          },
+        }),
+      );
+      // If Tray > Quit was refused while the window was hidden to tray,
+      // reveal and focus it so the user sees the dirty editor or warning.
+      void (async () => {
+        try {
+          const win = getCurrentWindow();
+          if (!(await win.isVisible())) {
+            await win.show();
+            await win.unminimize();
+            await win.setFocus();
+          }
+        } catch {
+          // Non-Tauri / test environment
+        }
+      })();
+    };
+    const refusalTitle = (): string | null => {
+      if (previewDirtyRef.current || devToolsDirtyRef.current) {
+        // Unsaved image or DevTools code edits: keep them instead of exiting (7AWzYY).
+        return t('modalGuard.dirtyTitle');
+      }
+      if (
+        hasActiveTransfers({
+          activeTransfer: activeTransferRef.current,
+          batchPending: batchOperationPendingRef.current,
+          inFlight: transfersInFlightRef.current,
+          queueActive: transferQueue.hasActiveTransfersNow(),
+          cloudSyncing: cloudSyncingRef.current,
+          syncRunning: Boolean(syncRunnerPendingRef.current) || aeroSyncBusyRef.current,
+          localDragCount: localTransferCountRef.current,
+        })
+      ) {
+        return t('transfer.crossProfile.transferInProgress');
+      }
+      return null;
+    };
+    const initialRefusal = refusalTitle();
+    if (initialRefusal) {
+      refuseQuit(initialRefusal);
+      return;
+    }
+    quitPendingRef.current = true;
+    setQuitPending(true);
+    let prepared = false;
+    let quitCommitted = false;
+    try {
+      const discarded = new Set<symbol>();
+      const remainingRefusal = () => {
+        const kind = formsGuardRef.current(revision => !discarded.has(revision));
+        return refusalTitle() ?? (kind ? t(kind === 'busy' ? 'modalGuard.busyTitle' : 'modalGuard.dirtyTitle') : null);
+      };
+      if (formsGuardRef.current()) {
+        // A tray quit must not wait on a hidden dialog. Re-read lock and
+        // editor state after revealing the window, before asking anything.
+        const win = getCurrentWindow();
+        if (!(await win.isVisible())) await win.show();
+        await win.unminimize();
+        await win.setFocus();
+        const refusal = refusalTitle();
+        if (refusal || quitLocked()) {
+          refuseQuit(refusal ?? t(formsGuardRef.current() === 'busy' ? 'modalGuard.busyTitle' : 'modalGuard.dirtyTitle'));
+          return;
+        }
+        const kind = formsGuardRef.current(revision => {
+          discarded.add(revision);
+          return true;
+        });
+        if (kind === 'busy') {
+          refuseQuit(t('modalGuard.busyTitle'));
+          return;
+        }
+        if (kind && !(await mayLeaveAccount())) return;
+        const afterQuestion = remainingRefusal();
+        if (afterQuestion) {
+          refuseQuit(afterQuestion);
+          return;
+        }
+      }
+      setFormsLocked(true);
+      // Phase 1: quiesce any idle AeroCloud worker and hold CloudSyncGuard
+      // without exiting yet.
+      await prepareQuitApp();
+      prepared = true;
+      // Phase 2 pre-commit check: re-read ALL live frontend guards after the
+      // backend wait, so any upload, local copy, drag, panel sync, or image
+      // edit started while waiting aborts quit and restores AeroCloud instead
+      // of being interrupted or discarded (7AKkGg, 7AOzGJ, 7AOzGS, 7AUFng,
+      // 7AU0a2).
+      const postWaitRefusal = remainingRefusal();
+      if (postWaitRefusal) {
+        prepared = false;
+        try {
+          await cancelPreparedQuit();
+        } catch (cancelErr) {
+          console.error('cancel_prepared_quit failed', cancelErr);
+        }
+        refuseQuit(postWaitRefusal);
+        return;
+      }
+      await quitApp();
+      prepared = false;
+      quitCommitted = true;
+    } catch (err) {
+      if (prepared) {
+        prepared = false;
+        try {
+          await cancelPreparedQuit();
+        } catch (cancelErr) {
+          console.error('cancel_prepared_quit failed', cancelErr);
+        }
+      }
+      if (
+        String(err).includes('cloud_sync_in_progress') ||
+        String(err).includes('Active file transfer')
+      ) {
+        refuseQuit(
+          previewDirtyRef.current || devToolsDirtyRef.current
+            ? t('modalGuard.dirtyTitle')
+            : t('transfer.crossProfile.transferInProgress'),
+        );
+        return;
+      }
+      console.error('quit_app failed', err);
+      refuseQuit(String(err));
+    } finally {
+      // Keep preview and DevTools editors locked after quit_app succeeds until
+      // the main-thread process exit finishes; unlock only on refusal/failure
+      // (review 6213921265, App.tsx:24134).
+      if (!quitCommitted) {
+        quitPendingRef.current = false;
+        setQuitPending(false);
+        setFormsLocked(false);
+      }
+    }
+  });
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && activeConnectTokenRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        void cancelActiveConnect();
-      }
+      if (!isQuitShortcut(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void handleQuit();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [cancelActiveConnect]);
+  }, [handleQuit]);
+
+  // Route native menu Quit and tray Quit through the same guarded two-phase
+  // `handleQuit` flow so editors lock and dirty checks run before exit (7Aom0X).
+  // Only run `handleQuit` if the backend accepted the ACK (mutual exclusion
+  // with the backend fallback timeout).
+  useTauriListener<number>('native-quit-request', (event) => {
+    void ackNativeQuitRequest(event.payload)
+      .then((accepted) => {
+        if (accepted) {
+          void handleQuit();
+        }
+      })
+      .catch(() => undefined);
+  });
 
   // Issue #215: cross-component toast bus. Any component can dispatch a
   // `CustomEvent('aeroftp-toast', { detail: {...} })` to surface a toast
@@ -3088,13 +3544,15 @@ const App: React.FC = () => {
   // Action of the "app keys missing" toast (notifyOAuthKeysUnavailable): open
   // Settings on the tab where the user's own OAuth app keys are entered.
   useEffect(() => {
-    const openOAuthSettings = () => {
-      setSettingsInitialTab('cloudproviders');
-      setShowSettingsPanel(true);
+    const openOAuthSettings = (event: Event) => {
+      openSettingsOn({
+        tab: 'cloudproviders',
+        oauthProvider: (event as CustomEvent<{ provider?: string } | null>).detail?.provider,
+      });
     };
     window.addEventListener(OPEN_OAUTH_SETTINGS_EVENT, openOAuthSettings);
     return () => window.removeEventListener(OPEN_OAUTH_SETTINGS_EVENT, openOAuthSettings);
-  }, []);
+  }, [openSettingsOn]);
 
   // Preview: handled by usePreview hook
   // Called on a click, long after the render that declares these.
@@ -3114,6 +3572,10 @@ const App: React.FC = () => {
     previewNext, previewPrevious, hasPreviewNext, hasPreviewPrevious,
     viewMode, setViewMode,
   } = preview;
+  // Clear the unsaved-image-edit flag when the preview closes.
+  useEffect(() => {
+    if (!universalPreviewOpen) previewDirtyRef.current = false;
+  }, [universalPreviewOpen]);
   const [devToolsMaximized, setDevToolsMaximized] = useState(false);
   const toggleDualLocalPanel = useCallback(() => {
     setShowDualLocalPanel(prev => {
@@ -3285,11 +3747,14 @@ const App: React.FC = () => {
     return applyPanelSelection(target, names, mode);
   };
 
-  // Keyboard Shortcuts
-  useKeyboardShortcuts({
+  // Keyboard Shortcuts. Off under a trash window, which can leave the focus on
+  // the panel behind it: Delete or F2 would act on the files it covers.
+  useKeyboardShortcuts(trashWindowOpen ? {} : {
     'F1': () => setShowShortcutsDialog(v => !v),
     'Ctrl+,': () => setShowSettingsPanel(true),
     'Ctrl+Shift+P': () => setShowCommandPalette(v => !v),
+    // File > Connect to URL...: always available, also on the connection screen.
+    'Ctrl+L': () => setShowConnectUrlModal(true),
     'Ctrl+Shift+L': () => setShowActivityLog(v => !v),
     'Ctrl+Shift+M': () => setShowDebugPanel(v => !v),
     'Ctrl+T': cycleTheme,
@@ -3667,7 +4132,7 @@ const App: React.FC = () => {
       else if (showCyberTools) setShowCyberTools(false);
       else if (showShortcutsDialog) setShowShortcutsDialog(false);
       else if (showAboutDialog) setShowAboutDialog(false);
-      else if (showSettingsPanel) setShowSettingsPanel(false);
+      else if (showSettingsPanel) closeSettings();
       // The input and confirm dialogs answer ESC themselves (useGuardedClose),
       // the confirm through its onCancel: several confirmations are awaited as
       // promises (trash choices, overwrite prompts) and settle only there.
@@ -3704,10 +4169,14 @@ const App: React.FC = () => {
       mode?: string;
       algorithm?: string;
     },
+    /** Whether the answer still describes the profile as stored now: an edit
+     *  of its bucket or endpoint while the read ran leaves it as it was. */
+    stillOwns?: (server: ServerProfile) => boolean,
   ) => {
     if (!profileId) return;
     try {
       await mergeSavedServerProfile(profileId, server => {
+        if (stillOwns && !stillOwns(server)) return server;
         const prev = server.lastBucketEncryption;
         if (read.state === 'unknown' && prev && prev.state !== 'unknown') return server;
         return {
@@ -3732,58 +4201,17 @@ const App: React.FC = () => {
   // round-trip on every render.
   const persistQuotaToProfile = async (
     profileId: string | undefined,
-    quota: {
-      used: number;
-      total: number;
-      usedSource?: 'api' | 'scan';
-      used_at?: string;
-      fileCount?: number;
-      versioningBytes?: number;
-    },
+    answer: QuotaFigure | 'unsupported',
+    /** Whether the figure still describes the profile as stored now: an edit
+     *  of its endpoint, account or start folder while the read or scan ran
+     *  leaves the stored figure as it was (review on #1712). */
+    stillOwns?: (server: ServerProfile) => boolean,
   ) => {
     if (!profileId) return;
     try {
       await mergeSavedServerProfile(profileId, server => {
-        // Single effective-quota rule (item 4a): the API total wins; when
-        // it is 0 (B2, no-quota S3/WebDAV/FTP) fall back to the profile's
-        // manual override so the cached My Servers bar still renders.
-        const eff = resolveEffectiveQuota(
-          quota.used,
-          quota.total,
-          server.options?.manualTotalBytes,
-        );
-        const prev = server.lastQuota;
-        // Never let an API quota read downgrade a recursive-scan baseline.
-        // SFTP statfs reports whole-disk used (not the user's allotment)
-        // and many quota WebDAV servers return used=0; both pass the
-        // apiHasData guard. Without this, reconnecting after an explicit
-        // "Calculate used storage" scan + manual cap would clobber the
-        // accurate scanned `used` with the whole-disk figure or 0,
-        // regressing the headline item 4a/4b promise. Keep the scan
-        // figures for `used`; still refresh `total` (cap can legitimately
-        // come from API/manual).
-        const keepScanUsed =
-          quota.usedSource === 'api' &&
-          prev?.usedSource === 'scan' &&
-          typeof prev.used === 'number' &&
-          prev.used > 0 &&
-          eff.used < prev.used;
-        return {
-          ...server,
-          lastQuota: {
-            used: keepScanUsed ? prev.used : eff.used,
-            total: eff.total,
-            fetched_at: new Date().toISOString(),
-            totalSource: eff.totalSource === 'none' ? undefined : eff.totalSource,
-            usedSource: keepScanUsed ? 'scan' : (quota.usedSource ?? prev?.usedSource),
-            used_at: keepScanUsed ? prev.used_at : (quota.used_at ?? prev?.used_at),
-            fileCount: keepScanUsed ? prev.fileCount : (quota.fileCount ?? prev?.fileCount),
-            // Versioning bytes only ever come from the API quota read; a
-            // recursive scan does not measure them, so preserve the prior
-            // value rather than clobbering it with undefined on a scan merge.
-            versioningBytes: quota.versioningBytes ?? prev?.versioningBytes,
-          },
-        };
+        if (stillOwns && !stillOwns(server)) return server;
+        return withQuotaAnswer(server, answer, new Date().toISOString());
       });
       // Refresh the My Servers panel so the card reflects the new quota
       // without requiring a full app reload.
@@ -3862,16 +4290,10 @@ const App: React.FC = () => {
       const byId = all.find(s => s.id === cand);
       if (byId) return byId;
     }
-    const liveProto = cp.protocol || 'ftp';
-    const liveUser = cp.username;
-    const liveHostRaw = cp.server || '';
-    const liveHost = serverHost(liveHostRaw.split('/')[0]);
-    const matchesLive = (s: ServerProfile): boolean =>
-      (s.protocol || 'ftp') === liveProto
-      && s.username === liveUser
-      && (s.host === liveHostRaw
-        || serverHost((s.host || '').split('/')[0]) === liveHost);
-    const matches = all.filter(matchesLive);
+    // Protocol, user and host; for WebDAV the whole endpoint (scheme, host,
+    // effective port, base URL, user, anonymity): two servers that share a
+    // user name and a folder layout are not one account (review on #1712).
+    const matches = all.filter(s => profileMatchesConnection(s, cp));
     return matches.length === 1 ? matches[0] : undefined;
   };
 
@@ -3880,7 +4302,7 @@ const App: React.FC = () => {
   // command answers from the bucket listing read at connect, so this costs no
   // request, and it refuses on every other provider, which is why the call is
   // gated by protocol rather than by catching the refusal.
-  const fetchBucketEncryption = async (protocol?: string, freshSessionParams?: ConnectionParams) => {
+  const fetchBucketEncryption = async (protocol: string | undefined, tab: QuotaTab) => {
     // Typed against the union on purpose. `protocol` arrives as a bare string,
     // so a wrong literal here compiles and the guard simply never opens, which
     // is how this shipped reading `'b2'`, a value no profile ever carries. As a
@@ -3895,12 +4317,13 @@ const App: React.FC = () => {
         algorithm?: string;
       }>('provider_bucket_encryption');
       const all = await loadSavedServerProfiles().catch(() => [] as ServerProfile[]);
-      // Resolved here, as the quota read does it: the session is state on the
-      // component, not something this scope inherits.
-      const activeSession = sessions.find(s => s.id === activeSessionId);
-      const liveCp = freshSessionParams || liveConnectionParams;
-      const profileId = resolveLiveProfile(all, liveCp, activeSession, freshSessionParams?.savedServerId)?.id;
-      void persistBucketEncryptionToProfile(profileId, read);
+      // Resolved against the tab the quota read is about, as the quota read
+      // does it: never the session of the render that started the read.
+      const owner = resolveQuotaOwner(all, tab);
+      // The setting is the bucket's: saved only on a profile that names this
+      // bucket, checked again on the stored profile (review on #1712).
+      void persistBucketEncryptionToProfile(owner.owns ? owner.profile?.id : undefined, read,
+        server => profileOwnsConnection(server, tab.params));
     } catch (e) {
       console.warn('[BucketEncryption] read failed:', e);
     }
@@ -3909,9 +4332,16 @@ const App: React.FC = () => {
   const fetchStorageQuota = async (
     protocol?: string,
     freshSessionParams?: ConnectionParams,
-    lifecycle?: { newConnection?: boolean },
+    lifecycle?: {
+      newConnection?: boolean;
+      /** The tab this read is about, from the connect, reuse or switch that
+       *  made it live: the render that calls here still holds the outgoing
+       *  tab's session and folder, so neither is read for it. */
+      tab?: QuotaTab;
+    },
   ) => {
-    void fetchBucketEncryption(protocol, freshSessionParams);
+    const tab = lifecycle?.tab ?? currentQuotaTab(freshSessionParams);
+    void fetchBucketEncryption(protocol, tab);
     // A caller that has just connected opens a new quota connection. The
     // automatic scan below inherits `connection`, so it stays tied to the
     // backend this fetch resolved its profile against.
@@ -3922,18 +4352,31 @@ const App: React.FC = () => {
     // update: an automatic scan would increment this ref and become current
     // again, reading the new provider and persisting its data under the old ID.
 
+    // The read gave no figure, for whatever reason: the connection then behaves
+    // as a backend without a quota, with the cached figure and the manual cap
+    // below, instead of an empty bar.
+    let usageUnavailable = false;
+    // The server's own answer that it has no quota (WebDAV without the
+    // properties), which is saved in place of an earlier API figure.
+    let notReported = false;
+    // The server refuses the question, and will the next time too. A figure
+    // saved earlier stays; without one the answer is saved, so the card stops
+    // asking to connect. Any other failure (offline, timeout, expired session)
+    // saves nothing.
+    let refused = false;
+
     // InfiniCloud: use REST API for quota (more accurate than WebDAV PROPFIND)
-    // freshSessionParams provides enriched options (infinicloudNode) immediately after connect,
-    // before the session state is updated by React
-    const activeSession = sessions.find(s => s.id === activeSessionId);
-    const opts = freshSessionParams?.options || liveConnectionParams.options;
-    const pid = freshSessionParams?.providerId || liveConnectionParams.providerId;
+    // The tab's params carry the enriched options (infinicloudNode) right
+    // after connect, before the session state is updated by React.
+    const liveCp = tab.params;
+    const opts = liveCp.options;
+    const pid = liveCp.providerId;
     if (pid === 'infinicloud' && opts?.apiKey && opts?.infinicloudNode) {
       try {
         const quota = await invoke<{ total: number; used: number; available: number }>('infinicloud_quota', {
           node: opts.infinicloudNode,
-          username: freshSessionParams?.username || liveConnectionParams.username || '',
-          password: freshSessionParams?.password || liveConnectionParams.password || '',
+          username: liveCp.username || '',
+          password: liveCp.password || '',
           apiKey: opts.apiKey,
         });
         if (version === quotaVersionRef.current) {
@@ -3944,23 +4387,20 @@ const App: React.FC = () => {
         // written onto a different profile's card across open sessions.
         const all = await loadSavedServerProfiles().catch(() => [] as ServerProfile[]);
         if (version !== quotaVersionRef.current) return;
-        const liveCp = freshSessionParams || liveConnectionParams;
-        const profileId = resolveLiveProfile(all, liveCp, activeSession, freshSessionParams?.savedServerId)?.id;
-        void persistQuotaToProfile(profileId, { used: quota.used, total: quota.total, usedSource: 'api' });
+        // An account figure: saved on the profile that holds this account.
+        const owner = resolveQuotaOwner(all, tab);
+        void persistQuotaToProfile(owner.profile && profileHoldsAccount(owner.profile, liveCp) ? owner.profile.id : undefined,
+          { used: quota.used, total: quota.total, usedSource: 'api' },
+          server => profileHoldsAccount(server, liveCp));
+        return;
       } catch (e) {
         console.warn('[StorageQuota] InfiniCloud quota failed:', e);
-        if (version === quotaVersionRef.current) setStorageQuota(null);
+        usageUnavailable = true;
       }
-      return;
     }
 
-    const asksBackendForUsage = !!protocol
+    const asksBackendForUsage = !usageUnavailable && !!protocol
       && (connectionSupportsStorageQuota(protocol as ProviderType, opts) || s3PresetReportsUsage(protocol, pid));
-    // An S3 preset that reports usage on request may still refuse it (a key
-    // that cannot read the stats, a gateway without the extension): that
-    // connection then behaves as plain S3, with the cached scan, the manual
-    // cap and the opt-in first scan below, instead of an empty bar.
-    let usageUnavailable = false;
     if (asksBackendForUsage) {
       try {
         const info = await invoke<{ used: number; total: number; free: number; versioningBytes?: number }>('provider_storage_info');
@@ -3970,9 +4410,16 @@ const App: React.FC = () => {
         // open session's.
         const all = await loadSavedServerProfiles().catch(() => [] as ServerProfile[]);
         if (version !== quotaVersionRef.current) return;
-        const liveCp = freshSessionParams || liveConnectionParams;
-        const prof = resolveLiveProfile(all, liveCp, activeSession, freshSessionParams?.savedServerId);
-        const profileId = prof?.id;
+        // The tab's own profile, or the one its connection alone matches.
+        // The API figure is the account's: it is saved only on a profile
+        // that holds this account (its own connection, or another mode of a
+        // provider whose modes address one account, #385).
+        const owner = resolveQuotaOwner(all, tab);
+        const profileId = owner.profile && profileHoldsAccount(owner.profile, liveCp) ? owner.profile.id : undefined;
+        // Its cached figure, manual cap and scan opt-in only from a profile
+        // that owns this connection: a match the destination check refused
+        // (another base path, port or bucket) lends none (review on #1712).
+        const prof = owner.owns ? owner.profile : undefined;
         // A user-set manual cap is a TRUE override and wins even over an
         // API total (SFTP statfs = whole server disk, not the user's
         // allotment), so resolve it from the matched profile (source of
@@ -3995,16 +4442,17 @@ const App: React.FC = () => {
         // all answer 0/0; SFTP statfs can too). Persisting that 0 wiped
         // the cached scan on every reconnect (card "zeroed", StatusBar
         // flashed to 0 B). When the API has no usable figure, treat it
-        // like a no-quota backend: seed from the cached scan / manual
-        // cap and DON'T persist (never downgrade a 'scan' used to 0).
+        // like a no-quota backend: seed from the cached scan / manual cap,
+        // and save the answer in place of a figure an earlier read left.
         const apiHasData = info.used > 0 || info.total > 0;
         if (!apiHasData) {
-          const q = prof?.lastQuota;
+          void persistQuotaToProfile(profileId, 'unsupported', server => profileHoldsAccount(server, liveCp));
+          const q = prof?.lastQuota?.usedSource === 'scan' ? prof.lastQuota : undefined;
           const autoScan = !!(prof?.options?.autoScanUsedOnConnect || opts?.autoScanUsedOnConnect);
-          const hasScanBaseline = !!q && (q.usedSource === 'scan' || q.used > 0);
+          const hasScanBaseline = !!q;
           if (version === quotaVersionRef.current) {
-            if (q && (q.used > 0 || q.total > 0)) {
-              const cached = resolveEffectiveQuota(q.used, q.total, manualTotal);
+            if (q && q.used > 0) {
+              const cached = resolveEffectiveQuota(q.used, 0, manualTotal);
               setStorageQuota({
                 used: cached.used,
                 total: cached.total,
@@ -4018,12 +4466,7 @@ const App: React.FC = () => {
             }
           }
           if (autoScan && !hasScanBaseline) {
-            void scanUsedStorage({
-              automatic: true,
-              connectionParams: liveCp,
-              profileHint: prof,
-              connection,
-            });
+            void scanUsedStorage({ automatic: true, tab, connection });
           }
           return;
         }
@@ -4032,27 +4475,23 @@ const App: React.FC = () => {
         if (version === quotaVersionRef.current) {
           setStorageQuota({ used: eff.used, total: eff.total, free: info.free });
         }
-        void persistQuotaToProfile(profileId, { used: info.used, total: info.total, usedSource: 'api', versioningBytes: info.versioningBytes });
+        void persistQuotaToProfile(profileId,
+          { used: info.used, total: info.total, usedSource: 'api', versioningBytes: info.versioningBytes },
+          server => profileHoldsAccount(server, liveCp));
         const autoScan = !!(prof?.options?.autoScanUsedOnConnect || opts?.autoScanUsedOnConnect);
         const hasScanBaseline = !!prof?.lastQuota && (prof.lastQuota.usedSource === 'scan' || prof.lastQuota.used > 0);
         const scanEligibleProtocol =
           ['ftp', 'ftps', 'sftp', 'scp', 's3', 'webdav'].includes(protocol) ||
           isMegaCmdQuotaProfile(liveCp, prof);
         if (autoScan && scanEligibleProtocol && !hasScanBaseline) {
-          void scanUsedStorage({
-            automatic: true,
-            connectionParams: liveCp,
-            profileHint: prof,
-            connection,
-          });
+          void scanUsedStorage({ automatic: true, tab, connection });
         }
       } catch (e) {
         console.warn('[StorageQuota] Failed to fetch:', e);
-        if (s3PresetReportsUsage(protocol, pid) && !connectionSupportsStorageQuota(protocol as ProviderType, opts)) {
-          usageUnavailable = true;
-        } else if (version === quotaVersionRef.current) {
-          setStorageQuota(null);
-        }
+        const reason = String(e);
+        refused = reason.includes('Quota request refused') || reason.includes('Permission denied');
+        notReported = !refused && reason.includes('Operation not supported');
+        usageUnavailable = true;
       }
     }
     if (!asksBackendForUsage || usageUnavailable) {
@@ -4068,26 +4507,40 @@ const App: React.FC = () => {
       try {
         const all = await loadSavedServerProfiles();
         if (version !== quotaVersionRef.current) return;
-        const liveCp = freshSessionParams || liveConnectionParams;
-        const prof = resolveLiveProfile(all, liveCp, activeSession, freshSessionParams?.savedServerId);
-        if (prof) {
-          const q = prof.lastQuota;
+        // Only a profile that owns this connection lends its cache, cap and
+        // opt-in (review on #1712).
+        const owner = resolveQuotaOwner(all, tab);
+        const prof = owner.owns ? owner.profile : undefined;
+        if (notReported || refused) {
+          void persistQuotaToProfile(owner.profile && profileHoldsAccount(owner.profile, liveCp) ? owner.profile.id : undefined,
+            'unsupported', server => profileHoldsAccount(server, liveCp) && (notReported || !server.lastQuota));
+        }
+        // An unsaved connection has no cache; its cap and opt-in are the form's.
+        {
+          // A figure the server no longer stands behind is not shown again.
+          const q = notReported && prof?.lastQuota?.usedSource !== 'scan' ? undefined : prof?.lastQuota;
           // The saved profile is the source of truth for the manual cap
           // and the opt-in (the form persists them there), not the live
           // session options which may be stale after edit+reconnect.
-          const manualTotal = (typeof prof.options?.manualTotalBytes === 'number'
-            && prof.options.manualTotalBytes > 0)
-            ? prof.options.manualTotalBytes
-            : opts?.manualTotalBytes;
-          const autoScan = !!(prof.options?.autoScanUsedOnConnect || opts?.autoScanUsedOnConnect);
+          // As above, never for a provider that serves its own quota.
+          const manualTotal = effectiveManualCap(
+            (typeof prof?.options?.manualTotalBytes === 'number' && prof.options.manualTotalBytes > 0)
+              ? prof.options.manualTotalBytes
+              : opts?.manualTotalBytes,
+            prof?.protocol ?? liveCp.protocol, prof?.providerId ?? liveCp.providerId, prof?.host ?? liveCp.server, prof?.options ?? liveCp.options,
+          );
+          // A saved 0/0 is a scan of an empty server, not a figure to show: it
+          // must not hide the manual cap.
+          const hasFigure = !!q && (q.used > 0 || q.total > 0);
+          const autoScan = !!(prof?.options?.autoScanUsedOnConnect || opts?.autoScanUsedOnConnect);
           // After a refused usage call the cached figure may be the one the API
           // gave before, which is no scan: only a real scan counts as the
           // baseline there, so the opted-in first scan can still run.
           const hasScanBaseline = !!q && (usageUnavailable
             ? q.usedSource === 'scan'
             : (q.usedSource === 'scan' || q.used > 0));
-          if (q && (q.used > 0 || q.total > 0)) {
-            const eff = resolveEffectiveQuota(q.used, q.total, manualTotal);
+          if (q && hasFigure) {
+            const eff = resolveEffectiveQuota(q.used, notReported ? 0 : q.total, manualTotal);
             if (version === quotaVersionRef.current) {
               setStorageQuota({
                 used: eff.used,
@@ -4098,21 +4551,18 @@ const App: React.FC = () => {
             }
             seeded = true;
           }
-          if (autoScan && !hasScanBaseline) {
+          // After a read that failed for a moment the next one may give the
+          // figure: no long walk starts for it.
+          if (autoScan && !hasScanBaseline && (!usageUnavailable || notReported || refused)) {
             // The user explicitly opted in. Seed the manual cap first (when
             // present), then start the recursive walk so FTP/S3/WebDAV cards
             // get their first real `used` value on this connection.
-            if (manualTotal && manualTotal > 0 && version === quotaVersionRef.current && !q) {
+            if (manualTotal && manualTotal > 0 && version === quotaVersionRef.current && !hasFigure) {
               setStorageQuota({ used: 0, total: manualTotal, free: manualTotal });
             }
-            void scanUsedStorage({
-              automatic: true,
-              connectionParams: liveCp,
-              profileHint: prof,
-              connection,
-            });
+            void scanUsedStorage({ automatic: true, tab, connection });
             seeded = true;
-          } else if (manualTotal && manualTotal > 0 && !q) {
+          } else if (manualTotal && manualTotal > 0 && !hasFigure) {
             // A manual cap is configured but nothing scanned yet: show
             // "- / cap" instead of clearing the StatusBar to nothing.
             if (version === quotaVersionRef.current) {
@@ -4128,6 +4578,17 @@ const App: React.FC = () => {
     }
   };
 
+  // The tab this render shows, for a quota read or a scan this render starts
+  // itself (the status bar action, the refresh after an upload). A connect,
+  // reuse or switch hands its own tab over instead (`QuotaTab`).
+  const currentQuotaTab = (params?: ConnectionParams): QuotaTab => {
+    const active = sessions.find(s => s.id === activeSessionId);
+    const shown = active
+      ? quotaTabOf(active, currentRemotePath)
+      : { savedServerId: null, currentPath: currentRemotePath, capture: null };
+    return { ...shown, params: params || liveConnectionParams, savedServerId: params?.savedServerId || shown.savedServerId };
+  };
+
   // Item 4b: explicit "used storage" scan for the connected provider.
   // Triggered by the StatusBar action or by the per-profile opt-in on first
   // connect. Computes `used` recursively (S3 flat / WebDAV infinity / BFS),
@@ -4136,9 +4597,10 @@ const App: React.FC = () => {
   // show it without rescanning.
   const scanUsedStorage = async (scanOptions?: {
     automatic?: boolean;
-    connectionParams?: ConnectionParams;
-    profileHint?: ServerProfile;
-    /** quotaConnectionRef value the caller resolved `profileHint` against. */
+    /** The tab to scan, from the connect, reuse or switch that made it live
+     *  (see `QuotaTab`); the tab this render shows otherwise. */
+    tab?: QuotaTab;
+    /** quotaConnectionRef value the caller read `tab` against. */
     connection?: number;
   }) => {
     // Synchronous re-entry latch: usedScanStatus?.running is React state
@@ -4156,44 +4618,33 @@ const App: React.FC = () => {
     const version = ++quotaVersionRef.current;
     const connection = scanOptions?.connection ?? quotaConnectionRef.current;
     const connectionChanged = () => connection !== quotaConnectionRef.current;
-    const activeSession = sessions.find(s => s.id === activeSessionId);
-    const cp = scanOptions?.connectionParams || liveConnectionParams;
+    // One decision for the automatic scans and the status bar one: the tab,
+    // never the session or folder of a render that showed another tab.
+    const tab = scanOptions?.tab ?? currentQuotaTab();
+    const automatic = scanOptions?.automatic === true;
+    const cp = tab.params;
     const opts = cp.options;
-    // Resolve the saved profile against the LIVE connection identity (see
-    // resolveLiveProfile). A stale connectionParams.savedServerId must
-    // never win here: it caused the scanned `used` to be written onto a
-    // different profile's card (cross-profile contamination). When no
-    // profile matches confidently the result is still shown live but is
-    // NOT persisted (profileId stays undefined) rather than corrupting
-    // another card.
+    // The profile the tab carries the id of, else the only one its
+    // connection matches (see resolveQuotaOwner). A candidate found by
+    // attributes lends no folder: the tab scans where it stands. A figure is
+    // saved only on a profile that owns the connection, and a folder's used
+    // only when that folder is the profile's own start; otherwise it is shown
+    // live and not persisted rather than corrupting another card.
     let manualTotal: number | undefined;
-    const scanRootArgs = {
-      currentRemotePath,
-      automatic: scanOptions?.automatic === true,
-      protocol: cp.protocol,
-      options: opts,
-    };
-    let scanRoot = usedScanRoot(scanRootArgs);
-    let profileId: string | undefined;
-    let quotaProfile: ServerProfile | undefined;
+    let scanRoot = usedScanRoot({ currentRemotePath: tab.currentPath, automatic, protocol: cp.protocol, options: opts });
+    let owner: QuotaOwner = { bound: false, owns: false };
     try {
       const all = await loadSavedServerProfiles();
-      const prof = scanOptions?.profileHint
-        || resolveLiveProfile(all, cp, activeSession, scanOptions?.connectionParams?.savedServerId);
-      if (prof) {
-        quotaProfile = prof;
-        profileId = prof.id;
-        if (prof.initialPath) {
-          const resolved = resolveUsernameTemplate(prof.initialPath, cp.username);
-          scanRoot = usedScanRoot({
-            ...scanRootArgs,
-            profileRoot: stripLegacyNextcloudWebdavRoot(resolved, prof.providerId, cp.username) || resolved || prof.initialPath,
-          });
-        }
-        const m = prof.options?.manualTotalBytes;
-        if (typeof m === 'number' && m > 0) manualTotal = m;
-      }
-    } catch { /* fall back to currentRemotePath + session opts */ }
+      owner = resolveQuotaOwner(all, tab);
+      scanRoot = quotaScanRoot(owner, tab, automatic);
+      // A manual cap only from a profile that owns this connection.
+      const m = owner.owns ? owner.profile?.options?.manualTotalBytes : undefined;
+      if (typeof m === 'number' && m > 0) manualTotal = m;
+    } catch { /* fall back to the tab's folder + session opts */ }
+    const quotaProfile = owner.profile;
+    // The account quota (mega-df) goes to the profile holding the account;
+    // a folder's used only to one that owns the connection (see below).
+    const accountProfileId = quotaProfile && profileHoldsAccount(quotaProfile, cp) ? quotaProfile.id : undefined;
     if (manualTotal === undefined) manualTotal = opts?.manualTotalBytes;
     // Drop a stale manual cap for providers that now serve their own quota
     // (MEGAcmd mega-df, Koofr/OpenDrive WebDAV) so it cannot override the
@@ -4261,7 +4712,7 @@ const App: React.FC = () => {
     if (isMegaCmdQuotaProfile(cp, quotaProfile)) {
       try {
         const [used, total] = await invoke<[number, number]>('mega_df_query', {
-          profileId: profileId || '',
+          profileId: quotaProfile?.id || '',
         });
         const eff = resolveEffectiveQuota(used, total, manualTotal);
         if (version === quotaVersionRef.current) {
@@ -4271,12 +4722,14 @@ const App: React.FC = () => {
             free: eff.total > eff.used ? eff.total - eff.used : 0,
           });
         }
-        await persistQuotaToProfile(profileId, {
+        // The account's quota, wherever the tab stands: saved on the
+        // profile that owns the connection.
+        await persistQuotaToProfile(accountProfileId, {
           used,
           total,
           usedSource: 'api',
           used_at: new Date().toISOString(),
-        });
+        }, server => profileHoldsAccount(server, cp));
         const doneDetail = formatBytes(used);
         notify.success(t('statusBar.usedScanDone'), doneDetail);
         activityLog.updateEntry(scanLogId, {
@@ -4376,14 +4829,19 @@ const App: React.FC = () => {
         // authoritative "used" across sessions (an S3 listing cut at the
         // provider cap used to land here because the GUI fast path never
         // read `fast.truncated`). Shown for this run, deliberately not saved.
+        // A folder's total is the profile's used only when that folder is the
+        // profile's own start, with a known id too: a tab standing below it
+        // (a Quick Connect opened there, a tab reconnected there) measured a
+        // subtree. Checked again on the stored profile when it is written.
         if (shouldPersistUsedScan(res)) {
-          await persistQuotaToProfile(profileId, {
+          const measured = (server: ServerProfile) => scanMeasuresProfileStart(server, tab, scanRoot, automatic);
+          await persistQuotaToProfile(quotaProfile && measured(quotaProfile) ? quotaProfile.id : undefined, {
             used: res.used,
             total: 0,
             usedSource: 'scan',
             used_at: new Date().toISOString(),
             fileCount: res.file_count,
-          });
+          }, measured);
         }
         // Which word a lower bound carries is decided in one tested place that
         // mirrors `size_bound_marker` on the Rust side: a cancelled scan is
@@ -4429,14 +4887,27 @@ const App: React.FC = () => {
   //   stays explicit-only by design). Folder transfers report a file count,
   //   not bytes (bytes==0): skipped so the cache is never corrupted.
   const quotaRefreshTimer = useRef<number | null>(null);
+  // The pending refresh belongs to the connection its upload ran on: a
+  // connect, switch or disconnect drops it with that connection.
+  const dropQuotaRefresh = () => {
+    if (quotaRefreshTimer.current) window.clearTimeout(quotaRefreshTimer.current);
+    quotaRefreshTimer.current = null;
+  };
   const handleQuotaAfterTransfer = (info: { direction: string; bytes: number }) => {
     if (info.direction !== 'upload') return;
     const activeSession = sessions.find(s => s.id === activeSessionId);
     const protocol = liveConnectionParams.protocol;
     if (protocol && connectionSupportsStorageQuota(protocol as ProviderType, liveConnectionParams.options)) {
-      if (quotaRefreshTimer.current) window.clearTimeout(quotaRefreshTimer.current);
+      dropQuotaRefresh();
+      // The quota connection this upload ran on. The timer closes over this
+      // render's tab; once a connect, switch or disconnect moved the counter
+      // on, the live backend is another tab's, and its answer would be read
+      // and saved as this tab's (review on #1712): the refresh is dropped
+      // before it reads or bumps anything.
+      const uploadedOn = quotaConnectionRef.current;
       quotaRefreshTimer.current = window.setTimeout(() => {
         quotaRefreshTimer.current = null;
+        if (uploadedOn !== quotaConnectionRef.current) return;
         const s = sessions.find(x => x.id === activeSessionId);
         void fetchStorageQuota(protocol, s?.connectionParams);
       }, 1500);
@@ -4474,6 +4945,9 @@ const App: React.FC = () => {
         const target = resolveLiveProfile(all, cp, activeSession);
         if (!target) return;
         await mergeSavedServerProfile(target.id, server => {
+          // Only on a profile this connection lands on, as stored now: an id
+          // carried over another destination is not (review on #1712).
+          if (!profileOwnsConnection(server, cp)) return server;
           const prev = server.lastQuota;
           const hasManual = !!(server.options?.manualTotalBytes && server.options.manualTotalBytes > 0);
           const hasScanBaseline = !!prev && (prev.usedSource === 'scan' || (prev.used ?? 0) > 0);
@@ -4498,15 +4972,19 @@ const App: React.FC = () => {
     })();
   };
 
-  // Check provider capabilities when connected
+  // Check provider capabilities when connected. Not while the active tab is
+  // still connecting: the backend then holds the tab being left, and its
+  // answer would show here. switchSession reads them when it ends.
   useEffect(() => {
     if (isConnected) {
+      if (sessions.find(s => s.id === activeSessionId)?.status === 'connecting') return;
       void refreshProviderCaps();
       setLockedFiles(new Map());
     } else {
       providerCapsVersionRef.current++;
       setProviderCaps({ versions: false, versionDelete: false, versionRestore: false, thumbnails: false, permissions: false, locking: false });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a tab's status is read when the connection changes, not watched
   }, [isConnected, liveConnectionParams.protocol]);
 
   // Keep-Alive: Send periodic pings to prevent connection timeout
@@ -4743,9 +5221,14 @@ const App: React.FC = () => {
   // The ad-hoc dialogs open at a folder; this one unlocks the saved profile's
   // binding, so the folder (and every intent) is the binding's, as on connect.
   const openLockedOverlayUnlockPrompt = async (locked: {
-    savedServerId: string;
+    savedServerId?: string;
     kind: 'rclone-crypt' | 'aerocrypt';
+    adHocScope?: string;
   }) => {
+    if (locked.adHocScope !== undefined) {
+      openAdHocCryptUnlock(locked.kind, locked.adHocScope);
+      return;
+    }
     const bound = await getEnabledProfileOverlay(locked.savedServerId);
     const target: CryptUnlockTarget = {
       scope: isLoginRelativeScope(bound?.anchor) ? bound!.anchor! : overlayAnchor(bound?.anchor),
@@ -4769,24 +5252,11 @@ const App: React.FC = () => {
     if (!kind || overlayBadgeDecrypting) return;
     // ACTIVE -> lock (drop the live vault, keep the badge, show raw names).
     if (rcloneCryptVaultId || aeroCryptVaultId) {
-      setAeroCryptVaultId(null);
-      setRcloneCryptVaultId(null);
-      setCryptOverlayOwner(null);
-      lockSessionCryptOverlay({ sessionId: activeSessionId ?? undefined });
-      // Toggling the overlay OFF is a real state change the user should see in
-      // the Activity Log (it was previously silent: only unlock/failure logged).
-      humanLog.logRaw('activity.overlay_locked', 'CONNECT', {}, 'success');
-      void (async () => {
-        try {
-          // View-only lock: unwrap to raw names but KEEP the derived key cached
-          // on this connection, so toggling back ON re-arms instantly (no KDF).
-          // The key is still zeroized on disconnect / tab switch, and the badge
-          // menu's explicit "Lock vault" wipes it now (provider_clear... full).
-          await invoke('provider_lock_crypt_overlay');
-        } finally {
-          await loadRemoteFiles(undefined, true);
-        }
-      })();
+      // View-only lock: unwrap to raw names but KEEP the derived key cached
+      // on this connection, so toggling back ON re-arms instantly (no KDF).
+      // The key is still zeroized on disconnect / tab switch, and the badge
+      // menu's explicit "Lock vault" wipes it now (provider_clear... full).
+      void lockCryptOverlay('provider_lock_crypt_overlay');
       return;
     }
     // LT2b: auto-unlock already failed (or no stored factor). Re-running the
@@ -4810,10 +5280,27 @@ const App: React.FC = () => {
     if (sess?.savedServerId) {
       const savedId = sess.savedServerId;
       void (async () => {
+        // The overlay epoch moves on every overlay lock, clear, re-arm and
+        // connection change, and not when an unlock of the app renews the
+        // connection. Read when the attempt starts, it tells whether
+        // anything else decided the overlay while this attempt was waiting.
+        let startEpoch: number | null = null;
+        const connection = quotaConnectionRef.current;
         try {
-          const rearm = await invoke<{ scope: string; kind: 'rclone-crypt' | 'aerocrypt' }>(
+          startEpoch = await invoke<number>('provider_gui_overlay_epoch');
+          const rearm = await invoke<{ scope: string; kind: 'rclone-crypt' | 'aerocrypt'; guiOverlayEpoch: number }>(
             'provider_rearm_cached_crypt_overlay',
           );
+          // The folder as the panel lists it: the cache keeps the one applied.
+          // Placed before any state is published, so a lock taken from the lit
+          // badge cannot land between the state and the binding.
+          const placedScope = await placeRemotePath(rearm.scope, placeRemote) ?? undefined;
+          // A lock (the badge menu offers it while the badge is still dark),
+          // a disconnect, a tab switch or another re-arm while the folder was
+          // being placed moved the target past this re-arm: that one decided
+          // the overlay, so this attempt publishes nothing. No await follows
+          // the check, so nothing can land between it and the state below.
+          if (await invoke<number>('provider_gui_overlay_epoch') !== rearm.guiOverlayEpoch) return;
           const vaultId = cryptOverlaySentinel(rearm.kind, savedId);
           if (rearm.kind === 'rclone-crypt') {
             setAeroCryptVaultId(null);
@@ -4823,24 +5310,28 @@ const App: React.FC = () => {
             setAeroCryptVaultId(vaultId);
           }
           setCryptOverlayOwner({ savedServerId: savedId, sessionId: null });
-          bindSessionCryptOverlay({ savedServerId: savedId }, vaultId, rearm.kind, rearm.scope);
+          bindSessionCryptOverlay({ savedServerId: savedId }, vaultId, rearm.kind, placedScope);
           humanLog.logRaw('activity.overlay_unlocked', 'CONNECT', {}, 'success');
           await loadRemoteFiles(undefined, true);
         } catch {
+          // A lock, a connection change or another re-arm since this attempt
+          // started decided the overlay: no re-derive behind it.
+          const liveEpoch = await invoke<number>('provider_gui_overlay_epoch').catch(() => null);
+          if (startEpoch === null || liveEpoch !== startEpoch) return;
           // Cache miss (different connection, disconnect, or hard lock). The
           // profile's binding re-derives only the vault it describes: an overlay
           // this tab opened from the dialog in another folder goes back to the
           // dialog there, or the re-derive would open the binding's vault instead.
-          const bound = await getEnabledProfileOverlay(savedId);
-          const sameVault = !!bound
-            && bound.kind === kind
-            && normCryptScope(bound.anchor) === normCryptScope(sess.cryptOverlayScope);
+          const sameVault = isOverlayOfProfile(await getEnabledProfileOverlay(savedId), kind, sess.cryptOverlayScope);
+          // Another tab, or another connection, has the page.
+          if (connection !== quotaConnectionRef.current) return;
           if (!sameVault) {
             openAdHocCryptUnlock(kind, sess.cryptOverlayScope ?? currentRemotePath);
             return;
           }
           // Fall back to the full re-derive + decrypt animation, exactly as before.
           overlayReloadedVaultRef.current = null;
+          overlayUnlockInPlaceRef.current = connection;
           setPendingOverlayUnlock(savedId);
         }
       })();
@@ -4850,24 +5341,64 @@ const App: React.FC = () => {
     openAdHocCryptUnlock(kind, sess?.cryptOverlayScope ?? currentRemotePath);
   };
 
-  // Explicit HARD lock (badge menu): unwrap AND wipe the cached key from memory
-  // now, so the next unlock re-derives from the password/keyfile. This is the
-  // real security lock; the plain toggle above is a fast view lock that keeps the
-  // key cached for the connection. Mirrors the toggle-OFF UI effect otherwise.
-  const hardLockActiveCryptOverlay = () => {
+  // While a transfer runs on this connection the overlay is not locked by
+  // hand: the transfer is finished or stopped first. The sync of AeroCloud
+  // and the copies between local folders do not use this connection. A transfer
+  // interrupted in an earlier session does not run until Resume: same rule as
+  // the check at the click, below.
+  const overlayLockBlocked = hasActiveTransfer || transferQueue.items.some(isInterruptibleTransfer) || aeroSyncBusy
+    ? t('transfer.crossProfile.transferInProgress') : undefined;
+  // Closes the overlay of this connection with `command`. The badge, the tab
+  // and the Activity Log say it is locked once the backend has done it: it can
+  // give up after a wait, with the keys still in memory. False then, with the
+  // error shown and the badge as it was.
+  const cryptLockInFlightRef = useRef(false);
+  const lockCryptOverlay = async (command: string, args: Record<string, unknown> = {}): Promise<boolean> => {
+    if (cryptLockInFlightRef.current) return false;
+    // Asked again at the click: one may have started since the page was drawn.
+    if (hasActiveTransfers({
+      activeTransfer: activeTransferRef.current,
+      batchPending: batchOperationPendingRef.current,
+      inFlight: transfersInFlightRef.current,
+      queueActive: transferQueue.hasActiveTransfersNow(),
+      syncRunning: Boolean(syncRunnerPendingRef.current) || aeroSyncBusyRef.current,
+    })) {
+      notify.info(t('transfer.crossProfile.transferInProgress'));
+      return false;
+    }
+    cryptLockInFlightRef.current = true;
+    const sessionId = activeSessionId;
+    const connection = quotaConnectionRef.current;
+    const isCurrent = () => connection === quotaConnectionRef.current && latestActiveSessionId() === sessionId;
+    try {
+      // The wait can outlast this connection: the next one is not locked.
+      const expectedGuiTarget = await captureGuiTarget(() => {
+        if (!isCurrent()) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
+      });
+      await invoke(command, { ...args, expectedGuiTarget });
+    } catch (error) {
+      notify.error(t('common.error'), String(error));
+      return false;
+    } finally {
+      cryptLockInFlightRef.current = false;
+    }
+    lockSessionCryptOverlay({ sessionId: sessionId ?? undefined });
+    humanLog.logRaw('activity.overlay_locked', 'CONNECT', {}, 'success');
+    if (!isCurrent()) return true;
     setAeroCryptVaultId(null);
     setRcloneCryptVaultId(null);
     setCryptOverlayOwner(null);
-    lockSessionCryptOverlay({ sessionId: activeSessionId ?? undefined });
-    humanLog.logRaw('activity.overlay_locked', 'CONNECT', {}, 'success');
-    void (async () => {
-      try {
-        await invoke('provider_clear_crypt_overlay', { full: true });
-      } finally {
-        await loadRemoteFiles(undefined, true);
-      }
-    })();
+    // Not waited for: a dialog drops its keys and its recovery kit as soon as
+    // the overlay is locked, however slow the listing is.
+    void loadRemoteFiles(undefined, true);
+    return true;
   };
+
+  // Explicit HARD lock (badge menu, unlock dialogs): wipes the keys of the
+  // overlay on this connection and leaves its folder closed, in one step: the
+  // backend refuses the writes in it, not elsewhere. The next unlock re-derives
+  // from the password/keyfile; the plain toggle above keeps the key cached.
+  const hardLockActiveCryptOverlay = () => lockCryptOverlay('provider_clear_crypt_overlay', { full: true, lockedScope: activeBoundRemoteScope });
 
   // Right-click the crypt overlay badge: a small menu to toggle the overlay
   // on/off and, for native AeroCrypt, view/save its recovery kit any time.
@@ -4887,6 +5418,7 @@ const App: React.FC = () => {
           label: lit ? t('aerocrypt.lock') : t('aerocrypt.unlock'),
           icon: <Lock size={14} />,
           action: () => toggleActiveCryptOverlay(),
+          offDuringTransfer: lit,
         },
       ];
       // Explicit hard lock: wipe the cached key from memory now, so the next
@@ -4895,7 +5427,8 @@ const App: React.FC = () => {
       items.push({
         label: t('aerocrypt.hardLock'),
         icon: <Lock size={14} />,
-        action: () => hardLockActiveCryptOverlay(),
+        action: () => void hardLockActiveCryptOverlay(),
+        offDuringTransfer: true,
         divider: true,
       });
       if (kind === 'aerocrypt') {
@@ -5122,7 +5655,7 @@ const App: React.FC = () => {
 
   const createLocalTab = useCallback(async () => {
     if (localTabs.length >= 12) return;
-    const home = await homeDir().catch(() => '/');
+    const home = await homeDir().catch(() => systemRoot());
     const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const label = localPathBasename(home) || '/';
     const newTab: LocalTab = { id, path: home, label, scrollTop: 0 };
@@ -5179,6 +5712,19 @@ const App: React.FC = () => {
   // offered on a connected FTP/FTPS session only. Computed here, ahead of the
   // command palette that lists it.
   const canSendSiteCommand = siteCommandAvailable(isConnected, liveConnectionParams.protocol);
+  const canOpenSshShell = isConnected && isSshProtocol(liveConnectionParams.protocol);
+  const sshLogin = useMemo(() => canOpenSshShell ? {
+    host: sshHost(liveConnectionParams.server),
+    port: liveConnectionParams.port || 22,
+    username: liveConnectionParams.username,
+    privateKeyPath: liveConnectionParams.options?.private_key_path,
+  } : null, [canOpenSshShell, liveConnectionParams]);
+  const openSshShell = useCallback(() => {
+    if (!sshLogin) return;
+    setDevToolsOpen(true);
+    window.dispatchEvent(new CustomEvent('devtools-panel-ensure', { detail: 'terminal' }));
+    requestSshShell(sshLogin);
+  }, [sshLogin]);
   // One at a time: async commands run as separate tasks, and an older value that
   // lands last would stay in force against the setting on screen.
   const downloadContentCheckSent = useRef<Promise<unknown>>(Promise.resolve());
@@ -5401,7 +5947,11 @@ const App: React.FC = () => {
     // the provider that replaces it (as switchSession does).
     quotaVersionRef.current++;
     quotaConnectionRef.current++;
+    dropQuotaRefresh();
     setStorageQuota(null);
+    // An unlock waited for, or a banner, is of the tab left behind.
+    setPendingOverlayUnlock(null);
+    setLockedOverlayProfile(null);
     setActiveSessionId(null);
     setIsSyncNavigation(false);
     setSyncBasePaths(null);
@@ -5617,6 +6167,7 @@ const App: React.FC = () => {
 
       // Session tab so disconnect / multi-tab plumbing treats MTP like any provider.
       // savedServerId makes activeProfileIds pulse the My Servers card.
+      const owner = await liveConnectionOwner(); connectScope.assert();
       if (backendReplacementSeqRef.current !== deviceReplacedAt) {
         throw new Error(t('toast.remoteTargetChanged'));
       }
@@ -5624,6 +6175,7 @@ const App: React.FC = () => {
       confirmBackendConnection();
       const newSession: FtpSession = {
         id: `session_mtp_${Date.now()}`,
+        ...(owner ? { owner } : {}),
         serverId: displayName,
         ...(profile?.id ? { savedServerId: profile.id } : {}),
         serverName: displayName,
@@ -6118,6 +6670,11 @@ const App: React.FC = () => {
       case 'new_folder':
         if (isConnected) createFolder(true);
         break;
+      case 'connect_url':
+        // The native menu stays reachable while the app is locked: never
+        // open a dialog behind the lock screen.
+        if (!isLockScreenShown()) setShowConnectUrlModal(true);
+        break;
       case 'toggle_devtools':
         setDevToolsOpen(prev => !prev);
         break;
@@ -6198,6 +6755,7 @@ const App: React.FC = () => {
       ownership?.check();
       return !ownership || currentLocalPathRef.current === initialFolder;
     };
+    if (initialFolder && path !== initialFolder) loadLocalNavigationRef.current++;
     let callId = ++loadLocalCallIdRef.current;
     loadLocalPendingRef.current = callId;
     try {
@@ -6216,8 +6774,9 @@ const App: React.FC = () => {
       if (isGvfsMtpPath(path)) {
         notify.error(t('common.error'), t('sidebar.portable_unplugged'));
         try {
-          const home = await homeDir().catch(() => '/');
+          const home = await homeDir().catch(() => systemRoot());
           if (home === path || callId !== loadLocalCallIdRef.current || !stillOwned()) return false;
+          loadLocalNavigationRef.current++;
           callId = ++loadLocalCallIdRef.current;
           loadLocalPendingRef.current = callId;
           const homeFiles: LocalFile[] = await invoke('get_local_files', {
@@ -6266,7 +6825,7 @@ const App: React.FC = () => {
           if (!isCurrent() || !isGvfsMtpPath(path)) throw error;
           notify.error(t('common.error'), t('sidebar.portable_unplugged'));
           try {
-            const home = await homeDir().catch(() => '/');
+            const home = await homeDir().catch(() => systemRoot());
             if (home === path || !isCurrent()) return null;
             const files = await invoke<LocalFile[]>('get_local_files', { path: home, showHidden: showHiddenFiles });
             return { files, path: home };
@@ -6303,6 +6862,7 @@ const App: React.FC = () => {
     // File
     { id: 'file-newfolder', label: t('contextMenu.newFolder'), category: 'file' as CommandCategory, icon: <FolderPlus size={14} />, action: () => createFolder(activePanel === 'remote'), keywords: ['create', 'directory', 'mkdir'] },
     { id: 'file-refresh', label: t('contextMenu.refresh'), category: 'file' as CommandCategory, icon: <RefreshCw size={14} />, action: () => { if (activePanel === 'remote') loadRemoteFiles(); else loadLocalFiles(currentLocalPath); }, keywords: ['reload'] },
+    ...(canOpenSshShell ? [{ id: 'connection-ssh-shell', label: t('devtools.terminalPanel.sshShellTo', { host: serverHost(liveConnectionParams.server) }), category: 'navigation' as CommandCategory, icon: <Terminal size={14} />, action: openSshShell, keywords: ['ssh', 'shell', 'terminal', 'console'] }] : []),
     ...(canSendSiteCommand ? [{ id: 'connection-site-command', label: t('menu.siteCommand'), category: 'navigation' as CommandCategory, icon: <Terminal size={14} />, action: () => setShowSiteCommand(true), keywords: ['site', 'ftp', 'raw', 'quote', 'command', 'glftpd'] }] : []),
     // AI
     { id: 'ai-agent', label: 'AeroAgent', category: 'ai' as CommandCategory, icon: <Bot size={14} />, action: () => window.dispatchEvent(new CustomEvent('devtools-panel-ensure', { detail: 'agent' })), keywords: ['chat', 'assistant', 'ai'] },
@@ -6322,11 +6882,12 @@ const App: React.FC = () => {
       action: () => window.dispatchEvent(new CustomEvent('aerovault-overlay-toggle')),
       keywords: ['vault', 'aerovault', 'overlay', 'crypt', 'lock', 'unlock', 'encrypt'],
     },
-  ], [t, activePanel, currentLocalPath, aeroVaultOverlaySession, canSendSiteCommand, loadLocalFiles]);
+  ], [t, activePanel, currentLocalPath, aeroVaultOverlaySession, canSendSiteCommand, canOpenSshShell, openSshShell, liveConnectionParams.server, loadLocalFiles]);
 
   // The local panels that show `dirs` (one folder, or each folder a batch
-  // wrote to), each reloaded once however many of them it shows.
-  const refreshLocalPanelForPath = useCallback(async (dirs: string | null | undefined | readonly (string | null | undefined)[]) => {
+  // wrote to), each reloaded once however many of them it shows. A download
+  // that ends after the user moved on reloads what the panel shows by then.
+  const refreshLocalPanelForPath = useLatestCallback(async (dirs: string | null | undefined | readonly (string | null | undefined)[]) => {
     const list = (typeof dirs === 'string' || dirs == null ? [dirs] : dirs).filter((dir): dir is string => !!dir);
     if (list.length === 0) return;
     const tasks: Promise<unknown>[] = [];
@@ -6339,7 +6900,7 @@ const App: React.FC = () => {
       tasks.push(loadLocalFiles2(currentLocalPath2));
     }
     if (tasks.length > 0) await Promise.all(tasks);
-  }, [currentLocalPath, currentLocalPath2, loadLocalFiles, loadLocalFiles2, flattenSearchParse.active]);
+  });
 
   const changeLocalDirectory2 = useCallback(async (path: string) => {
     return await loadLocalFiles2(path) ? path : null;
@@ -6347,7 +6908,7 @@ const App: React.FC = () => {
 
   const createLocalTab2 = useCallback(async () => {
     if (localTabs2.length >= 12) return;
-    const home = await homeDir().catch(() => '/');
+    const home = await homeDir().catch(() => systemRoot());
     const id = `tab2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const label = localPathBasename(home) || '/';
     const newTab: LocalTab = { id, path: home, label, scrollTop: 0 };
@@ -6519,22 +7080,29 @@ const App: React.FC = () => {
     const webview = getCurrentWebview();
     return guardedUnlisten(webview.onDragDropEvent(async (event) => {
       if (event.payload.type !== 'drop') return;
+      if (quitPendingRef.current) return;
       if (nativeDropOwnerAt(event.payload.position)) return;
       const dest = currentLocalPathRef.current;
       if (!dest || !event.payload.paths.length) return;
       let copied = 0;
       const failures: string[] = [];
-      // A Stop raised during this import starts no further copy (K4).
+      // Each OS-drop copy counts as an in-flight transfer while it runs, so
+      // File > Quit refuses while the import is mid-copy instead of exiting
+      // mid-write.
+      const copyDropped = withTransferGeneration(async (from: string, to: string) => {
+        // Safe-fail rather than silently overwriting a same-named file already
+        // in the drop target (irreversible, no trash). (audit C-F01)
+        await invoke('copy_local_file', { from, to, overwrite: false });
+      });
+      // A Stop or Quit raised during this import starts no further copy (K4, 7AWzYf).
       const stops = stopCountRef.current;
       for (const src of event.payload.paths) {
-        if (stopCountRef.current !== stops) break;
+        if (stopCountRef.current !== stops || quitPendingRef.current) break;
         const base = localPathBasename(src);
         const to = localDropTarget(src, dest);
         if (!to) continue;
         try {
-          // Safe-fail rather than silently overwriting a same-named file already
-          // in the drop target (irreversible, no trash). (audit C-F01)
-          await invoke('copy_local_file', { from: src, to, overwrite: false });
+          await copyDropped(src, to);
           copied++;
         } catch {
           failures.push(base);
@@ -6641,15 +7209,21 @@ const App: React.FC = () => {
   // provider_* now; this only says whether the active session owns an unlocked
   // overlay and the displayed path is inside its bound plaintext scope.
   const isCryptOverlayActive = (): boolean => overlayVaultLit && overlayInScope;
+  // A folder whose files the open overlay encrypts. GitHub's and GitLab's one
+  // commit for many files goes past it, so there they go one at a time.
+  const inOpenCryptFolder = (path: string): boolean => !!rawActiveCryptOverlay() && isWithinCryptScope(activeBoundRemoteScope, path);
 
   // Per-session overlay binding. Each connected tab remembers its own overlay so
   // switching/reconnecting to it restores ITS decrypted view (the single global
   // vault-id mirror only ever reflects one tab). The owning session is matched by
   // saved profile id (auto-unlock, where activeSessionId is not settled yet) or
   // by an explicit session id (ad-hoc modal on the current tab).
+  // A profile can have another tab, put aside (Quick Connect and a 2FA retry open
+  // a new one): what happens on this connection says nothing of the overlay that
+  // tab had.
   const sessionMatches = (s: FtpSession, match: { savedServerId?: string; sessionId?: string }) =>
     (match.sessionId != null && s.id === match.sessionId) ||
-    (match.savedServerId != null && s.savedServerId === match.savedServerId);
+    (match.savedServerId != null && s.savedServerId === match.savedServerId && s.status !== 'cached');
   // Mark the tab's persistent overlay CAPABILITY (kind) without a live vault yet:
   // used at decrypt-start so the badge shows immediately (grey) while unlocking.
   // `remoteScope` is optional because not every caller knows the binding's anchor
@@ -6699,12 +7273,6 @@ const App: React.FC = () => {
       sessionMatches(s, match) ? { ...s, cryptOverlay: null } : s,
     ));
   };
-  // Tab is no longer an overlay tab (disconnect / switch-away): drop everything.
-  const clearSessionCryptOverlay = (match: { savedServerId?: string; sessionId?: string }) => {
-    setSessions((prev) => prev.map((s) =>
-      sessionMatches(s, match) ? { ...s, cryptOverlay: null, cryptOverlayKind: null, cryptOverlayScope: null } : s,
-    ));
-  };
 
   const cryptOverlaySentinel = (kind: ProviderCryptOverlayKind, owner: string | null | undefined) =>
     `provider-overlay:${kind}:${owner || 'adhoc'}`;
@@ -6737,17 +7305,26 @@ const App: React.FC = () => {
     // Backend returns ApplyOverlayResult { scope, markerRestored, warning, … };
     // tolerate a plain string for forward/back compat during hot reload.
     assertOverlayActivationCurrent(ownership);
+    if (ownership && typeof result !== 'string') ownership.guiTarget = result.guiTarget ?? undefined;
     const appliedScope = typeof result === 'string' ? result : result.scope;
-    // The backend's one-time notices (the AeroCrypt marker notices, or an
-    // rclone-crypt key under which no name decrypts), titled by what they are
-    // about rather than all as a restored marker.
+    // The backend's one-time notices (the AeroCrypt marker notices), titled
+    // by what they are about rather than all as a restored marker.
     if (typeof result !== 'string' && result.warning) {
       notify.warning(
         t(overlayWarningTitleKey(params.kind, result.markerRestored)),
         result.warning,
       );
     }
-    return normCryptScope(appliedScope);
+    // Entries in the folder whose names do not decrypt: said once, never a refusal.
+    if (typeof result !== 'string' && result.undecrypted) {
+      const notice = undecryptedEntriesNotice(params.kind, result.undecrypted);
+      // Two whole translated sentences; the count is a placeholder inside the first.
+      const sentences = [t(notice.bodyKey, notice.params)];
+      if (notice.hintKey) sentences.push(t(notice.hintKey));
+      notify.warning(t(notice.titleKey), sentences.join(' '));
+    }
+    // The folder as the panel lists it: the backend answers the one it was given.
+    return normCryptScope(await placeRemotePath(appliedScope, placeRemote));
   };
 
   const positionWrappedProviderAtScope = async (scope: string | null | undefined, ownership?: OverlayActivationOwnership): Promise<void> => {
@@ -6836,12 +7413,14 @@ const App: React.FC = () => {
       if (ownership) {
         // Backend checks both identities under its provider lock. An old
         // cancellation cannot unwrap a newer activation or another connection.
-        await invoke('provider_clear_crypt_overlay', {
+        const left = await invoke<number | null>('provider_clear_crypt_overlay', {
           expectedGeneration: ownership.generation,
           activationId: ownership.activationId,
         }).catch((cleanupError) => {
           notify.error(t('common.error'), String(cleanupError));
+          return null;
         });
+        if (typeof left === 'number') ownership.targetLeft?.(left);
       }
       throw error;
     }
@@ -6863,12 +7442,18 @@ const App: React.FC = () => {
       : path ?? null
   );
 
-  // A binding scope under the login folder, placed where the live session
-  // reports it; '' from knownCryptScope (every path inside) when it cannot.
-  const placeLoginRelativeScope = async (scope: string | null | undefined): Promise<string | null> => (
+  // A path as the live session spells it: on WebDAV with a files root found
+  // at connect the panel lists `<root>Vault` for a `/Vault` the profile names.
+  const placeRemote = (path: string) => invoke<string>('provider_place_path', { path });
+
+  // A binding scope as the panel lists it: under the login folder where the
+  // live session reports it ('' from knownCryptScope, every path inside, when
+  // it cannot), then spelled as the session spells it.
+  const placeOverlayScope = async (scope: string | null | undefined): Promise<string | null> => placeRemotePath(
     isLoginRelativeScope(scope)
       ? placeUnderLoginFolder(scope, await invoke<string>('provider_login_folder').catch(() => ''))
-      : scope ?? null
+      : scope ?? null,
+    placeRemote,
   );
 
   // The login folder of the live session, asked only for a profile whose
@@ -6879,6 +7464,22 @@ const App: React.FC = () => {
       ? await invoke<string>('provider_login_folder').catch(() => '') || null
       : null
   );
+
+  // A connect that opens outside the encrypted folder of its profile: until the
+  // user enters it, that folder is closed to the writes, not the others. When
+  // it cannot be closed the connection goes, and the connect with it: nothing
+  // else would refuse a write in the clear in that folder.
+  const closeOverlayFolder = async (scope: string | null, isCurrent: () => boolean): Promise<void> => {
+    try {
+      const expectedGeneration = await invoke<number>('provider_connection_generation');
+      if (!isCurrent()) return;
+      await invoke('provider_arm_crypt_capability', { expectedGeneration, lockedScope: knownCryptScope(scope) });
+    } catch (error) {
+      if (!isCurrent()) return;
+      await dropUnguardedConnection(isCurrent);
+      throw error;
+    }
+  };
 
   const getEnabledProfileOverlay = async (
     savedServerId?: string,
@@ -6892,7 +7493,7 @@ const App: React.FC = () => {
       // A scope under the login folder is placed through the live session, as
       // on activation. Unplaced it stays `~/...`, which only SFTP and SCP
       // write and resolve themselves; dropped, the prompt opened at the root.
-      const scope = await placeLoginRelativeScope(profileOverlayScope(profile));
+      const scope = await placeOverlayScope(profileOverlayScope(profile));
       if (!scope || scope === '/') return { kind: binding.kind, anchor: null };
       return { kind: binding.kind, anchor: isLoginRelativeScope(scope) ? normalizeOverlayAnchor(scope) : scope };
     } catch {
@@ -6906,6 +7507,11 @@ const App: React.FC = () => {
   // activation gate of maybeAutoUnlockProfileOverlay (enabled + a stored
   // password), so we only suppress when the unlock will actually be attempted.
   // Returns the overlay kind + anchored remote folder, or null.
+  // The keep-written answer a saved-profile connect uses is resolved by
+  // `resolveSavedKeepWritten` (legacyStartFolder.ts): the one-time Jianguoyun
+  // `dav` probe first, armed under the connect attempt's token so Escape
+  // reaches it, then the profile list, combined by `keepWrittenForConnect`.
+
   const getProfileOverlayHint = async (
     savedServerId?: string,
     landingPath?: string | null,
@@ -6920,7 +7526,9 @@ const App: React.FC = () => {
       const hasUnlockFactor = profile?.hasStoredAeroCryptPassword
         || (binding?.kind === 'aerocrypt' && profile?.hasStoredAeroCryptKeyfilePath);
       if (!binding?.enabled || !hasUnlockFactor) return null;
-      const profileInitialPath = resolveUsernameTemplate(profile.initialPath, profile.username);
+      // The start folder as the connect opens it, by the rule the scope below
+      // is read with: a hosted Nextcloud root is the root on both sides.
+      const profileInitialPath = profileStartAndScope(profile).start;
       // On SFTP, SCP, FTP and FTPS a relative Remote Path opens under the login folder,
       // as the scope below reads it.
       const configuredLanding = loginRelativeForm(landingPath === undefined
@@ -6933,8 +7541,9 @@ const App: React.FC = () => {
       const loginFolder = isLoginRelativeScope(configuredScope) || isLoginRelativeScope(configuredLanding)
         ? await invoke<string>('provider_login_folder').catch(() => '') || null
         : null;
-      const scope = placeUnderLoginFolder(configuredScope, loginFolder) || '';
-      const initialPath = placeUnderLoginFolder(configuredLanding, loginFolder);
+      // Both spelled as the session spells them, as the panel lists its paths.
+      const scope = await placeRemotePath(placeUnderLoginFolder(configuredScope, loginFolder), placeRemote) || '';
+      const initialPath = await placeRemotePath(placeUnderLoginFolder(configuredLanding, loginFolder), placeRemote);
       return {
         kind: binding.kind,
         // A scope still under the login folder (the session did not report
@@ -7010,7 +7619,10 @@ const App: React.FC = () => {
       savedServerId ? { savedServerId, sessionId: null } : { savedServerId: null, sessionId: activeSessionId },
     );
     try {
-      if (savedServerId) await invoke('provider_arm_crypt_capability');
+      // Until it is open, its folder is closed to the writes, not the others.
+      if (savedServerId) {
+        await invoke('provider_arm_crypt_capability', { lockedScope: knownCryptScope(await placeOverlayScope(params.remoteScope)) });
+      }
       await activateProviderCryptOverlay(
         savedServerId ? { savedServerId } : { sessionId: activeSessionId ?? undefined },
         params,
@@ -7032,15 +7644,23 @@ const App: React.FC = () => {
   // Returns the activated overlay's vault id + provider prefix, or null when no
   // overlay was activated. The vault info lets callers (switchSession recovery)
   // list through it immediately without waiting for async state to settle.
+  // `heldGeneration`: the connection the caller checked and works on. Without
+  // it an attempt with `isCurrent` holds the one open when it starts.
+  // Null leaves the folder closed. An attempt that could not close it throws.
+  // `targetLeft`: told the target an attempt left that did not get to the
+  // overlay. It is the same connection, and the caller goes on with it.
   const maybeAutoUnlockProfileOverlay = useLatestCallback(async (
     savedServerId?: string,
     isCurrent?: () => boolean,
-  ): Promise<{ vaultId: string; prefix: 'rclone_crypt_provider' | 'aerocrypt_provider'; generation?: number; openingLogId?: string | null } | null> => {
+    heldGeneration?: number,
+    targetLeft?: (guiTarget: number) => void,
+  ): Promise<{ vaultId: string; prefix: 'rclone_crypt_provider' | 'aerocrypt_provider'; generation?: number; guiTarget?: number; openingLogId?: string | null } | null> => {
     if (!savedServerId || (isCurrent && !isCurrent())) return null;
     let ownership: OverlayActivationOwnership | undefined;
     // Only this attempt's refusal may reach the locked banner.
     overlayRefusalRef.current = null;
     let openingLogId: string | null = null;
+    let folderClosed = false;
     const settleOpeningLog = () => {
       if (openingLogId && overlayLogIdRef.current === openingLogId) {
         humanLog.updateEntry(openingLogId, { status: 'error', message: t('activity.overlay_failed') });
@@ -7048,24 +7668,43 @@ const App: React.FC = () => {
       }
     };
     try {
-      ownership = isCurrent ? { isCurrent, generation: await invoke<number>('provider_connection_generation'), activationId: makeConnectToken() } : undefined;
+      ownership = isCurrent ? { isCurrent, generation: heldGeneration ?? await invoke<number>('provider_connection_generation'), activationId: makeConnectToken(), targetLeft } : undefined;
       assertOverlayActivationCurrent(ownership);
       const profiles = await loadSavedServerProfiles();
       assertOverlayActivationCurrent(ownership);
       const profile = profiles.find((p) => p.id === savedServerId);
       const binding = profile?.aeroCryptOverlay;
-      if (!binding?.enabled) return null;
+      if (!profile || !binding?.enabled) return null;
+      // Until the overlay is open, and when nothing here can open it, its
+      // folder is closed to the writes, not the others.
+      const closeFolder = async (scope: string) => {
+        const armed = await invoke<number>('provider_arm_crypt_capability', { expectedGeneration: ownership?.generation, lockedScope: scope });
+        folderClosed = true;
+        ownership?.targetLeft?.(armed);
+        assertOverlayActivationCurrent(ownership);
+      };
+      const placedScope = async () => {
+        const scope = knownCryptScope(await placeOverlayScope(profileOverlayScope(profile)));
+        assertOverlayActivationCurrent(ownership);
+        return scope;
+      };
       // Tier 1: an aerocrypt vault may be keyfile-only (empty password is legal
       // by design), so a stored keyfile path also arms the auto-unlock.
       const keyfileEligible = binding.kind === 'aerocrypt' && profile?.hasStoredAeroCryptKeyfilePath;
-      if (!profile?.hasStoredAeroCryptPassword && !keyfileEligible) return null;
+      if (!profile.hasStoredAeroCryptPassword && !keyfileEligible) {
+        await closeFolder(await placedScope());
+        return null;
+      }
       const password = await invoke<string>('get_credential', { account: `aerocrypt_overlay_pw_${savedServerId}` }).catch(() => '');
       assertOverlayActivationCurrent(ownership);
       const keyfilePath = keyfileEligible
         ? await invoke<string>('get_credential', { account: `aerocrypt_overlay_keyfile_path_${savedServerId}` }).catch(() => '')
         : '';
       assertOverlayActivationCurrent(ownership);
-      if (!password && !keyfilePath) return null;
+      if (!password && !keyfilePath) {
+        await closeFolder(await placedScope());
+        return null;
+      }
 
       // Only NOW that a real overlay binding is confirmed do we arm the
       // decryption animation and bind the overlay owner. Doing it speculatively
@@ -7073,8 +7712,7 @@ const App: React.FC = () => {
       // connect flash the scramble/reveal on a plain server's real filenames,
       // because pendingOverlayUnlock fires for every saved profile, not just
       // overlay ones.
-      const badgeScope = knownCryptScope(await placeLoginRelativeScope(profileOverlayScope(profile)));
-      assertOverlayActivationCurrent(ownership);
+      const badgeScope = await placedScope();
       setCryptOverlayOwner({ savedServerId, sessionId: null });
       // Show the path-bar badge immediately (grey) for the whole decrypt window.
       markSessionOverlayKind({ savedServerId }, binding.kind, badgeScope);
@@ -7092,8 +7730,7 @@ const App: React.FC = () => {
       const overlayScope = profileOverlayScope(profile);
 
       try {
-        await invoke('provider_arm_crypt_capability', ownership ? { expectedGeneration: ownership.generation } : undefined);
-        assertOverlayActivationCurrent(ownership);
+        await closeFolder(badgeScope);
         const salt = binding.kind === 'rclone-crypt'
           ? await invoke<string>('get_credential', { account: `aerocrypt_overlay_salt_${savedServerId}` }).catch(() => '')
           : '';
@@ -7113,9 +7750,9 @@ const App: React.FC = () => {
         );
         assertOverlayActivationCurrent(ownership);
         if (binding.kind === 'rclone-crypt') {
-          return { vaultId: activated.vaultId, prefix: 'rclone_crypt_provider', generation: ownership?.generation, openingLogId };
+          return { vaultId: activated.vaultId, prefix: 'rclone_crypt_provider', generation: ownership?.generation, guiTarget: ownership?.guiTarget, openingLogId };
         } else {
-          return { vaultId: activated.vaultId, prefix: 'aerocrypt_provider', generation: ownership?.generation, openingLogId };
+          return { vaultId: activated.vaultId, prefix: 'aerocrypt_provider', generation: ownership?.generation, guiTarget: ownership?.guiTarget, openingLogId };
         }
       } catch (e) {
         settleOpeningLog();
@@ -7136,9 +7773,61 @@ const App: React.FC = () => {
       if (String(e).includes('cannot read AeroCrypt keyfile')) {
         notify.error('AeroCrypt', `${String(e)}. ${t('aerocryptProfile.keyfileRepointHint')}`);
       }
+      // Not an overlay that stayed locked: its folder is not closed either.
+      if (!folderClosed) throw e;
     }
     return null;
   });
+
+  // The overlay of a tab that is not back: the page shows it locked, with the
+  // banner that unlocks it, and no longer as open. A stale live binding would mask
+  // the banner. The tab keeps the kind and the folder.
+  const showTabOverlayLocked = (
+    session: { id: string; savedServerId?: string },
+    kind: 'rclone-crypt' | 'aerocrypt' | null,
+    scope: string,
+    ofProfile: boolean,
+  ) => {
+    const savedServerId = session.savedServerId;
+    setAeroCryptVaultId(null);
+    setRcloneCryptVaultId(null);
+    setCryptOverlayOwner(null);
+    lockSessionCryptOverlay({ sessionId: session.id });
+    if (kind) {
+      setLockedOverlayProfile(ofProfile && savedServerId
+        ? { savedServerId, kind, reason: refusalFor(overlayRefusalRef.current, savedServerId) }
+        : { savedServerId, kind, adHocScope: scope });
+    }
+  };
+
+  // Puts back the overlay a tab had, for a navigation that enters its folder or
+  // goes back there. The profile's binding opens only the overlay it describes:
+  // over one opened from the dialog, in another folder or of another kind, it
+  // would open another vault, and the folder on screen would be written in the
+  // clear. Null when the overlay is not back: the tab then shows it locked, with
+  // the banner, and no longer as open.
+  const reopenTabOverlay = async (
+    session: { id: string; savedServerId?: string },
+    kind: 'rclone-crypt' | 'aerocrypt' | null,
+    scope: string,
+    isCurrent: () => boolean,
+    heldGeneration: number | undefined,
+    targetLeft: (guiTarget: number) => void,
+  ): Promise<Awaited<ReturnType<typeof maybeAutoUnlockProfileOverlay>>> => {
+    const savedServerId = session.savedServerId;
+    const ofProfile = isOverlayOfProfile(await getEnabledProfileOverlay(savedServerId), kind, scope);
+    // The folder of a tab that had its overlay is closed already: an attempt
+    // that could not close it again leaves it so, and the navigation is refused.
+    const back = ofProfile ? await maybeAutoUnlockProfileOverlay(savedServerId, isCurrent, heldGeneration, targetLeft).catch(() => null) : null;
+    // A newer navigation, or another tab, has the page.
+    if (!isCurrent()) return back;
+    setOverlayDecrypting(false);
+    setPendingOverlayUnlock(null);
+    if (back) return back;
+    overlayReloadedVaultRef.current = null;
+    showTabOverlayLocked(session, kind, scope, ofProfile);
+    return null;
+  };
 
   // P3.3 (phase 1): once a profile with an overlay binding has connected (state
   // settled), unlock it. maybeAutoUnlockProfileOverlay() calls setAeroCryptVaultId,
@@ -7151,9 +7840,18 @@ const App: React.FC = () => {
     // runs (no vault set yet, so the vault guard above can't block re-entry),
     // which would fire a second unlock -> a second vault -> a second decrypted
     // reload (the "double Loaded N items"). The in-flight ref serializes it.
-    if (overlayUnlockInFlightRef.current) return;
+    const connection = quotaConnectionRef.current;
+    if (overlayUnlockInFlightRef.current === connection) return;
     const savedId = pendingOverlayUnlock;
-    overlayUnlockInFlightRef.current = true;
+    // The unlock is of the tab that asked for it: another one has an overlay of
+    // its own, or none. A connect that only began, and is refused before it puts
+    // the tab aside, leaves the tab its connection and its unlock.
+    const tab = sessions.find((s) => s.id === activeSessionId);
+    if (tab?.savedServerId !== savedId) return;
+    const tabId = activeSessionId;
+    const tabHadOverlay = !!tab.cryptOverlayKind;
+    const isCurrent = () => connection === quotaConnectionRef.current && latestActiveSessionId() === tabId;
+    overlayUnlockInFlightRef.current = connection;
     // pendingOverlayUnlock fires for EVERY saved-server connect, not just overlay
     // ones, so the overlay owner and the decryption animation must NOT be armed
     // here. maybeAutoUnlockProfileOverlay arms them (setCryptOverlayOwner +
@@ -7164,14 +7862,22 @@ const App: React.FC = () => {
     let cancelled = false;
     void (async () => {
       let activated = false;
+      let notClosed: { error: unknown } | null = null;
       try {
-        activated = !!(await maybeAutoUnlockProfileOverlay(savedId));
+        activated = !!(await maybeAutoUnlockProfileOverlay(savedId, isCurrent));
+      } catch (error) {
+        notClosed = { error };
       } finally {
         // Once a vault is set the vault guard blocks re-entry, so it is safe to
         // release here; on a no-op/failure we also stop waiting.
-        overlayUnlockInFlightRef.current = false;
+        if (overlayUnlockInFlightRef.current === connection) overlayUnlockInFlightRef.current = false;
+        // A connect that found the tab already open keeps it, on a new count.
+        if (!isCurrent() && latestActiveSessionId() === tabId) {
+          if (overlayUnlockInPlaceRef.current === connection) overlayUnlockInPlaceRef.current = quotaConnectionRef.current;
+          setOverlayUnlockRetry((n) => n + 1);
+        }
       }
-      if (!cancelled && !activated) {
+      if (!cancelled && !activated && isCurrent()) {
         // No overlay (or unlock failed): undo anything maybeAutoUnlock armed AND
         // drop the global vault-id mirror left by a previously-active overlay tab,
         // so this plain server is fully excluded from the crypt path, animation,
@@ -7191,20 +7897,29 @@ const App: React.FC = () => {
         // recovery: keep the path-bar capability badge and surface a locked
         // affordance so the user can re-enter the password in-panel.
         let locked: { savedServerId: string; kind: 'rclone-crypt' | 'aerocrypt'; reason?: string } | null = null;
+        let hasFolder = tabHadOverlay;
         try {
           const profiles = await loadSavedServerProfiles();
           const profile = profiles.find((p) => p.id === savedId);
           const binding = profile?.aeroCryptOverlay;
+          hasFolder = !!binding?.enabled;
           if (profile && binding?.enabled) {
             locked = {
               savedServerId: savedId,
               kind: binding.kind,
               reason: refusalFor(overlayRefusalRef.current, savedId),
             };
-            markSessionOverlayKind({ savedServerId: savedId }, binding.kind, knownCryptScope(await placeLoginRelativeScope(profileOverlayScope(profile))));
+            markSessionOverlayKind({ savedServerId: savedId }, binding.kind, knownCryptScope(await placeOverlayScope(profileOverlayScope(profile))));
           }
         } catch {
           // best-effort: fall through as plain if the profile re-read fails
+        }
+        // As closeOverlayFolder. Unlocked from the badge, the folder was closed
+        // before, and still is.
+        if (notClosed && hasFolder && overlayUnlockInPlaceRef.current !== connection) {
+          if (!isCurrent()) return;
+          await dropUnguardedConnection(isCurrent, notClosed.error);
+          return;
         }
         if (!cancelled) {
           setLockedOverlayProfile(locked);
@@ -7222,7 +7937,7 @@ const App: React.FC = () => {
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected, activeSessionId, pendingOverlayUnlock, aeroCryptVaultId, rcloneCryptVaultId]);
+  }, [isConnected, activeSessionId, pendingOverlayUnlock, aeroCryptVaultId, rcloneCryptVaultId, overlayUnlockRetry]);
 
   // Once the decrypted reload of the overlay effect below has landed (or not):
   // its log lines are settled with the language of then.
@@ -7284,8 +7999,14 @@ const App: React.FC = () => {
     const reloadScope = activeSess?.cryptOverlay?.remoteScope || null;
     const scopeNonEmpty = normCryptScope(reloadScope) !== '';
     const remotePath = activeSess?.serverInitialPath || '';
-    const initialLandingOpts = scopeNonEmpty
-      ? { initialLandingPath: remotePath }
+    // Unlocked from the badge, the panel stays where it is (#390): moved to the
+    // Remote Path, the next upload would land outside the encrypted folder, in
+    // the clear. Inside the folder the re-anchor decides; outside it, that is
+    // the folder on screen.
+    const inPlace = overlayUnlockInPlaceRef.current === quotaConnectionRef.current;
+    const landing = inPlace ? currentRemotePath : remotePath;
+    const initialLandingOpts = scopeNonEmpty && !(inPlace && isWithinCryptScope(reloadScope, currentRemotePath))
+      ? { initialLandingPath: landing }
       : undefined;
     void (async () => {
       try {
@@ -7417,7 +8138,7 @@ const App: React.FC = () => {
           ? overrideScopePath
           : null;
         if (anchorPath) {
-          await invoke('provider_change_dir', { path: anchorPath });
+          await invoke('provider_change_dir', { path: anchorPath, expectedGuiTarget: ownership?.epoch });
         }
         // Use provider API. Crypt-aware sessions are handled by the live provider
         // decorator, so the browser always talks plain provider_* here.
@@ -7540,8 +8261,9 @@ const App: React.FC = () => {
   // Transfer Queue footer bar climbs on real bytes (folder queue items enqueue
   // lazily on file_start, so an item-count wave pegs the bar near 100%). #364.
   const [activeBatchSnapshot, setActiveBatchSnapshot] = useState<BatchProgressSnapshot | null>(null);
-  const { pendingFileLogIds, registerFileBatchRows, holdFileCompletions } = useTransferEvents({
+  const { retireTransfers, pendingFileLogIds, pendingFileTargetPaths, registerFileBatchRows, holdFileCompletions } = useTransferEvents({
     t, activityLog, humanLog, transferQueue, notify,
+    toastErrorOnly: (title, message) => notify.errorToastOnly(title, message),
     setActiveTransfer, loadRemoteFiles, loadLocalFiles, currentLocalPath,
     remoteRefreshStartedAt: () => remoteRefreshStartedAtRef.current,
     currentRemotePath,
@@ -7551,10 +8273,19 @@ const App: React.FC = () => {
     onBatchProgress: setActiveBatchSnapshot,
     onScanningUpdate: setScanningState,
     onTransferComplete: handleQuotaAfterTransfer,
+    storageConnection: () => quotaConnectionRef.current,
     maxChannels: (liveConnectionParams.protocol && isFtpProtocol(liveConnectionParams.protocol as ProviderType))
       ? TRANSFER_SPEED_PRESETS[sessionTransferSpeedPreset].channels
       : maxConcurrentTransfers,
   });
+
+  // The folder AeroFile opens on. With none yet, the start-up listing still
+  // running picks it; after a start-up that opened none, it is the home
+  // folder: '/' is no absolute path on Windows ("Path must be absolute").
+  const showLocalFolder = useCallback(async () => {
+    if (!currentLocalPath && !localFilesInitDone.current) return;
+    await loadLocalFiles(currentLocalPath || await homeDir().catch(() => systemRoot()));
+  }, [currentLocalPath, loadLocalFiles]);
 
   // AeroFile toggle: shared between StatusBar, IntroHub header, and View > AeroFile menu
   const handleToggleAeroFile = useCallback(async () => {
@@ -7562,7 +8293,7 @@ const App: React.FC = () => {
       setShowConnectionScreen(false);
       setActivePanel('local');
       setShowSidebar(true);
-      await loadLocalFiles(currentLocalPath || '/');
+      await showLocalFolder();
     } else if (isConnected) {
       setShowRemotePanel(prev => {
         if (prev) { setActivePanel('local'); setShowSidebar(true); }
@@ -7575,7 +8306,7 @@ const App: React.FC = () => {
       // button is a true open/close toggle rather than acting like the Places button.
       setShowConnectionScreen(true);
     }
-  }, [showConnectionScreen, isConnected, currentLocalPath, loadLocalFiles]);
+  }, [showConnectionScreen, isConnected, showLocalFolder]);
   useLayoutEffect(() => { handleToggleAeroFileRef.current = handleToggleAeroFile; }, [handleToggleAeroFile]);
 
   // Listen for View > AeroFile menu event
@@ -7634,6 +8365,14 @@ const App: React.FC = () => {
     }
   };
 
+  /** Whether Paste in the remote right-click menus can work here. */
+  const canPasteRemote = () => canPasteOnRemote({
+    protocol: liveConnectionParams.protocol,
+    clipboard: hasClipboard ? fileClipboardRef.current : null,
+    repoWriteMode: gitHubRepoInfo?.writeModeKind,
+    inVault: !!aeroVaultOverlaySession?.sessionId,
+  });
+
   // Check provider capabilities after connection (for context menu features)
   const refreshProviderCaps = useLatestCallback(async (protocolOverride?: string) => {
     const reqVersion = ++providerCapsVersionRef.current;
@@ -7668,7 +8407,30 @@ const App: React.FC = () => {
     // effect and overwrite currentLocalPath after the user has already navigated.
     if (localFilesInitStarted.current) return;
     localFilesInitStarted.current = true;
+    const started = () => {
+      localFilesInitDone.current = true;
+      setLocalFilesBootstrapped(true);
+      signalAppReady();
+    };
     (async () => {
+      const home = await homeDir().catch(() => null);
+      // `loadLocalFiles` reports a failure by answering false, it does not
+      // throw: a saved folder that is gone must lead to the next choice, or the
+      // panel stays empty. Unless the user opened a folder meanwhile.
+      const taken = async () => {
+        // A folder still opening may fail, and then the next choice is due. The
+        // window does not wait for it: a stalled share would keep it hidden.
+        while (loadLocalPendingRef.current !== null) {
+          started();
+          await new Promise<void>(resolve => loadLocalWaitersRef.current.add(resolve));
+        }
+        return currentLocalPathRef.current !== '';
+      };
+      const openSaved = async (saved: string) => {
+        if (await taken()) return true;
+        const folder = localFolderHere(saved, home ?? systemRoot());
+        return (folder !== null && await loadLocalFiles(folder)) || await taken();
+      };
       // Check for saved settings with defaultLocalPath or last visited folder
       try {
         const parsed = await secureGetWithFallback<Record<string, unknown>>('app_settings', SETTINGS_KEY);
@@ -7676,30 +8438,26 @@ const App: React.FC = () => {
 
           // If rememberLastFolder is enabled, try to load last visited folder
           if (parsed.rememberLastFolder === true && typeof parsed.lastLocalPath === 'string') {
-            try {
-              await loadLocalFiles(parsed.lastLocalPath);
-              return;
-            } catch { /* Fall through to next option */ }
+            if (await openSaved(parsed.lastLocalPath)) return;
           }
 
           // Try defaultLocalPath from settings
           if (typeof parsed.defaultLocalPath === 'string' && parsed.defaultLocalPath.length > 0) {
-            try {
-              await loadLocalFiles(parsed.defaultLocalPath);
-              return;
-            } catch { /* Fall through to next option */ }
+            if (await openSaved(parsed.defaultLocalPath)) return;
           }
         }
       } catch { /* Fall through to default */ }
 
       // Default: try home directory, then downloads
-      try { await loadLocalFiles(await homeDir()); }
-      catch { try { await loadLocalFiles(await downloadDir()); } catch { } }
-    })().finally(() => {
-      localFilesInitDone.current = true;
-      setLocalFilesBootstrapped(true);
-      signalAppReady();
-    });
+      if (await taken() || (home && await loadLocalFiles(home)) || await taken()) return;
+      try {
+        const downloads = await downloadDir();
+        if (await taken() || await loadLocalFiles(downloads)) return;
+      } catch { }
+      // A Windows home and Downloads can both have moved within a share.
+      const share = home && localRootOf(home);
+      if (share && /^[\\/]{2}/.test(share) && share !== home && !await taken()) await loadLocalFiles(share);
+    })().finally(started);
   }, [loadLocalFiles, signalAppReady]);
 
   // Reload local files when showHiddenFiles setting changes
@@ -7742,12 +8500,11 @@ const App: React.FC = () => {
     remoteActionGuard: () => remoteActionGuard(),
     stopCount: stopCountRef,
     captureRemoteTarget: (check) => captureGuiTarget(check),
+    localTransferCountRef,
   });
 
   // --- Connection step logging helpers ---
-  const CLOUD_API_PROTOCOLS = ['mega', 'proton', 'googledrive', 'dropbox', 'onedrive', 'box', 'pcloud', 'fourshared', 'filen', 'internxt', 'kdrive', 'jottacloud', 'drime', 'zohoworkdrive', 'azure', 'filelu', 'koofr', 'opendrive', 'yandexdisk', 'github', 'gitlab'];
-  // Providers that support server-side copy (for context menu)
-  const SERVER_COPY_PROVIDERS = ['googledrive', 'dropbox', 'onedrive', 'box', 'pcloud', 's3', 'webdav', 'zohoworkdrive', 'mega', 'proton', 'kdrive', 'jottacloud', 'drime', 'koofr', 'yandexdisk'];
+  const CLOUD_API_PROTOCOLS = ['mega', 'proton', 'googledrive', 'dropbox', 'onedrive', 'box', 'pcloud', 'fourshared', 'filen', 'internxt', 'kdrive', 'jottacloud', 'drime', 'zohoworkdrive', 'azure', 'filelu', 'koofr', 'opendrive', 'yandexdisk', 'github', 'gitlab', 'dosya'];
 
   const getProviderHostFallback = (protocol?: string, username?: string): string => {
     switch (protocol) {
@@ -7779,6 +8536,8 @@ const App: React.FC = () => {
         return 'api.imagekit.io';
       case 'uploadcare':
         return 'api.uploadcare.com';
+      case 'dosya':
+        return 'api.dosya.dev';
       case 'github':
         return 'api.github.com';
       default:
@@ -7823,6 +8582,20 @@ const App: React.FC = () => {
         providerId: params.providerId || 'uploadcare',
       };
     }
+    if (protocol === 'dosya') {
+      // The API host is fixed: the key is the password, the user a placeholder.
+      // The connect sends `bucket`, so a workspace saved under another key
+      // (by the CLI or a launch URL) goes there.
+      const workspace = dosyaWorkspace(params.options);
+      return {
+        ...params,
+        ...(workspace && { options: withDosyaWorkspace(params.options, workspace) }),
+        server: 'api.dosya.dev',
+        port: 443,
+        username: params.username || 'api-key',
+        providerId: params.providerId || 'dosya',
+      };
+    }
     if (protocol === 'koofr') {
       return {
         ...params,
@@ -7855,7 +8628,10 @@ const App: React.FC = () => {
     if (protocol === 'swift') {
       return {
         ...params,
-        server: params.server || 'https://authenticate.blomp.com',
+        // The Blomp auth URL belongs to the Blomp preset only. A generic Swift
+        // profile must name its own auth URL: defaulting an empty host here
+        // would send that cloud's credentials to Blomp's Keystone.
+        server: swiftServerOrPresetDefault(params.server, params.providerId),
         port: params.port || 443,
       };
     }
@@ -8019,7 +8795,7 @@ const App: React.FC = () => {
     supportsSftpTransferPresets,
   ]);
 
-  const buildProviderParams = useLatestCallback(async (params: ConnectionParams, initialPath: string | null, connectScope: ConnectScope = new ConnectScope()) => {
+  const buildProviderParams = useLatestCallback(async (params: ConnectionParams, initialPath: string | null, connectScope: ConnectScope = new ConnectScope(), heldToken: string | null = null) => {
     const scopedInvoke = <T,>(command: string, args?: Record<string, unknown>) => connectScope.step(() => invoke<T>(command, args));
     connectScope.assert();
     let effectiveParams = normalizeProviderConnectionParams(params);
@@ -8039,9 +8815,11 @@ const App: React.FC = () => {
         // daemon is not running, and this preflight runs BEFORE runConnect's
         // token is armed, so Esc could not abort it. Run it under a connect
         // token so the backend honors a cancel and the Esc handler is live.
+        // A saved connect's held attempt is borrowed, not ended: the connect
+        // that follows takes it over.
         const url = await cancellableConnect<string>((connectToken) => connectScope.cancellable(
           () => invoke<void>('cancel_connection', { token: connectToken }),
-          () => invoke<string>('mega_webdav_url', { connectToken })));
+          () => invoke<string>('mega_webdav_url', { connectToken })), undefined, heldToken ? { token: heldToken, keep: true } : undefined);
         if (url) {
           let port = effectiveParams.port || 4443;
           try {
@@ -8062,6 +8840,11 @@ const App: React.FC = () => {
         // A user cancel (Esc) must abort the whole connect, not silently fall
         // through to a connect against the saved endpoint (#360).
         if (isConnectCancelledError(e)) throw e;
+        // The borrowed held attempt was cancelled (the preflight's hard
+        // timeout stops the hung bridge call on that token): the connect that
+        // would take it over cannot run, so this failure is the connect's own
+        // (a timeout stays a timeout, never a cancel).
+        if (heldToken && attemptCancelled(heldToken)) throw e;
         // Bridge not reachable (MEGAcmd missing / not logged in): fall back to
         // the saved endpoint.
       }
@@ -8183,9 +8966,11 @@ const App: React.FC = () => {
     // saved profile options. When connecting from a saved profile the options
     // no longer carry it, so load it from the vault keyed by the profile id.
     // A key typed live into the connection form is still present in options and
-    // takes precedence (covers connect-without-saving).
+    // takes precedence (covers connect-without-saving). A connect whose saved
+    // password stays in Rust (`useSavedCredential`) asks Rust for the key
+    // under the same flag, so the page reads nothing then.
     let filenApiKey = effectiveParams.options?.filen_api_key || null;
-    if (protocol === 'filen' && !filenApiKey && effectiveParams.savedServerId) {
+    if (protocol === 'filen' && !filenApiKey && effectiveParams.savedServerId && effectiveParams.useSavedCredential !== true) {
       try {
         const storedFilenKey = await scopedInvoke<string>('get_credential', { account: `filen_api_key_${effectiveParams.savedServerId}` });
         if (storedFilenKey) filenApiKey = storedFilenKey;
@@ -8202,17 +8987,21 @@ const App: React.FC = () => {
       protocol,
       provider_id: effectiveParams.providerId || null,
       profile_id: effectiveParams.savedServerId || null,
+      // The profile's start folder as the read that decided this connect saw
+      // it, apart from `initial_path`, the folder it opens (review on #1712, D5).
+      profile_start: effectiveParams.savedServerId ? (effectiveParams.profileStart ?? null) : null,
       server: effectiveParams.server,
       port: effectiveParams.port,
       username: effectiveParams.username,
       password: effectiveParams.password,
       launch_secret: effectiveParams.options?.launchSecret || null,
+      use_saved_credential: effectiveParams.useSavedCredential === true,
       initial_path: initialPath,
       bucket: effectiveParams.options?.bucket,
       region: s3Location.signingRegion,
       endpoint: s3Location.endpoint,
       path_style: effectiveParams.options?.pathStyle,
-      anonymous: effectiveParams.options?.anonymous || false,
+      anonymous: loadedOptionOn(effectiveParams.options, 'anonymous'),
       storage_class: effectiveParams.options?.storage_class || null,
       sse_mode: effectiveParams.options?.sse_mode || null,
       sse_kms_key_id: effectiveParams.options?.sse_kms_key_id || null,
@@ -8451,34 +9240,45 @@ const App: React.FC = () => {
     void refreshGitHubContext(true);
   }, [activeSessionId, getActiveProviderProtocol, isConnected, refreshGitHubContext]);
 
+  // `attemptToken` is the connect attempt already armed for this connect:
+  // Escape on it stops the wait for the lookup at once.
   const logConnectionSteps = async (
     server: string,
     port: number,
     protocol: string,
-  ): Promise<{ resolvedIp: string | null; connectingLogId: string | null }> => {
-    if (!server || CLOUD_API_PROTOCOLS.includes(protocol)) return { resolvedIp: null, connectingLogId: null };
-    // Extract pure hostname for DNS resolution
-    // Full URLs: "https://webdav.cloudme.com/path/" → "webdav.cloudme.com"
-    // Path-style: "nas.example.net/user/dav" → "nas.example.net"
-    let hostname = server;
-    try { hostname = new URL(server).hostname; } catch {
-      // Not a full URL: strip path and port for DNS lookup
-      const slashIdx = hostname.indexOf('/');
-      if (slashIdx > 0) hostname = hostname.substring(0, slashIdx);
-      const colonIdx = hostname.indexOf(':');
-      if (colonIdx > 0) hostname = hostname.substring(0, colonIdx);
+    attemptToken?: string | null,
+  ): Promise<{ resolvedIp: string | null; connectingLogId: string | null; hostname: string | null }> => {
+    if (!server || CLOUD_API_PROTOCOLS.includes(protocol)) return { resolvedIp: null, connectingLogId: null, hostname: null };
+    // The bare host, from a full URL, a host with a path or query, a port or
+    // an IPv6 literal, without credentials (see dnsLogHostname). The rows
+    // name this host and nothing else; with no host they are not written.
+    const hostname = dnsLogHostname(server);
+    if (!hostname) return { resolvedIp: null, connectingLogId: null, hostname: null };
+    // A local bridge is never looked up and gets no DNS row (isLocalBridge).
+    if (isLocalBridge(server, port)) {
+      const connectingLogId = humanLog.logRaw('activity.connecting_to', 'CONNECT', { ip: hostname, port: String(port) }, 'running');
+      return { resolvedIp: null, connectingLogId, hostname };
     }
     const dnsLogId = humanLog.logRaw('activity.dns_resolving', 'INFO', { hostname }, 'running');
     let resolvedIp: string | null = null;
-    try {
-      resolvedIp = await invoke<string>('resolve_hostname', { hostname, port });
+    // The lookup only feeds this row: it may hold the connect at most
+    // DNS_LOG_TIMEOUT_MS, before the connect's own hard timeout is armed.
+    const outcome = await settleDnsLookup(
+      invoke<string>('resolve_hostname', { hostname, port }),
+      () => !!attemptToken && attemptCancelled(attemptToken),
+    );
+    if (outcome.kind === 'resolved') {
+      resolvedIp = outcome.ip;
       humanLog.updateEntry(dnsLogId, { status: 'success', message: t('activity.dns_resolved', { hostname, ip: resolvedIp }) });
-    } catch (e) {
-      humanLog.updateEntry(dnsLogId, { status: 'error', message: t('activity.dns_failed', { hostname, error: String(e) }) });
+    } else if (outcome.kind === 'stopped') {
+      humanLog.updateEntry(dnsLogId, { status: 'cancelled' });
+    } else {
+      const error = outcome.kind === 'failed' ? outcome.error : t('ai.coding.timedOutAfter', { seconds: DNS_LOG_TIMEOUT_MS / 1000 });
+      humanLog.updateEntry(dnsLogId, { status: 'error', message: t('activity.dns_failed', { hostname, error }) });
     }
     const connectingLogId = humanLog.logRaw('activity.connecting_to', 'CONNECT',
       { ip: resolvedIp || hostname, port: String(port) }, 'running');
-    return { resolvedIp, connectingLogId };
+    return { resolvedIp, connectingLogId, hostname };
   };
 
   // Runs the connect that a "Connecting to" row announced and closes that row
@@ -8599,6 +9399,8 @@ const App: React.FC = () => {
     // Connecting -> "enter your 2FA code" (live) -> "2FA code verified"
     // (done), instead of leaving a stranded entry and minting a new one.
     logId?: string;
+    // The launch the challenged connect was opening, carried to the retry.
+    launch?: LaunchConnectOpts;
   } | null>(null);
 
   // Saved-server profile id whose connect is currently in flight, INCLUDING the
@@ -8621,6 +9423,8 @@ const App: React.FC = () => {
     // Reuse the original connect attempt's activity-log entry (#128) so the
     // saved-secret auto-retry resolves the same line to done on success.
     logId?: string;
+    // The launch the challenged connect was opening, carried to the retry.
+    launch?: LaunchConnectOpts;
   } | null>(null);
   // Caps the saved-secret auto-retry at a single attempt: a second 2FA
   // failure means the stored secret itself is wrong, not a reused code.
@@ -8637,6 +9441,7 @@ const App: React.FC = () => {
     params: ConnectionParams,
     accountLabel: string,
     logId?: string,
+    launch?: LaunchConnectOpts,
   ): boolean => {
     const protocol = params.protocol;
     if (protocol !== 'mega' && protocol !== 'filen' && protocol !== 'internxt') return false;
@@ -8667,7 +9472,7 @@ const App: React.FC = () => {
       totpRetryCountRef.current += 1;
       // Leave the log entry in its calm "running" state (it reads "Connecting"):
       // the saved-secret path reconnects itself, so there is nothing to type.
-      void scheduleTotpAutoRetry(params, accountLabel, savedSecret, logId);
+      void scheduleTotpAutoRetry(params, accountLabel, savedSecret, logId, launch);
       return true;
     }
 
@@ -8683,6 +9488,7 @@ const App: React.FC = () => {
       pendingParams: params,
       loading: false,
       logId,
+      launch,
     });
     return true;
   };
@@ -8695,6 +9501,7 @@ const App: React.FC = () => {
     accountLabel: string,
     secret: string,
     logId?: string,
+    launch?: LaunchConnectOpts,
   ) => {
     let waitSeconds = 30;
     try {
@@ -8706,8 +9513,32 @@ const App: React.FC = () => {
     } catch {
       // Keep the 30s worst-case default if the preview call fails.
     }
-    setTotpAutoRetry({ accountLabel, secondsLeft: waitSeconds, params, logId });
+    setTotpAutoRetry({ accountLabel, secondsLeft: waitSeconds, params, logId, launch });
   };
+
+  /** A 2FA retry of a launch that a lock or an account change cancelled
+   *  meanwhile starts nothing: its row is settled as cancelled. A retry that
+   *  carries no launch always runs. */
+  const launchRetryCancelled = useLatestCallback((launch?: LaunchConnectOpts, logId?: string): boolean => {
+    if (!launch?.launchReady || launch.launchReady()) return false;
+    if (logId) humanLog.updateEntry(logId, { status: 'cancelled' });
+    return true;
+  });
+
+  /** A 2FA retry's connect. An OS link's retry is recorded as the link's own
+   *  connect was (`launchConnectPhaseRef`), so a lock while it runs
+   *  supersedes it (`supersedeLaunchConnect`) as it would the first attempt. */
+  const connectLaunchRetry = useLatestCallback(async (params: ConnectionParams, retryOpts: LaunchConnectOpts & { isAutoRetry?: boolean; existingLogId?: string }) => {
+    const connecting = connectToFtp(params, retryOpts);
+    // The connect took its phase synchronously.
+    const ownPhase = retryOpts.launchReady ? remoteConnectPhaseVersionRef.current : null;
+    if (ownPhase !== null) launchConnectPhaseRef.current = ownPhase;
+    try {
+      await connecting;
+    } finally {
+      if (ownPhase !== null && launchConnectPhaseRef.current === ownPhase) launchConnectPhaseRef.current = null;
+    }
+  });
 
   /** Modal callback. Closes the prompt; if the retry triggers another 2FA
    *  failure, the catch handler will reopen the prompt with the new error. */
@@ -8721,16 +9552,19 @@ const App: React.FC = () => {
       },
     };
     const retryLogId = twoFactorPrompt.logId;
+    const retryLaunch = twoFactorPrompt.launch;
     const retryProfileId = twoFactorPrompt.pendingParams.savedServerId ?? null;
     setTwoFactorPrompt(null);
+    if (launchRetryCancelled(retryLaunch, retryLogId)) return;
     // Keep the saved-server card's connect button spinning through the retry
     // (the modal cleared the per-card local spinner). #128-C.
     setConnectingProfileId(retryProfileId);
     try {
       // Reuse the original entry so it resolves to "2FA code verified" on
       // success, or flips back to the calm "enter your code" line on a wrong
-      // code, without ever leaving a stranded log entry behind (#128).
-      await connectToFtp(newParams, { existingLogId: retryLogId });
+      // code, without ever leaving a stranded log entry behind (#128). A
+      // launch's folder and landing go on with the retry.
+      await connectLaunchRetry(newParams, { ...retryLaunch, existingLogId: retryLogId });
     } finally {
       setConnectingProfileId(null);
     }
@@ -8743,8 +9577,13 @@ const App: React.FC = () => {
     if (totpAutoRetry.secondsLeft <= 0) {
       const retryParams = totpAutoRetry.params;
       const retryLogId = totpAutoRetry.logId;
+      const retryLaunch = totpAutoRetry.launch;
       setTotpAutoRetry(null);
-      void connectToFtp(retryParams, { isAutoRetry: true, existingLogId: retryLogId });
+      if (launchRetryCancelled(retryLaunch, retryLogId)) {
+        totpRetryCountRef.current = 0;
+        return;
+      }
+      void connectLaunchRetry(retryParams, { ...retryLaunch, isAutoRetry: true, existingLogId: retryLogId });
       return;
     }
     const id = window.setTimeout(() => {
@@ -8832,12 +9671,21 @@ const App: React.FC = () => {
   // FTP operations
   const connectToFtpImpl = async (
     overrideParams?: ConnectionParams,
-    opts?: { isAutoRetry?: boolean; existingLogId?: string; initialRemotePath?: string },
+    opts?: { isAutoRetry?: boolean; existingLogId?: string; reportLanding?: (folder: string, phase: number) => void } & LaunchConnectOpts,
   ) => {
+    // `reportLanding` is told the folder the connect opened its tab on, as the
+    // path bar shows it, and the connect's phase: a live session it created
+    // on the folder it was asked to open, or an open tab it reused with the
+    // launch's folder opened. A connect that returns otherwise (a refused
+    // host key, a newer connect, a failure, a cancel, a 2FA challenge, a
+    // landing elsewhere) never calls it; a 2FA retry carries it on.
     // Snapshot the abort epoch: a Cancel on the connect listing bumps it, and
     // the branches below that swallow a failed listing (rather than throwing out
     // of here) test it before they go on to build the session.
     const connectEpoch = connectAbortEpochRef.current;
+    // The account this connect began in: the saved profile it reads after
+    // the Jianguoyun settle must still be that account's.
+    const accountAtStart = accountChangeGeneration();
     // The connect phase this connect belongs to (`asConnectPhase` began it):
     // one a newer phase overtook during a preflight neither ends the newer
     // connection nor sends its own (`trackedConnect`).
@@ -8858,6 +9706,11 @@ const App: React.FC = () => {
     // overrideParams: used by IntroHub form tabs to pass params directly (avoids stale React state)
     let effectiveParams = overrideParams || connectionParams;
     const remoteDirInput = opts?.initialRemotePath ?? quickConnectDirs.remoteDir;
+    // The folder this connect opens. A launch hands the one it already filled
+    // and showed (`launchConnectFolder`), which is never filled twice.
+    const startFolderFor = (username: string | null | undefined) => opts?.initialRemotePath !== undefined
+      ? launchConnectFolder(opts.initialRemotePath)
+      : connectStartFolder(remoteDirInput, username);
     // A bare host:port in the form is split. An override keeps that split
     // off the Quick Connect form, so a failed tab cannot mix the next
     // connect. A launch URL already has a separate host and port.
@@ -8934,15 +9787,22 @@ const App: React.FC = () => {
           const liveGroup = findActiveModeGroup(effectiveParams.providerId, effectiveParams.protocol || protocol);
           const liveUser = effectiveParams.username;
           if (liveGroup?.sharedCredentials && liveUser) {
+            // Another mode only: a profile of the live mode that the exact
+            // match above refused names another destination (a base path, a
+            // port) and is not this connection's (review on #1712).
+            const liveMode = (effectiveParams.protocol || protocol || 'ftp');
             const cryptSiblings = all.filter(s =>
               s.aeroCryptOverlay?.enabled
               && s.username === liveUser
+              && (s.protocol || 'ftp') !== liveMode
               && findActiveModeGroup(s.providerId, s.protocol)?.id === liveGroup.id
             );
             if (cryptSiblings.length === 1) match = cryptSiblings[0];
           }
         }
-        if (match) effectiveParams = { ...effectiveParams, savedServerId: match.id };
+        // A Quick Connect may open a different folder from the matched profile.
+        // Keep the profile snapshot from this read through the probe and tab restore.
+        if (match) effectiveParams = { ...effectiveParams, savedServerId: match.id, profileStart: match.initialPath ?? '', hasStoredSessionToken: match.hasStoredSessionToken };
       } catch { /* best-effort profile linkage only */ }
     }
 
@@ -8951,7 +9811,7 @@ const App: React.FC = () => {
       // or the session changes (connectStartFolder).
       let oauthStartFolder: string | null;
       try {
-        oauthStartFolder = connectStartFolder(remoteDirInput, effectiveParams.username);
+        oauthStartFolder = startFolderFor(effectiveParams.username);
       } catch (error) {
         notify.error(t('connection.connectionFailed'), String(error instanceof Error ? error.message : error));
         setLoading(false);
@@ -8976,10 +9836,16 @@ const App: React.FC = () => {
       let oauthInitialPath = oauthStartFolder || '/';
       let overlayHint = overlaySavedId ? await getProfileOverlayHint(overlaySavedId, oauthInitialPath) : null;
       let oauthResponse: FileListResponse | null = null;
+      // The folder this connect opened, when it is the one it was asked to
+      // open (`reportLanding`): a probe that fell back to the root, or a landing
+      // on an overlay anchor elsewhere, is not.
+      let oauthLanding: string | null = null;
       if (overlayHint && overlaySavedId) {
         // Probe the configured landing, but never let a transient listing error
         // break the connect: loadRemoteFiles (the non-overlay path) swallows
         // such errors, so this direct probe must too.
+        const askedFolder = oauthInitialPath;
+        let oauthFellBack = false;
         try {
           oauthResponse = await withRemoteListSpinner(() => invoke<FileListResponse>('provider_change_dir', { path: oauthInitialPath }));
         } catch (error) {
@@ -8989,6 +9855,7 @@ const App: React.FC = () => {
           if (isListingCancelled(error)) return;
           try {
             oauthResponse = await withRemoteListSpinner(() => invoke<FileListResponse>('provider_list_files', { path: null }));
+            oauthFellBack = true;
             // The fallback is the actual landing, including for the deferred
             // unlock and its phase-2 reload. Do not retry the rejected path.
             oauthInitialPath = oauthResponse.current_path;
@@ -9006,6 +9873,14 @@ const App: React.FC = () => {
         setCryptOverlayOwner({ savedServerId: overlaySavedId, sessionId: null });
         markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
         if (overlayHint.opensOutside) {
+          try {
+            await closeOverlayFolder(overlayHint.anchor, () => connectPhase === remoteConnectPhaseVersionRef.current);
+          } catch (error) {
+            notify.error(t('connection.connectionFailed'), String(error));
+            return;
+          }
+          // Left, or replaced, while the folder was closing.
+          if (connectPhase !== remoteConnectPhaseVersionRef.current || connectEpoch !== connectAbortEpochRef.current) return;
           // The Remote Path is above the island. Show that plaintext folder
           // now. Decrypting starts when the user enters the Overlays Path.
           const listedPath = (oauthResponse as (FileListResponse & { display_current_path?: string }) | null)?.display_current_path || oauthResponse?.current_path || oauthInitialPath;
@@ -9013,6 +9888,7 @@ const App: React.FC = () => {
           setRemoteFiles(oauthResponse?.files ?? []);
           setCurrentRemotePath(oauthResponse?.current_path || oauthInitialPath);
           setCurrentRemoteDisplayPath(listedPath);
+          if (oauthResponse && !oauthFellBack) oauthLanding = launchLandingOf(askedFolder, listedPath, askedFolder ? await placeRemote(askedFolder).catch(() => null) : null);
           connectListingLogIdRef.current = oauthResponse
             ? logListingComplete(listedPath, oauthResponse.files?.length ?? 0)
             : null;
@@ -9021,11 +9897,15 @@ const App: React.FC = () => {
           setRemoteFiles([]);
           setCurrentRemotePath(oauthResponse?.current_path || overlayAnchor);
           setCurrentRemoteDisplayPath(overlayAnchor);
+          if (oauthResponse && !oauthFellBack && sameLaunchFolder(overlayAnchor, askedFolder)) oauthLanding = overlayAnchor;
           setOverlayDecrypting(true);
           connectListingLogIdRef.current = null;
         }
       } else {
         oauthResponse = await loadRemoteFiles(protocol);
+        // This listing names no folder: it is the one asked for only when
+        // the connect was given none.
+        if (oauthResponse && !oauthStartFolder) oauthLanding = listedFolder(oauthResponse);
       }
       // loadRemoteFiles reports an aborted listing as a null response, the same
       // shape it uses for a transient error it means to swallow. Only the epoch
@@ -9052,7 +9932,7 @@ const App: React.FC = () => {
       }
       // Navigate to initial local directory if specified
       if (oauthLocalDir) {
-        await changeLocalDirectory(oauthLocalDir);
+        oauthLocalDir = await safeChangeLocalDirectory(oauthLocalDir);
       }
       // Create session: profile name titles the tab, fresh files avoid stale closure
       if (await createSession(
@@ -9065,6 +9945,7 @@ const App: React.FC = () => {
         overlayHint ? oauthInitialPath : undefined,
         oauthReplacedAt,
       ) === 'stale') return;
+      if (oauthLanding !== null) opts?.reportLanding?.(oauthLanding, connectPhase);
       if (overlayHint && overlaySavedId) {
         markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
       }
@@ -9075,9 +9956,14 @@ const App: React.FC = () => {
       if (overlaySavedId && shouldAutoUnlockOverlayOnConnect(overlayHint) && (overlayHint || await getEnabledProfileOverlay(overlaySavedId))) {
         setPendingOverlayUnlock(overlaySavedId);
       }
-      // Pass effectiveParams so persistQuotaToProfile receives the saved server id
-      // (connectionParams state is async, may still be stale when this runs).
-      fetchStorageQuota(protocol, effectiveParams, { newConnection: true });
+      // The new tab, as this connect made it: the render running here still
+      // shows the outgoing tab (its session, its folder).
+      fetchStorageQuota(protocol, effectiveParams, { newConnection: true, tab: {
+        params: effectiveParams,
+        savedServerId: effectiveParams.savedServerId || null,
+        currentPath: oauthResponse?.current_path || oauthInitialPath,
+        capture: null,
+      } });
       return;
     }
 
@@ -9087,8 +9973,15 @@ const App: React.FC = () => {
       // Anonymous local bridges (MEGAcmd WebDAV) have no username and may have a
       // blank endpoint: buildProviderParams runs `mega-webdav /` to fill it, so
       // neither field is required here (#215).
-      const isAnonymousBridge = !!effectiveParams.options?.anonymous;
-      if ((!effectiveParams.server && !infinicloudWithApiKey && !isAnonymousBridge && protocol !== 'ftp' && protocol !== 'ftps' && protocol !== 'mega' && protocol !== 'proton' && protocol !== 'internxt' && protocol !== 'filen' && protocol !== 'kdrive' && protocol !== 'jottacloud' && protocol !== 'drime' && protocol !== 'azure' && protocol !== 'opendrive' && protocol !== 'yandexdisk' && protocol !== 'github' && protocol !== 'swift') || (!effectiveParams.username && protocol !== 'github' && protocol !== 'proton' && !isAnonymousBridge)) {
+      const isAnonymousBridge = loadedOptionOn(effectiveParams.options, 'anonymous');
+      if ((!effectiveParams.server && !infinicloudWithApiKey && !isAnonymousBridge && protocol !== 'ftp' && protocol !== 'ftps' && protocol !== 'mega' && protocol !== 'proton' && protocol !== 'internxt' && protocol !== 'filen' && protocol !== 'kdrive' && protocol !== 'jottacloud' && protocol !== 'drime' && protocol !== 'azure' && protocol !== 'opendrive' && protocol !== 'yandexdisk' && protocol !== 'github') || (!effectiveParams.username && protocol !== 'github' && protocol !== 'proton' && !isAnonymousBridge)) {
+        notify.error(t('toast.missingFields'), t('toast.fillEndpointCreds'));
+        return;
+      }
+      // A blank (empty or whitespace-only) Swift endpoint is refused here too,
+      // matching the saved-profile path: otherwise the active session is parked
+      // and disconnected below before the connect fails on the blank host.
+      if (protocol === 'swift' && !effectiveParams.server?.trim()) {
         notify.error(t('toast.missingFields'), t('toast.fillEndpointCreds'));
         return;
       }
@@ -9101,7 +9994,7 @@ const App: React.FC = () => {
       // changes, a reused session included (connectStartFolder).
       let providerStartFolder: string | null;
       try {
-        providerStartFolder = connectStartFolder(remoteDirInput, effectiveParams.username);
+        providerStartFolder = startFolderFor(effectiveParams.username);
       } catch (error) {
         notify.error(t('connection.connectionFailed'), String(error instanceof Error ? error.message : error));
         return;
@@ -9116,7 +10009,9 @@ const App: React.FC = () => {
       // account alive, re-activate the cached tab from its snapshot and skip the
       // reconnect entirely. A genuine auto-retry (isAutoRetry), a crypt-overlay
       // tab, or a different account falls through to the normal reconnect below.
-      if (!opts?.isAutoRetry) {
+      // A launch that must sign in with the credentials it carries (an OS
+      // link whose dialog matched no profile) never takes over an open tab.
+      if (!opts?.isAutoRetry && opts?.reuseOpenTab !== false) {
         const reusable = sessions.find(s => {
           if (s.cryptOverlay) return false;
           const p = s.connectionParams;
@@ -9137,6 +10032,9 @@ const App: React.FC = () => {
           // installed already, under an identity the probe cannot tell apart
           // (a GitHub branch), so the tab is not reused on its answer.
           if (backendTeardownsRef.current !== 0) alive = false;
+          // An OS link that the app locked for during the probe takes no tab
+          // and starts no request.
+          if (alive && opts?.launchReady && !opts.launchReady()) return;
           if (alive) {
             logger.debug('[connectToFtp] #128-C: backend session still alive, reusing tab without reconnect (no 2FA)');
             setActiveSessionId(reusable.id);
@@ -9161,7 +10059,18 @@ const App: React.FC = () => {
               setLocalFiles(localFilesData);
             } catch { /* keep the current local pane on failure */ }
             setCurrentLocalPath(reusable.localPath);
-            fetchStorageQuota(protocol, reusable.connectionParams, { newConnection: true });
+            fetchStorageQuota(protocol, reusable.connectionParams, { newConnection: true, tab: quotaTabOf(reusable) });
+            // A launch reusing this tab opens the folder it would open on a
+            // tab it found itself (`openRemoteUrlSession`): an OS link's
+            // confirmed folder, not the folder the tab was left in. An OS link
+            // re-checks readiness after the local read and after the commit
+            // barrier: a lock that landed meanwhile opens no remote folder.
+            if (!opts?.reusedTabFolder) {
+              opts?.reportLanding?.(reusable.remotePath, connectPhase);
+            } else if (opts.launchReady?.() ?? true) {
+              const landed = await navigateAfterLaunch(opts.reusedTabFolder, protocol, reusable.id, opts.launchReady);
+              if (landed != null) opts.reportLanding?.(landed, connectPhase);
+            }
             return;
           }
         }
@@ -9182,6 +10091,8 @@ const App: React.FC = () => {
             ? 'ImageKit'
           : protocol === 'uploadcare'
             ? 'Uploadcare'
+          : protocol === 'dosya'
+            ? `Dosya ${effectiveParams.options?.bucket || ''}`.trim()
           : protocol === 'koofr'
             ? `Koofr ${effectiveParams.username}`
           : protocol === 'opendrive'
@@ -9197,9 +10108,13 @@ const App: React.FC = () => {
               : protocol === 'mega' || protocol === 'internxt' || protocol === 'filen'
                 ? effectiveParams.username
                 : protocol === 'swift'
-                  ? `Blomp ${effectiveParams.username}`
+                  ? (effectiveParams.providerId === 'blomp'
+                    ? `Blomp ${effectiveParams.username}`
+                    : serverHost(effectiveParams.server))
                   : effectiveParams.providerId === 'felicloud'
                     ? `Felicloud ${effectiveParams.username}`
+                    : effectiveParams.providerId === 'murena'
+                      ? `Murena ${effectiveParams.username}`
                     : effectiveParams.providerId === 'infinicloud'
                       ? `InfiniCLOUD ${effectiveParams.username}`
                       : protocol === 'immich'
@@ -9215,6 +10130,9 @@ const App: React.FC = () => {
       // On a 2FA retry, reuse the original attempt's entry (#128) instead of
       // minting a new one, so the single line carries the whole lifecycle.
       const logId = opts?.existingLogId ?? humanLog.logStart('CONNECT', { server: maskedProviderName, protocol: protocolLabel });
+      // The saved connect's held preparation attempt, ended below if no
+      // connect took it over.
+      let heldProbeToken: string | null = null;
 
       try {
         // SEC-P1-06: TOFU host key check for SFTP and SCP (one known_hosts),
@@ -9247,30 +10165,93 @@ const App: React.FC = () => {
 
         // Resolve any `{username}` placeholder against the actual username
         // before the path enters the connect flow. See resolveUsernameTemplate
-        // doc comment. Then strip the literal Nextcloud WebDAV root for
-        // legacy TAB.DIGITAL / Felicloud / Nextcloud profiles saved before
-        // basePath was dropped from the preset.
+        // doc comment. Then read a hosted Nextcloud WebDAV root saved as the
+        // start folder as the root, by the rule the overlay folder is read
+        // with (see startAndScope).
         const qcTemplateResolved = providerStartFolder;
-        const resolvedRemoteDir = stripLegacyNextcloudWebdavRoot(
+        // Ask the server once whether the account has a real top-level `dav`
+        // folder. The connect attempt is armed first so Escape reaches the
+        // probe (the backend registers the token and a cancel drops the
+        // wait), and a cancelled probe never reaches `runConnect`. The
+        // settle's certain answer is used even when its record failed.
+        let qcBound = false;
+        if (effectiveParams.savedServerId) {
+          // A newer connect began meanwhile: it owns the workspace and the
+          // live attempt, which holding this one would replace (review 4612).
+          if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+            humanLog.updateEntry(logId, { status: 'cancelled' });
+            return;
+          }
+          // Held until `runConnect` takes it over (`holdConnectAttempt`), so
+          // an Escape after the probe answered still stops the connect.
+          const probeToken = holdConnectAttempt();
+          heldProbeToken = probeToken;
+          // The endpoint this connect opens: the probe's answer and the
+          // stored one are used only when the profile names it.
+          const qcEndpoint = connectEndpoint(effectiveParams);
+          try {
+            qcBound = await resolveSavedKeepWritten(effectiveParams.savedServerId, {
+              settle: (savedServerId) => invoke<boolean | null>('settle_saved_jianguoyun_dav_folder', { savedServerId, expectedEndpoint: qcEndpoint, connectToken: probeToken }),
+              // Strict: a store that could not answer rejects (the resolver
+              // keeps the folder as written) instead of reading as an empty
+              // list, which would strip /dav for a profile never missing.
+              loadProfiles: () => loadSavedServerProfilesStrict(),
+              endpoint: qcEndpoint,
+              account: { before: accountAtStart, now: accountChangeGeneration },
+            });
+            if (attemptCancelled(probeToken)) throw new Error(CONNECT_CANCELLED_MARKER);
+          } catch (error) {
+            releaseHeldAttempt(probeToken);
+            if (isConnectCancelledError(error)) {
+              humanLog.updateEntry(logId, { status: 'cancelled' });
+              notify.info(t('toast.connectionCancelled'));
+            }
+            throw error;
+          }
+        }
+        const resolvedRemoteDir = startAndScope(
           qcTemplateResolved,
+          null,
           effectiveParams.providerId,
           effectiveParams.username,
-        );
-        const providerPayload = await buildProviderParams(effectiveParams, resolvedRemoteDir);
+          effectiveParams.server,
+          qcBound,
+        ).start;
+        const providerPayload = await buildProviderParams({ ...effectiveParams, profileStart: effectiveParams.profileStart ?? qcTemplateResolved ?? '' }, resolvedRemoteDir, undefined, heldProbeToken);
         effectiveParams = providerPayload.effectiveParams;
         setConnectionParams(effectiveParams);
         const providerParams = providerPayload.providerParams;
 
 
-        logger.debug('[connectToFtp] provider_connect params:', { ...providerParams, password: providerParams.password ? '***' : null, key_passphrase: providerParams.key_passphrase ? '***' : null });
-        const connHost = effectiveParams.server || getProviderHostFallback(protocol, effectiveParams.username);
-        const { resolvedIp: connIp, connectingLogId } = await logConnectionSteps(connHost, effectiveParams.port || 443, protocol);
+        logger.debug('[connectToFtp] provider protocol:', providerParams.protocol);
+        // Armed before the DNS row so Escape reaches its lookup; the connect
+        // below takes the attempt over (a saved profile's probe armed it already).
+        if (!heldProbeToken) {
+          // A newer connect began meanwhile: it owns the live attempt, which
+          // holding this one would replace (review 4612).
+          if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+            humanLog.updateEntry(logId, { status: 'cancelled' });
+            return;
+          }
+          heldProbeToken = holdConnectAttempt();
+        }
+        const connHost = connectLogHost(protocol, effectiveParams.server, providerParams, () => getProviderHostFallback(protocol, effectiveParams.username));
+        const { resolvedIp: connIp, hostname: connLogHost, connectingLogId } = await logConnectionSteps(connHost, effectiveParams.port || 443, protocol, heldProbeToken);
         const providerReceipt: ConnectReceipt = { phase: connectPhase };
-        await connectUnderRow(connectingLogId, () => runConnect('provider_connect', providerParams, undefined, providerReceipt));
+        await connectUnderRow(connectingLogId, () => runConnect('provider_connect', providerParams, undefined, providerReceipt, heldProbeToken));
         const providerReplacedAt = providerReceipt.mark!;
+        // The start folder this connection opened, for the used-storage
+        // scan: it must not be recomputed from a `dav` answer another
+        // writer may have changed since (review on #1712).
+        // The capture travels with this connect into its own tab
+        // (`createSession`), so two tabs of one profile that opened different
+        // folders never lend each other theirs (review on #1712, M12).
+        const providerScanCapture: ScanCapture | null = effectiveParams.savedServerId
+          ? scanCaptureOf(effectiveParams, resolvedRemoteDir || '/')
+          : null;
         // 2FA accepted: clear the saved-secret auto-retry budget (issue #128).
         totpRetryCountRef.current = 0;
-        if (connectingLogId) humanLog.updateEntry(connectingLogId, { status: 'success', message: t('activity.connected_to', { ip: connIp || connHost, port: String(effectiveParams.port || 443) }) });
+        if (connectingLogId) humanLog.updateEntry(connectingLogId, { status: 'success', message: t('activity.connected_to', { ip: connIp || (connLogHost ?? ''), port: String(effectiveParams.port || 443) }) });
         // Flip the My Servers card health dot to green immediately on a confirmed
         // connect, so users don't see a stale "unknown" indicator while waiting
         // for the next batched health scan to refresh the cache.
@@ -9286,15 +10267,6 @@ const App: React.FC = () => {
           private_key_path: effectiveParams.options?.private_key_path || undefined,
         });
         setIsConnected(true); setShowRemotePanel(true); setShowLocalPreview(false);
-        // A 2FA retry reuses the original entry: resolve it to a calm "code
-        // verified" done state (#128) rather than the generic connect line, so
-        // the user sees their 2FA step explicitly succeed.
-        if (opts?.existingLogId) {
-          humanLog.updateEntry(logId, { status: 'success', message: t('twoFactor.codeVerified') });
-        } else {
-          humanLog.logSuccess('CONNECT', { server: maskedProviderName, protocol: protocolLabel }, logId);
-        }
-        notify.success(t('toast.connected'), t('toast.connectedTo', { server: providerName }));
 
         // Load files using provider API. Re-use the {username}-resolved
         // path computed above so a Nextcloud-based preset's basePath like
@@ -9305,12 +10277,73 @@ const App: React.FC = () => {
         const overlaySavedId = effectiveParams.savedServerId;
         // A relative or `~` start folder, as one absolute folder, before
         // anything lists it (the connect may have opened it already).
-        const startFolder = await placeStartFolder(resolvedRemoteDir);
-        const overlayHint = overlaySavedId ? await getProfileOverlayHint(overlaySavedId, startFolder) : null;
-        logger.debug('[connectToFtp] Calling provider_list_files for:', protocol);
-        const response = await withRemoteListSpinner(() => invoke<{ files: any[]; current_path: string }>(overlayHint?.opensOutside ? 'provider_change_dir' : 'provider_list_files', {
-          path: overlayHint?.opensOutside ? startFolder || '/' : startFolder || null
-        }), listingReason(startFolder));
+        const placedStart = await placeStartFolder(resolvedRemoteDir);
+        // One folder opened: the overlay hint read for that folder, and its
+        // listing. A launch passes `pin`: its listing is sent only while its
+        // connect is still current after the hint read, and only to the
+        // connection that connect opened (`expectedGuiTarget`), so a switch
+        // meanwhile neither lists nor moves another tab's folder. Either
+        // change ends the listing as a cancel does.
+        const openFolder = async (folder: string | null, pin?: { current: () => boolean; guiTarget: number | null }) => {
+          const hint = overlaySavedId ? await getProfileOverlayHint(overlaySavedId, folder) : null;
+          if (pin && !pin.current()) throw new Error(LISTING_CANCELLED);
+          logger.debug('[connectToFtp] Calling provider_list_files for:', protocol);
+          const listed = await withRemoteListSpinner(() => startFolderListing(folder, protocol, invoke<{ files: any[]; current_path: string }>(hint?.opensOutside ? 'provider_change_dir' : 'provider_list_files', {
+            path: hint?.opensOutside ? folder || '/' : folder || null,
+            ...(pin && pin.guiTarget !== null ? { expectedGuiTarget: pin.guiTarget } : {}),
+          }), providerReplacedAt), listingReason(folder)).catch((error: unknown) => {
+            throw pin && String(error).includes('CONNECTION_CHANGED:') ? new Error(LISTING_CANCELLED) : error;
+          });
+          return { folder, hint, listed };
+        };
+        // A launch's own folder that cannot be listed once signed in (a 2FA
+        // retry included) falls back once, on this session, to the folder the
+        // connection opens without the link: the saved profile's start, else
+        // the login folder, never a Quick Connect folder (review 6405880415).
+        // Nothing of the fallback is reported as the link's folder.
+        const launchFolder = opts?.initialRemotePath !== undefined ? placedStart : null;
+        const ordinaryFolder = async (): Promise<string | null> => {
+          const ordinaryStart = startAndScope(
+            connectStartFolder(effectiveParams.savedServerId ? effectiveParams.profileStart ?? '' : '', effectiveParams.username),
+            null,
+            effectiveParams.providerId,
+            effectiveParams.username,
+            effectiveParams.server,
+            qcBound,
+          ).start;
+          return await placeStartFolder(ordinaryStart) || await invoke<string>('provider_login_folder').catch(() => '') || '/';
+        };
+        const launchCurrent = () => connectPhase === remoteConnectPhaseVersionRef.current && (!opts?.launchReady || opts.launchReady());
+        // The connection this connect opened, read once it is current.
+        const launchPin = launchFolder
+          ? { current: launchCurrent, guiTarget: await invoke<number>('provider_gui_target_epoch').catch(() => null) }
+          : null;
+        const opening = launchPin && launchFolder
+          ? await listLaunchFolder(
+            launchFolder,
+            ordinaryFolder,
+            path => openFolder(path, launchPin),
+            launchCurrent,
+            isListingCancelled,
+          )
+          : { listed: await openFolder(placedStart), fellBack: false };
+        if (!opening) {
+          humanLog.updateEntry(logId, { status: 'cancelled' });
+          return;
+        }
+        // Said once the folder is open: a login alone is not a connection.
+        // A 2FA retry reuses the original entry: resolve it to a calm "code
+        // verified" done state (#128) rather than the generic connect line, so
+        // the user sees their 2FA step explicitly succeed.
+        if (opts?.existingLogId) {
+          humanLog.updateEntry(logId, { status: 'success', message: t('twoFactor.codeVerified') });
+        } else {
+          humanLog.logSuccess('CONNECT', { server: maskedProviderName, protocol: protocolLabel }, logId);
+        }
+        notify.success(t('toast.connected'), t('toast.connectedTo', { server: providerName }));
+        const { folder: startFolder, hint: overlayHint, listed: response } = opening.listed;
+        const launchFellBack = opening.fellBack;
+        if (launchFellBack) notify.warning(t('connection.launchFolderUnavailable', { folder: launchFolder ?? '', shown: response.current_path }));
         logger.debug('[connectToFtp] provider_list_files response:', {
           fileCount: response.files?.length ?? 0,
           currentPath: response.current_path,
@@ -9345,24 +10378,57 @@ const App: React.FC = () => {
           overlayReloadedVaultRef.current = null;
           setCryptOverlayOwner({ savedServerId: overlaySavedId, sessionId: null });
           markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
+          if (overlayHint.opensOutside) {
+            await closeOverlayFolder(overlayHint.anchor, () => connectPhase === remoteConnectPhaseVersionRef.current);
+            // Left, or replaced, while the folder was closing.
+            if (connectPhase !== remoteConnectPhaseVersionRef.current || connectEpoch !== connectAbortEpochRef.current) return;
+          }
         }
-        if (overlayHint && overlaySavedId && !overlayHint.opensOutside) {
+        // The folder the tab shows: an overlay that does not open outside its
+        // island lands on its anchor, any other connect on the folder listed.
+        const landsOnAnchor = !!(overlayHint && overlaySavedId && !overlayHint.opensOutside);
+        const providerShown = landsOnAnchor ? overlayHint?.anchor || response.current_path : listedFolder(response);
+        // The folder it was asked to open (`reportLanding`): an anchor that is
+        // that folder, or a listed folder the tab shows as that one
+        // (`launchLandingOf`); a provider whose reported folder is another
+        // (a `pwd` that did not follow the listing) reports none.
+        const askedSpelling = !launchFellBack && !landsOnAnchor && startFolder
+          ? await placeRemote(startFolder).catch(() => null)
+          : null;
+        const providerLanding = launchFellBack
+          ? null
+          : landsOnAnchor
+            ? (startFolder && sameLaunchFolder(providerShown, startFolder) ? providerShown : null)
+            : launchLandingOf(startFolder, providerShown, askedSpelling);
+        if (landsOnAnchor) {
           overlaySuppressedRef.current = true;
           setRemoteFiles([]);
-          setCurrentRemoteDisplayPath(overlayHint.anchor || response.current_path);
+          setCurrentRemoteDisplayPath(providerShown);
           setOverlayDecrypting(true);
           connectListingLogIdRef.current = null;
         } else {
           overlaySuppressedRef.current = false;
           setRemoteFiles(files);
-          setCurrentRemoteDisplayPath((response as FileListResponse & { display_current_path?: string }).display_current_path || response.current_path);
+          setCurrentRemoteDisplayPath(providerShown);
           connectListingLogIdRef.current = logListingComplete(response.current_path, files.length);
         }
 
         // Navigate to initial local directory if specified
+        let providerLocalPath = currentLocalPath;
         if (quickConnectDirs.localDir) {
-          await changeLocalDirectory(quickConnectDirs.localDir);
+          providerLocalPath = await safeChangeLocalDirectory(quickConnectDirs.localDir);
         }
+
+        // Given no folder, the connect landed in the login folder the server
+        // picks: the start of a profile that names none, kept with the tab.
+        // A tab with no id keeps it too: a profile its connection matches
+        // lands there as well.
+        // A launch that fell back keeps the folder it opened instead.
+        const tabScanCapture: ScanCapture | null = launchFellBack
+          ? { ...scanCaptureOf(effectiveParams, startFolder || '/'), start: response.current_path }
+          : !resolvedRemoteDir
+            ? { ...(providerScanCapture ?? scanCaptureOf(effectiveParams, '/')), start: response.current_path }
+            : providerScanCapture;
 
         // Create session with provider options preserved
         const sessionParams: ConnectionParams = {
@@ -9374,17 +10440,24 @@ const App: React.FC = () => {
           options: effectiveParams.options,
           providerId: effectiveParams.providerId,
           savedServerId: effectiveParams.savedServerId,
+          profileStart: effectiveParams.profileStart,
+          hasStoredSessionToken: effectiveParams.hasStoredSessionToken,
+          sendsSessionToken: effectiveParams.sendsSessionToken,
+          // Kept with the tab: a switch back logs in again and asks Rust anew.
+          useSavedCredential: effectiveParams.useSavedCredential,
         };
         if (await createSession(
           providerName,
           sessionParams,
           response.current_path,
-          quickConnectDirs.localDir || currentLocalPath,
+          providerLocalPath,
           overlayHint && !overlayHint.opensOutside ? [] : files,
           undefined,
           overlayHint ? placeUnderLoginFolder(startFolder, overlayHint.loginFolder) || response.current_path || '/' : undefined,
           providerReplacedAt,
+          tabScanCapture,
         ) === 'stale') return;
+        if (providerLanding !== null) opts?.reportLanding?.(providerLanding, connectPhase);
         if (overlayHint && overlaySavedId) {
           markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
         }
@@ -9395,27 +10468,47 @@ const App: React.FC = () => {
         if (overlaySavedId && shouldAutoUnlockOverlayOnConnect(overlayHint) && (overlayHint || await getEnabledProfileOverlay(overlaySavedId))) {
           setPendingOverlayUnlock(overlaySavedId);
         }
-        fetchStorageQuota(protocol, sessionParams, { newConnection: true });
+        fetchStorageQuota(protocol, sessionParams, { newConnection: true, tab: {
+          params: sessionParams,
+          savedServerId: sessionParams.savedServerId || null,
+          currentPath: response.current_path,
+          capture: tabScanCapture,
+        } });
       } catch (error) {
         // W3.1: a user-initiated cancel is not a failure. runConnect already
         // showed the calm "cancelled" toast; skip the error path and the
-        // connect-failure marker. finally still re-enables the form.
-        if (isConnectCancelledError(error)) return;
+        // connect-failure marker. finally still re-enables the form. Its
+        // CONNECT row is settled as cancelled, not left running.
+        if (isConnectCancelledError(error)) {
+          humanLog.updateEntry(logId, { status: 'cancelled' });
+          return;
+        }
         // Same for a listing aborted from the panel spinner's Cancel: the login
         // itself succeeded, so a "connection failed" toast and a failure marker
         // on the saved-server card would both be lies. cancelRemoteNavigation is
         // already tearing the half-open session down and toasting the cancel.
-        if (isListingCancelled(error)) return;
+        if (isListingCancelled(error)) {
+          humanLog.updateEntry(logId, { status: 'cancelled' });
+          return;
+        }
         // Issue #128: if the server is asking for a 2FA TOTP, surface the
         // dedicated prompt instead of a generic "connection failed" toast.
         // Replace the "Check credentials" log line with a 2FA-specific one
         // so the activity log doesn't mislead the user into thinking the
         // password is wrong when the server is just asking for a TOTP.
-        if (tryShowTwoFactorPrompt(error, effectiveParams, maskedProviderName, logId)) {
+        // A launch goes on with the retry: its folder, its readiness and its
+        // landing.
+        const launch: LaunchConnectOpts = {
+          initialRemotePath: opts?.initialRemotePath, reusedTabFolder: opts?.reusedTabFolder,
+          launchReady: opts?.launchReady, reuseOpenTab: opts?.reuseOpenTab, onLanded: opts?.onLanded,
+        };
+        if (tryShowTwoFactorPrompt(error, effectiveParams, maskedProviderName, logId, launch)) {
           setLoading(false);
           return;
         }
-        reportConnectFailure(logId, error);
+        if (error instanceof StartFolderMissing) {
+          await leaveMissingStartFolder(error, { logId, server: maskedProviderName, phase: connectPhase });
+        } else reportConnectFailure(logId, error);
         // #180 / 4486730822: stamp a standalone connect-failure marker on
         // the saved-server card so a closed Activity Log is no longer the
         // only feedback path.
@@ -9423,7 +10516,10 @@ const App: React.FC = () => {
           void recordProfileConnectFailure(effectiveParams.savedServerId, error);
         }
       }
-      finally { setLoading(false); }
+      finally {
+        if (heldProbeToken) releaseHeldAttempt(heldProbeToken);
+        setLoading(false);
+      }
       return;
     }
 
@@ -9433,9 +10529,11 @@ const App: React.FC = () => {
     // Navigation Sync is reset by parkActiveSession, which keeps the old tab's.
     const protocolLabel = connectionViaLabel(effectiveParams);
     const logId = humanLog.logStart('CONNECT', { server: effectiveParams.server, protocol: protocolLabel });
+    // The attempt armed before the DNS row, which the connect takes over.
+    let ftpHeldToken: string | null = null;
     try {
       // Refused before any state change or request (connectStartFolder).
-      const ftpStartFolder = connectStartFolder(remoteDirInput, effectiveParams.username);
+      const ftpStartFolder = startFolderFor(effectiveParams.username);
       // The live tab is put aside before its backend goes.
       parkActiveSession();
       // First disconnect any active OAuth provider to avoid conflicts
@@ -9445,7 +10543,14 @@ const App: React.FC = () => {
         // Ignore if not connected to OAuth
       }
       const ftpProto = effectiveParams.protocol || 'ftp';
-      const { resolvedIp: ftpIp, connectingLogId: ftpConnLogId } = await logConnectionSteps(effectiveParams.server, effectiveParams.port || 21, ftpProto);
+      // Armed before the DNS row so Escape reaches its lookup, unless a newer
+      // connect owns the live attempt (review 4612).
+      if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+        humanLog.updateEntry(logId, { status: 'cancelled' });
+        return;
+      }
+      ftpHeldToken = holdConnectAttempt();
+      const { resolvedIp: ftpIp, hostname: ftpLogHost, connectingLogId: ftpConnLogId } = await logConnectionSteps(effectiveParams.server, effectiveParams.port || 21, ftpProto, ftpHeldToken);
       const ftpReceipt: ConnectReceipt = { phase: connectPhase };
       await connectUnderRow(ftpConnLogId, () => runConnect('connect_ftp', {
         ...(effectiveParams as unknown as Record<string, unknown>),
@@ -9454,9 +10559,9 @@ const App: React.FC = () => {
         portKnockingEnabled: effectiveParams.options?.portKnockingEnabled === true,
         portKnockingSequence: effectiveParams.options?.portKnockingSequence || null,
         portKnockingProtocol: effectiveParams.options?.portKnockingProtocol || 'tcp',
-      }, undefined, ftpReceipt));
+      }, undefined, ftpReceipt, ftpHeldToken));
       const ftpReplacedAt = ftpReceipt.mark!;
-      if (ftpConnLogId) humanLog.updateEntry(ftpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: ftpIp || effectiveParams.server, port: String(effectiveParams.port || 21) }) });
+      if (ftpConnLogId) humanLog.updateEntry(ftpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: ftpIp || (ftpLogHost ?? ''), port: String(effectiveParams.port || 21) }) });
       // Clear the standalone connect-failure marker on a confirmed FTP/SFTP
       // login (#180 / 4486730822). Separate signal from health.
       if (effectiveParams.savedServerId) {
@@ -9474,12 +10579,15 @@ const App: React.FC = () => {
       // resolution (Nextcloud-based presets) happens here too, mirroring the
       // provider-API path above.
       let ftpResponse: FileListResponse | null = null;
+      // The folder it opened (`reportLanding`): none when its listing failed.
+      let ftpLanding: string | null = null;
       const ftpResolvedRemoteDir = ftpStartFolder;
       if (ftpResolvedRemoteDir) {
         // Pass protocol explicitly to avoid stale state from previous provider session
-        await changeRemoteDirectory(ftpResolvedRemoteDir, effectiveParams.protocol || 'ftp');
+        ftpLanding = await changeRemoteDirectory(ftpResolvedRemoteDir, effectiveParams.protocol || 'ftp') ?? null;
       } else {
         ftpResponse = await loadRemoteFiles(effectiveParams.protocol || 'ftp');
+        if (ftpResponse) ftpLanding = listedFolder(ftpResponse);
       }
       // Both branches absorb an aborted listing (changeRemoteDirectory returns
       // void, loadRemoteFiles returns null), so the epoch is what stops us from
@@ -9489,23 +10597,30 @@ const App: React.FC = () => {
         logListingComplete(ftpResponse.current_path || '/', ftpResponse.files?.length || 0);
       }
       // Navigate to initial local directory if specified
+      let ftpLocalPath = currentLocalPath;
       if (quickConnectDirs.localDir) {
-        await changeLocalDirectory(quickConnectDirs.localDir);
+        ftpLocalPath = await safeChangeLocalDirectory(quickConnectDirs.localDir);
       }
       // Create session tab for FTP/FTPS/SFTP connections: pass fresh files to avoid stale closure
       if (await createSession(
         effectiveParams.displayName || effectiveParams.server,
         effectiveParams,
         ftpResponse?.current_path || remoteDirInput || currentRemotePath,
-        quickConnectDirs.localDir || currentLocalPath,
+        ftpLocalPath,
         ftpResponse?.files,
         undefined,
         undefined,
         ftpReplacedAt,
       ) === 'stale') return;
+      if (ftpLanding !== null) opts?.reportLanding?.(ftpLanding, connectPhase);
     } catch (error) {
-      // W3.1: user-cancelled connect, not a failure (see runConnect).
-      if (isConnectCancelledError(error)) return;
+      // W3.1: user-cancelled connect, not a failure (see runConnect). Its
+      // CONNECT row is settled as cancelled, not left running (Escape during
+      // the DNS row reaches here too).
+      if (isConnectCancelledError(error)) {
+        humanLog.updateEntry(logId, { status: 'cancelled' });
+        return;
+      }
       // Nor is a listing the user aborted from the panel spinner's Cancel.
       if (isListingCancelled(error)) return;
       // A 550 after a successful login is a Remote Path problem, not a
@@ -9525,13 +10640,28 @@ const App: React.FC = () => {
         void recordProfileConnectFailure(effectiveParams.savedServerId, error);
       }
     }
-    finally { setLoading(false); }
+    finally {
+      if (ftpHeldToken) releaseHeldAttempt(ftpHeldToken);
+      setLoading(false);
+    }
   };
 
   // A connect owns the remote panel from its first byte to its last setState, so
   // the spinner's Cancel knows that aborting its listing must tear the session
   // down rather than leave it half-open.
-  const connectToFtp = useLatestCallback(asConnectPhase(connectToFtpImpl));
+  // A launch's landing is told once its connect returned: the overlay unlock
+  // and the quota the connect arms come first. The connect writes its landing
+  // to `reportLanding`, which lives only for this attempt; `onLanded` stays the
+  // launch's own, so a 2FA challenge hands that one to its retry, whose own
+  // attempt reports it in turn.
+  const connectToFtpLanding = async (overrideParams?: ConnectionParams, opts?: LaunchConnectOpts & { isAutoRetry?: boolean; existingLogId?: string }) => {
+    const onLanded = opts?.onLanded;
+    if (!onLanded) return connectToFtpImpl(overrideParams, opts);
+    let landing: [string, number] | null = null;
+    await connectToFtpImpl(overrideParams, { ...opts, reportLanding: (folder, phase) => { landing = [folder, phase]; } });
+    if (landing) onLanded(...(landing as [string, number]));
+  };
+  const connectToFtp = useLatestCallback(asConnectPhase(connectToFtpLanding));
 
   // Ehud #347 (18352684) follow-up, raised in review: the AeroSync dialog owns a
   // Compare scan of one specific remote session, and no teardown path closed it.
@@ -9542,15 +10672,26 @@ const App: React.FC = () => {
   // switchSession or disconnectFromFtp, so both are covered from here.
   const closeAeroSyncForTornDownSession = () => setAeroSync(null);
 
-  const disconnectFromFtp = async (reason?: 'button' | 'tab-close' | 'close-all') => {
+  // `guiTarget`: AeroAgent closes the connection of its turn, not one opened
+  // since. Whether the connection was closed is the answer.
+  const disconnectFromFtp = async (reason?: 'button' | 'tab-close' | 'close-all', guiTarget?: number): Promise<boolean> => {
     const logId = humanLog.logStart('DISCONNECT', { server: liveConnectionParams.server });
+    const phase = remoteConnectPhaseVersionRef.current;
     try {
       // Provider teardown owns overlay/cache cleanup and may refuse while a
       // restored transfer is pinned. Do not discard UI/session state on refusal.
-      await invoke('provider_disconnect');
+      // The FTP session is named before anything closes: the first disconnect
+      // moves the target, and a connect behind it would be closed by the second.
+      const ftpGeneration = await invoke<number>('ftp_connection_generation');
+      await invoke('provider_disconnect', { expectedGuiTarget: guiTarget });
       // Legacy FTP has a separate backend. ProviderState disconnect is
       // idempotent when this is the only live transport.
-      await invoke('disconnect_ftp');
+      await invoke('disconnect_ftp', { expectedGeneration: ftpGeneration });
+      // A connect began meanwhile: the page is its own by now.
+      if (phase !== remoteConnectPhaseVersionRef.current) {
+        humanLog.logSuccess('DISCONNECT', {}, logId);
+        return true;
+      }
       // Lock every independent vault only after provider teardown succeeded.
       // A vault cleanup error is reported; it must not resurrect an already
       // disconnected provider in the UI.
@@ -9565,6 +10706,7 @@ const App: React.FC = () => {
       }
       quotaVersionRef.current++;
       quotaConnectionRef.current++;
+      dropQuotaRefresh();
       setStorageQuota(null);
       sessions.forEach(session => forgetSiteSession(session.id));
       if (activeSessionId) forgetSiteSession(activeSessionId);
@@ -9599,16 +10741,46 @@ const App: React.FC = () => {
             : 'toast.disconnectedFrom';
         toast.info(t('toast.disconnectedTitle'), t(msgKey, { server: liveConnectionParams.server }));
       }
+      return true;
     } catch (error) {
       humanLog.logError('DISCONNECT', {}, logId);
-      notify.error(t('common.error'), t('toast.disconnectFailed', { error: String(error) }));
+      notify.error(t('common.error'), t('toast.disconnectFailed', { error: isTargetChangedRefusal(error) ? t('toast.remoteTargetChanged') : String(error) }));
+      return false;
+    }
+  };
+
+  // An AeroCloud connection has no tab: its owner is kept beside, and the tab
+  // on screen, when there is one, comes first.
+  const connectionOwner = activeSessionId ? sessions.find(session => session.id === activeSessionId)?.owner : cloudConnectionOwner;
+  /** The connection a turn of AeroAgent names is open, and its account is the one in use. */
+  const turnHoldsConnection = async (target: number, onScreen = false): Promise<boolean> => {
+    try {
+      const open = await invoke<{ target: number; owner: string | null; holds: boolean }>('provider_gui_owner');
+      // Read again: an unlock in between renews the target.
+      return open.target === target && open.holds && (!onScreen || (!!open.owner && open.owner === connectionOwner)) &&
+        await captureGuiTarget(() => {}) === target;
+    } catch {
+      return false;
+    }
+  };
+  /** Why a request of a turn failed: a connection that is gone ends the turn, anything else the agent reads. */
+  const turnFailure = async (target?: number): Promise<GuiError> => (target === undefined || await turnHoldsConnection(target)
+    ? new GuiError('action_failed') : new GuiError('connection_changed', TURN_CONNECTION_GONE));
+
+  // The account that opened the live connection, for the tab being opened on
+  // it. Read before the caller checks that nothing replaced the connection.
+  const liveConnectionOwner = async (): Promise<string | undefined> => {
+    try {
+      return (await invoke<{ owner: string | null }>('provider_gui_owner')).owner ?? undefined;
+    } catch {
+      return undefined; // The tab opens all the same; no agent is told of it.
     }
   };
 
   // Session Management for Multi-Tab
   // Accept optional file lists to avoid stale closure captures: callers that
   // just did setRemoteFiles/setLocalFiles should pass the fresh arrays here.
-  const createSession = async (serverName: string, params: ConnectionParams, remotePath: string, localPath: string, freshRemoteFiles?: RemoteFile[], freshLocalFiles?: LocalFile[], initialPathOverride?: string, replacedAt?: BackendMark): Promise<'live' | 'stale'> => {
+  const createSession = async (serverName: string, params: ConnectionParams, remotePath: string, localPath: string, freshRemoteFiles?: RemoteFile[], freshLocalFiles?: LocalFile[], initialPathOverride?: string, replacedAt?: BackendMark, scanCapture: ScanCapture | null = null): Promise<'live' | 'stale'> => {
     // Deep copy params to prevent reference mutation when switching tabs
     const paramsCopy: ConnectionParams = JSON.parse(JSON.stringify(params));
 
@@ -9627,6 +10799,7 @@ const App: React.FC = () => {
         if (match?.initialPath) cachedInitialPath = match.initialPath;
       }
     } catch { /* ignore */ }
+    const owner = await liveConnectionOwner();
 
     // Another invoke replaced the backend after this connect's own returned
     // (`replacedAt`, read then by the caller): the backend holds that one's
@@ -9644,6 +10817,7 @@ const App: React.FC = () => {
     }
     const newSession: FtpSession = {
       id: `session_${Date.now()}`,
+      ...(owner && !replacedMeanwhile ? { owner } : {}),
       serverId: serverName,
       savedServerId: paramsCopy.savedServerId,
       serverName,
@@ -9663,6 +10837,11 @@ const App: React.FC = () => {
       isSyncNavigation: false,
       syncBasePaths: null,
       aeroVaultOverlaySession: null,
+      // The folder this connect opened, handed over by the connect itself:
+      // never re-read from the live map, which a concurrent connect of the
+      // same profile may have written meanwhile (review on #1712, M12).
+      scanCapture,
+      ...(replacedAt && { connectedAt: replacedAt.replacements }),
     };
     // Reset global sync state for the new session, when it becomes the live
     // one: a stale tab leaves the live connection's settings alone.
@@ -9709,7 +10888,7 @@ const App: React.FC = () => {
   // refused host key, a cancel or a failed reconnect resolve false, so a
   // caller that acts on the tab next (a launch's navigation) does not act on
   // the tab the user is still on.
-  const switchSession = async (sessionId: string, connectScope = new ConnectScope()): Promise<boolean> => {
+  const switchSession = async (sessionId: string, connectScope = new ConnectScope(), launch?: LaunchConnectOpts): Promise<boolean> => {
     connectScope.assert();
     // Find the target session from current sessions state
     const targetSession = sessions.find(s => s.id === sessionId);
@@ -9794,6 +10973,7 @@ const App: React.FC = () => {
     setShowRemotePanel(true); // Exit AeroFile mode when switching to a connection tab
     quotaVersionRef.current++; // Invalidate any in-flight quota response
     quotaConnectionRef.current++; // ...and any scan of the session left behind
+    dropQuotaRefresh(); // ...and the refresh an upload on it scheduled
     setStorageQuota(null); // Clear stale quota while reconnecting
     providerCapsVersionRef.current++; // Invalidate any in-flight capability response from the previous session
     setProviderCaps({ versions: false, versionDelete: false, versionRestore: false, thumbnails: false, permissions: false, locking: false });
@@ -9832,8 +11012,45 @@ const App: React.FC = () => {
     const phaseVersion = ++remoteConnectPhaseVersionRef.current;
     supersedeOlderConnects(phaseVersion);
     remoteConnectPhaseRef.current = 'switch';
+    // An unlock waited for, or a banner, is of the tab left behind.
+    setPendingOverlayUnlock(null);
+    setLockedOverlayProfile(null);
     const listWithSpinner = <T,>(fn: () => Promise<T>): Promise<T> =>
       withRemoteListSpinner(fn, listingReason(targetSession.remotePath));
+    const enterFolder = (path: string): Promise<FileListResponse> =>
+      connectScope.step(() => listWithSpinner(() => invoke<FileListResponse>('provider_change_dir', { path })));
+
+    // The folder this switch is opening, named when it is not there, and
+    // whether the tab had to leave its own for another one.
+    let openingFolder = targetSession.remotePath || '/';
+    let leftTabFolder = false;
+    // Read when it is needed, so a start folder edited since the tab was
+    // opened counts. An unreadable store leaves the one the tab knows.
+    const startFolderOfTab = async (): Promise<string | null> => {
+      const profiles = targetSession.savedServerId
+        ? await connectScope.step(() => loadSavedServerProfilesStrict()).catch(() => { connectScope.assert(); return []; })
+        : [];
+      return tabStartFolder(profiles.find(p => p.id === targetSession.savedServerId), targetSession.serverInitialPath);
+    };
+    // The profile's start folder, once the tab's own is gone from the server.
+    // Any other failure stays the failure it is, and so does a start folder
+    // that is the folder just refused, or that is refused in its turn.
+    const startInsteadOf = async (refusal: unknown): Promise<string | null> => {
+      connectScope.assert();
+      if (leftTabFolder || isListingCancelled(refusal) || isConnectCancelledError(refusal) || !isFolderGone(refusal)) throw refusal;
+      const start = await startFolderOfTab();
+      if ((start || '/') === openingFolder) throw refusal;
+      openingFolder = start || '/';
+      leftTabFolder = true;
+      return start;
+    };
+    const enterStart = async (start: string | null) => {
+      const login = (protocol === 'ftp' || protocol === 'ftps') && !start?.startsWith('/')
+        ? await connectScope.step(() => invoke<string>('provider_login_folder')).catch(() => { connectScope.assert(); return undefined; })
+        : undefined;
+      return enterFolder(startFolderToEnter(start, protocol, login));
+    };
+    const enterStartInsteadOf = async (refusal: unknown) => enterStart(await startInsteadOf(refusal));
 
     try {
       let response: FileListResponse;
@@ -9854,6 +11071,16 @@ const App: React.FC = () => {
       // (`backendReplacementSeqRef`).
       let switchReplacedAt = backendReplacementSeqRef.current;
       let stillAlive = false;
+      // The folder a real provider-api reconnect below opens its provider at
+      // (the tab folder, passed as initial_path): the scan capture is
+      // recaptured for it further down. A live slot reuse opens nothing.
+      let providerReconnectRoot: string | null = null;
+      // The tab's connection as a real provider-api reconnect rebuilt it
+      // (a discovered InfiniCloud node, the URL, port and anonymity the
+      // MEGAcmd bridge serves now): the tab, its capture and its quota read
+      // use it from here on (review on #1712). A live slot reuse and the
+      // other branches rebuild nothing and keep the tab's own.
+      let reconnectedParams: ConnectionParams | null = null;
       if (!targetSession.cryptOverlay) {
         try {
           stillAlive = await connectScope.step(() => invoke<boolean>('provider_probe_alive', probeAliveArgs(targetSession.connectionParams, protocol)));
@@ -9870,16 +11097,21 @@ const App: React.FC = () => {
 
       if (stillAlive) {
         logger.debug('[switchSession] #128-C: backend session still alive, reusing without reconnect (no 2FA)');
-        if (!targetSession.cryptOverlay && targetSession.remotePath && targetSession.remotePath !== '/') {
-          try {
-            await connectScope.step(() => listWithSpinner(() => invoke('provider_change_dir', { path: targetSession.remotePath })));
-          } catch (error) { connectScope.assert();
-            // A cancel must unwind the switch; any other cd failure just keeps
-            // the backend cwd and lists from wherever we are.
-            if (isListingCancelled(error)) throw error;
+        try {
+          if (!targetSession.cryptOverlay && targetSession.remotePath && targetSession.remotePath !== '/') {
+            try {
+              await enterFolder(targetSession.remotePath);
+            } catch (error) { connectScope.assert();
+              // A cancel must unwind the switch and a folder that is gone is
+              // left below. FTP refusals must surface. Other providers keep the cwd
+              // and list from wherever we are.
+              if (protocol === 'ftp' || protocol === 'ftps' || isListingCancelled(error) || isFolderGone(error)) throw error;
+            }
           }
+          response = await connectScope.step(() => listWithSpinner(() => invoke('provider_list_files', { path: null })));
+        } catch (refusal) {
+          response = await enterStartInsteadOf(refusal);
         }
-        response = await connectScope.step(() => listWithSpinner(() => invoke('provider_list_files', { path: null })));
       } else if (isOAuth) {
         // OAuth providers - need to reconnect because ProviderState may have a different provider
         logger.debug('[switchSession] OAuth provider, reconnecting...');
@@ -9969,7 +11201,7 @@ const App: React.FC = () => {
                 lower.includes('token expired') ||
                 (lower.includes('token') && lower.includes('refresh'))) {
               logger.debug('[switchSession] OAuth token invalid, re-authenticating...');
-              await connectScope.step(() => cancellableConnect(token => connectScope.cancellable(() => invoke<void>('cancel_connection', { token }), () => countedOAuthLogin(oauthLoginKey(protocol, targetSession.savedServerId), () => invoke('oauth2_full_auth', { params: { ...oauthParams, connect_token: token } }))), switchReceipt));
+              await connectScope.step(() => cancellableConnect(token => connectScope.cancellable(() => invoke<void>('cancel_connection', { token }), () => countedOAuthLogin(oauthLoginKey(protocol, targetSession.savedServerId), () => invoke('oauth2_full_auth', { params: { ...oauthParams, connect_token: token } }), token)), switchReceipt));
               await connectScope.step(() => cancellableConnect(token => connectScope.cancellable(() => invoke<void>('cancel_connection', { token }), () => invoke('oauth2_connect', { params: { ...oauthParams, connect_token: token } })), switchReceipt));
               switchReplacedAt = switchReceipt.mark!.replacements;
             } else {
@@ -9980,9 +11212,10 @@ const App: React.FC = () => {
 
         // Now navigate to the session's path, unless a crypt overlay must be
         // re-applied first because the saved path is plaintext-domain.
-        response = await connectScope.step(() => listWithSpinner(() => targetSession.cryptOverlay
-          ? invoke<FileListResponse>('provider_list_files', { path: null })
-          : invoke<FileListResponse>('provider_change_dir', { path: targetSession.remotePath || '/' })));
+        response = targetSession.cryptOverlay
+          ? await connectScope.step(() => listWithSpinner(() => invoke<FileListResponse>('provider_list_files', { path: null })))
+          : await enterFolder(targetSession.remotePath || '/')
+            .catch(enterStartInsteadOf);
       } else if (usesProviderApiForSession) {
         logger.debug('[switchSession] Provider (S3/WebDAV), reconnecting...');
 
@@ -10009,22 +11242,58 @@ const App: React.FC = () => {
         try { await connectScope.step(() => invoke('provider_disconnect')); } catch { connectScope.assert(); }
         try { await connectScope.step(() => invoke('disconnect_ftp')); } catch { connectScope.assert(); }
 
-        const providerPayload = await connectScope.step(() => buildProviderParams(connectParams, targetSession.remotePath || null, connectScope));
-        connectParams = providerPayload.effectiveParams;
-        const providerParams = providerPayload.providerParams;
-
-        logger.debug('[switchSession] provider protocol:', providerParams.protocol);
-        await connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, switchReceipt));
-        switchReplacedAt = switchReceipt.mark!.replacements;
-        if (!targetSession.cryptOverlay && targetSession.remotePath && targetSession.remotePath !== '/') {
+        let folder = tabConnectFolder(targetSession, protocol, targetSession.cryptOverlay ? await startFolderOfTab() : null);
+        openingFolder = folder || '/';
+        // Once, and once more at the start folder when `folder` is gone.
+        for (;;) {
+          let loggedIn = false;
           try {
-            await connectScope.step(() => listWithSpinner(() => invoke('provider_change_dir', { path: targetSession.remotePath })));
-          } catch (e) { connectScope.assert();
-            if (isListingCancelled(e)) throw e;
-            console.warn('Restore path failed', e);
+            const providerPayload = await connectScope.step(() => buildProviderParams(connectParams, folder, connectScope));
+            const openedParams = providerPayload.effectiveParams;
+            const providerParams = providerPayload.providerParams;
+            // Where the rebuilt connection lands, with the tab's own secret: a
+            // value the rebuild only put in for this connect is not kept.
+            reconnectedParams = {
+              ...targetSession.connectionParams,
+              server: openedParams.server,
+              port: openedParams.port,
+              username: openedParams.username,
+              providerId: openedParams.providerId,
+              options: openedParams.options,
+            };
+            // Only a provider that roots its namespace at the folder it opens
+            // (WebDAV) needs the capture moved there; an SFTP initial path is a
+            // working directory, so the original capture still names the folder
+            // to scan (review on #1712).
+            providerReconnectRoot = providerRootsAtInitialPath(providerParams.protocol)
+              ? folder || '/'
+              : null;
+
+            logger.debug('[switchSession] provider protocol:', providerParams.protocol);
+            await connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, switchReceipt));
+            switchReplacedAt = switchReceipt.mark!.replacements;
+            loggedIn = true;
+            if (!leftTabFolder && !targetSession.cryptOverlay && targetSession.remotePath && targetSession.remotePath !== '/') {
+              try {
+                await enterFolder(targetSession.remotePath);
+              } catch (e) { connectScope.assert();
+                if (protocol === 'ftp' || protocol === 'ftps' || isListingCancelled(e) || isFolderGone(e)) throw e;
+                console.warn('Restore path failed', e);
+              }
+            }
+            response = await connectScope.step(() => listWithSpinner(() => invoke('provider_list_files', { path: null })));
+            break;
+          } catch (refusal) {
+            const start = await startInsteadOf(refusal);
+            // A login that stands is kept (a second one can ask for another
+            // 2FA code), unless its paths are rooted at the folder that is gone.
+            if (loggedIn && providerReconnectRoot === null) {
+              response = await enterStart(start);
+              break;
+            }
+            folder = start;
           }
         }
-        response = await connectScope.step(() => listWithSpinner(() => invoke('provider_list_files', { path: null })));
       } else {
         // FTP/FTPS - reconnect and navigate
         logger.debug('[switchSession] FTP provider, reconnecting...');
@@ -10075,15 +11344,23 @@ const App: React.FC = () => {
         setAeroCryptVaultId(targetOverlay.kind === 'aerocrypt' ? sentinel : null);
         setCryptOverlayOwner({ savedServerId: null, sessionId });
         bindSessionCryptOverlay({ sessionId }, sentinel, targetOverlay.kind, targetOverlay.remoteScope);
-        const restorePath = targetSession.remotePath || targetOverlay.remoteScope || '/';
+        // A connection that left the tab's folder is restored where it went.
+        const restorePath = leftTabFolder ? response.current_path : targetSession.remotePath || targetOverlay.remoteScope || '/';
         const restoreInsideScope = isWithinCryptScope(targetOverlay.remoteScope ?? '', restorePath);
         if (restoreInsideScope) {
           let recovered = false;
+          let ofProfile = false;
+          const isCurrent = () => phaseVersion === remoteConnectPhaseVersionRef.current;
           try {
-            if (!targetSession.savedServerId) {
-              throw new Error('Ad-hoc crypt overlay needs the unlock modal after reconnect.');
+            // As in reopenTabOverlay: the profile's binding opens only the
+            // overlay it describes, not one opened from the dialog elsewhere.
+            ofProfile = isOverlayOfProfile(
+              await connectScope.step(() => getEnabledProfileOverlay(targetSession.savedServerId)),
+              targetOverlay.kind, targetOverlay.remoteScope);
+            if (!ofProfile) {
+              throw new Error('An overlay opened from the dialog needs it again after a reconnect.');
             }
-            const reapplied = await connectScope.step(() => maybeAutoUnlockProfileOverlay(targetSession.savedServerId));
+            const reapplied = await connectScope.step(() => maybeAutoUnlockProfileOverlay(targetSession.savedServerId, isCurrent));
             if (!reapplied) {
               throw new Error('Stored crypt overlay credentials did not re-apply.');
             }
@@ -10091,9 +11368,18 @@ const App: React.FC = () => {
             setRcloneCryptVaultId(targetOverlay.kind === 'rclone-crypt' ? sentinel : null);
             setAeroCryptVaultId(targetOverlay.kind === 'aerocrypt' ? sentinel : null);
             bindSessionCryptOverlay({ sessionId }, sentinel, targetOverlay.kind, targetOverlay.remoteScope);
-            response = await connectScope.step(() => listWithSpinner(() => restorePath && restorePath !== '/'
-              ? invoke<FileListResponse>('provider_change_dir', { path: restorePath })
-              : invoke<FileListResponse>('provider_list_files', { path: null })));
+            openingFolder = restorePath;
+            response = restorePath !== '/'
+              ? await enterFolder(restorePath).catch(refusal => {
+                connectScope.assert();
+                // Gone from the overlay: its own folder, still decrypted. The
+                // profile's start folder may be outside it.
+                const overlayFolder = targetOverlay.remoteScope || '/';
+                if (!isFolderGone(refusal) || overlayFolder === restorePath) throw refusal;
+                leftTabFolder = true;
+                return enterFolder(overlayFolder);
+              })
+              : await connectScope.step(() => listWithSpinner(() => invoke<FileListResponse>('provider_list_files', { path: null })));
             if (overlayLogIdRef.current) {
               humanLog.updateEntry(overlayLogIdRef.current, { status: 'success', message: t('activity.overlay_unlocked') });
               overlayLogIdRef.current = null;
@@ -10104,42 +11390,41 @@ const App: React.FC = () => {
             // A cancelled listing is not a failed overlay re-apply: rethrow so
             // the switch unwinds instead of tearing the overlay binding down.
             if (isListingCancelled(overlayErr)) throw overlayErr;
+            // A newer connect or switch has the page and the connection.
+            if (!isCurrent()) throw overlayErr;
             logger.warn('[switchSession] overlay re-apply failed:', overlayErr);
           } finally {
             setOverlayDecrypting(false);
             setPendingOverlayUnlock(null);
           }
           if (!recovered) {
-            setRcloneCryptVaultId(null);
-            setAeroCryptVaultId(null);
-            setCryptOverlayOwner(null);
-            // LT2b: keep the capability badge + locked affordance so the user
-            // can recover with a password prompt after a failed re-apply.
-            if (targetSession.savedServerId && targetOverlay.kind) {
-              markSessionOverlayKind({ sessionId }, targetOverlay.kind, targetOverlay.remoteScope ?? null);
-              setLockedOverlayProfile({
-                savedServerId: targetSession.savedServerId,
-                kind: targetOverlay.kind,
-                reason: refusalFor(overlayRefusalRef.current, targetSession.savedServerId),
-              });
-              lockSessionCryptOverlay({ sessionId });
-            } else {
-              clearSessionCryptOverlay({ sessionId });
-            }
-            await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: true }).catch(() => undefined));
+            showTabOverlayLocked(targetSession, targetOverlay.kind, targetOverlay.remoteScope ?? '', ofProfile);
+            // The folder on screen is the encrypted one: as after a lock, the
+            // backend refuses to write in it until the overlay is open.
+            await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: true, lockedScope: targetOverlay.remoteScope ?? '' }));
           }
         } else {
-          await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: false }).catch(() => undefined));
-          response = await connectScope.step(() => listWithSpinner(() => restorePath && restorePath !== '/'
-            ? invoke<FileListResponse>('provider_change_dir', { path: restorePath })
-            : invoke<FileListResponse>('provider_list_files', { path: null })));
+          // The folder is closed until it is entered again.
+          await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: false, lockedScope: targetOverlay.remoteScope ?? '' }));
+          openingFolder = restorePath;
+          response = restorePath !== '/'
+            ? await enterFolder(restorePath)
+              .catch(enterStartInsteadOf)
+            : await connectScope.step(() => listWithSpinner(() => invoke<FileListResponse>('provider_list_files', { path: null })));
         }
       } else {
         setRcloneCryptVaultId(null);
         setAeroCryptVaultId(null);
         setCryptOverlayOwner(null);
         setOverlayDecrypting(false);
-        await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: true }).catch(() => undefined));
+        // A tab left with its overlay locked comes back as it was: in its folder,
+        // wherever the tab is, the backend refuses to write. When it cannot, the
+        // tab does not come back.
+        const lockedScope = targetSession.cryptOverlayKind ? resolveBoundCryptScope(targetSession) : undefined;
+        await connectScope.step(() => invoke('provider_clear_crypt_overlay', { full: true, lockedScope }).catch((error) => {
+          if (lockedScope !== undefined) throw error;
+          logger.warn('[switchSession] overlay not cleared:', error);
+        }));
       }
 
       // Another invoke replaced the backend after this switch's own connect
@@ -10165,6 +11450,10 @@ const App: React.FC = () => {
           : t('activity.reconnect_success', { server: targetSession.serverName })
       });
 
+      if (leftTabFolder) {
+        notify.warning(t('connection.tabFolderUnavailable', { folder: targetSession.remotePath, shown: response.current_path }));
+      }
+
       // Refresh remote files with real data
       setRemoteFiles(response.files);
       setRemoteBreadcrumb(response);
@@ -10172,15 +11461,26 @@ const App: React.FC = () => {
       setCurrentRemoteDisplayPath((response as FileListResponse & { display_current_path?: string }).display_current_path || response.current_path);
       setSelectedRemoteFiles(new Set());
 
+      // A real reconnect opened its provider at the folder this tab stood
+      // in, so the capture names that folder from now on (stored on the tab
+      // with the refresh below); a live slot reuse kept the original one.
+      // The connection the tab now stands on: the rebuilt one after a real
+      // reconnect, the tab's own on a live slot reuse.
+      const tabParams = reconnectedParams ?? targetSession.connectionParams;
+      const scanCapture = scanCaptureAfterReconnect(targetSession, stillAlive ? null : providerReconnectRoot, stillAlive, tabParams);
+
       // Update session cache with fresh data
       setSessions(prev => prev.map(s =>
         s.id === sessionId
-          ? { ...s, remoteFiles: response.files, remotePath: response.current_path }
+          ? { ...s, remoteFiles: response.files, remotePath: response.current_path, scanCapture, connectionParams: tabParams }
           : s
       ));
 
-      // Fetch storage quota after successful reconnection
-      fetchStorageQuota(protocol, targetSession.connectionParams, { newConnection: true });
+      // Fetch storage quota after successful reconnection. The tab switched
+      // to, standing where this switch listed it, with its own capture: the
+      // render running here still shows the outgoing tab, and another tab of
+      // the same profile may have opened another folder (review on #1712, M12).
+      fetchStorageQuota(protocol, tabParams, { newConnection: true, tab: quotaTabOf({ ...targetSession, connectionParams: tabParams, scanCapture }, response.current_path) });
       // Refresh provider capabilities for the newly active session (e.g. switching between AWS S3 and Fastly S3 where isConnected and protocol stay unchanged)
       void refreshProviderCaps(protocol);
       setLockedFiles(new Map());
@@ -10188,16 +11488,18 @@ const App: React.FC = () => {
       // Also refresh local files for this session's local path. The remote
       // session is up by now: a local folder that is gone or unreadable must
       // not send the tab back to cached through the reconnect's catch.
-      try {
-        const localFilesData: LocalFile[] = await connectScope.step(() => invoke('get_local_files', {
-          path: targetSession.localPath,
-          showHidden: showHiddenFiles
-        }));
-        setLocalFiles(localFilesData);
-        setCurrentLocalPath(targetSession.localPath);
-      } catch (localError) {
-        connectScope.assert();
-        logger.warn('[switchSession] local folder refresh failed after the reconnect', localError);
+      if (targetSession.localPath) {
+        try {
+          const localFilesData: LocalFile[] = await connectScope.step(() => invoke('get_local_files', {
+            path: targetSession.localPath,
+            showHidden: showHiddenFiles
+          }));
+          setLocalFiles(localFilesData);
+          setCurrentLocalPath(targetSession.localPath);
+        } catch (localError) {
+          connectScope.assert();
+          logger.warn('[switchSession] local folder refresh failed after the reconnect', localError);
+        }
       }
       // A newer switch or connect that took the workspace meanwhile owns the
       // active tab: this one did not end on its target.
@@ -10252,10 +11554,15 @@ const App: React.FC = () => {
         return false;
       }
       logger.error('Reconnect error:', e);
+      // A folder that is not there is named; the login itself went through.
+      const missingFolder = isFolderGone(e)
+        ? t('activity.connect_error_path_not_found', { server: targetSession.serverName, path: openingFolder })
+        : null;
       activityLog.updateEntry(reconnectLogId, {
         status: 'error',
-        message: t('activity.reconnect_error', { server: targetSession.serverName })
+        message: missingFolder ?? t('activity.reconnect_error', { server: targetSession.serverName })
       });
+      if (missingFolder && ownsWorkspace) notify.error(t('connection.connectionFailed'), missingFolder);
       if (ownsWorkspace) {
         setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, status: 'cached' } : s));
         // Even on error, ensure local path is set correctly from session cache
@@ -10265,7 +11572,8 @@ const App: React.FC = () => {
       // Issue #128: when reconnect fails because the saved session is stale
       // and the provider now wants a fresh TOTP, surface the 2FA prompt so
       // the user can supply the code without re-opening Edit on the profile.
-      tryShowTwoFactorPrompt(e, targetSession.connectionParams, targetSession.serverName, reconnectLogId);
+      // A launch that switched here carries on into the retry (`launch`).
+      tryShowTwoFactorPrompt(e, targetSession.connectionParams, targetSession.serverName, reconnectLogId, launch);
       return false;
     } finally {
       if (phaseVersion === remoteConnectPhaseVersionRef.current) remoteConnectPhaseRef.current = false;
@@ -10537,18 +11845,24 @@ const App: React.FC = () => {
         ? `${cloudServer.host}:${cloudServer.port}`
         : cloudServer.host;
 
-      // Load password from OS keyring (localStorage never stores passwords)
+      // Load password from OS keyring (localStorage never stores passwords).
+      // A connect whose saved password stays in Rust asks provider_connect for
+      // it (`use_saved_credential`): the page reads nothing then, not even the
+      // Filen key, which Rust reads under the same flag.
+      const cloudPasswordStaysInRust = savedPasswordStaysInRust(protocol, cloudServer.providerId);
       let cloudPassword = '';
-      try {
-        cloudPassword = await invoke<string>('get_credential', { account: `server_${cloudServer.id}` });
-      } catch (e) {
-        console.warn('Failed to load cloud server credential from keyring:', e);
+      if (!cloudPasswordStaysInRust) {
+        try {
+          cloudPassword = await invoke<string>('get_credential', { account: `server_${cloudServer.id}` });
+        } catch (e) {
+          console.warn('Failed to load cloud server credential from keyring:', e);
+        }
       }
 
       // Issue #230: the Filen CLI API key is stored in the vault, not in the
       // profile options. Load it the same way the password is loaded above.
       let cloudFilenApiKey = cloudServer.options?.filen_api_key || null;
-      if (protocol === 'filen' && !cloudFilenApiKey) {
+      if (protocol === 'filen' && !cloudFilenApiKey && !cloudPasswordStaysInRust) {
         try {
           const storedFilenKey = await invoke<string>('get_credential', { account: `filen_api_key_${cloudServer.id}` });
           if (storedFilenKey) cloudFilenApiKey = storedFilenKey;
@@ -10590,12 +11904,15 @@ const App: React.FC = () => {
             protocol,
             provider_id: cloudServer.providerId || null,
             profile_id: cloudServer.id || null,
+            profile_start: cloudServer.id ? (cloudServer.initialPath ?? '') : null,
+            anonymous: loadedOptionOn(cloudServer.options, 'anonymous'),
             server: cloudServer.host,
             port: cloudServer.port || (isSshProtocol(protocol) ? 22 : 443),
             username: cloudServer.username || '',
-            password: cloudPassword,
+            password: cloudPasswordStaysInRust ? '' : cloudPassword,
+            use_saved_credential: cloudPasswordStaysInRust,
             initial_path: cloudConfig.remote_folder || null,
-            bucket: cloudServer.options?.bucket,
+            bucket: protocol === 'dosya' ? dosyaWorkspace(cloudServer.options) : cloudServer.options?.bucket,
             region: cloudS3Location.signingRegion,
             endpoint: cloudS3Location.endpoint,
             path_style: cloudServer.options?.pathStyle,
@@ -10749,7 +12066,9 @@ const App: React.FC = () => {
       const connParams = {
         server: cloudServerString,
         username: cloudServer.username || '',
-        password: cloudPassword,
+        password: cloudPasswordStaysInRust ? '' : cloudPassword,
+        useSavedCredential: cloudPasswordStaysInRust,
+        hasStoredSessionToken: cloudServer.hasStoredSessionToken,
         protocol,
         port: cloudServer.port,
         // Carried so preset-aware UI (the Filen Desktop account-total note in
@@ -10759,7 +12078,7 @@ const App: React.FC = () => {
         // The saved profile AeroCloud syncs with, as every saved-profile
         // connect records it: the backend connection already names it
         // (`profile_id` above), and AeroSync's histories record it.
-        ...(cloudServer.id ? { savedServerId: cloudServer.id } : {}),
+        ...(cloudServer.id ? { savedServerId: cloudServer.id, profileStart: cloudServer.initialPath ?? '' } : {}),
       };
 
       // === SCENARIO 1: ALREADY CONNECTED ===
@@ -10853,8 +12172,9 @@ const App: React.FC = () => {
             // The AeroCloud tab has no session of its own, so
             // with the tab deselected the form state is what names its
             // connection (resolveLiveConnectionParams): give it the cloud's
-            // params, as the reconnect below does.
-            setConnectionParams(connParams);
+            // params, as the reconnect below does, with what only the live
+            // login knows.
+            setConnectionParams(reusedForAeroCloud(liveConnectionParams, connParams));
           } else {
             logger.debug('The live backend changed while its older connects were cancelled, reconnecting to cloud server...');
           }
@@ -10928,7 +12248,9 @@ const App: React.FC = () => {
           if (!owner.owns()) return;
           setSyncBasePaths({ remote: listedFolder, local: cloudConfig.local_folder });
           const localFilesData: LocalFile[] = await invoke('get_local_files', { path: cloudConfig.local_folder, showHidden: showHiddenFiles });
+          const openedBy = await liveConnectionOwner();
           if (!owner.owns()) return;
+          setCloudConnectionOwner(openedBy);
           if (!reusesLiveServer) setIsConnected(true);
           setLocalFiles(localFilesData);
           setCurrentLocalPath(cloudConfig.local_folder);
@@ -11022,7 +12344,9 @@ const App: React.FC = () => {
       const owner = ownSessionFromNow();
       const listedCloudFolder = await openCloudRemoteFolder(isProvider, owner);
       const cloudLocalFilesData: LocalFile[] = await invoke('get_local_files', { path: cloudConfig.local_folder, showHidden: showHiddenFiles });
+      const openedBy = await liveConnectionOwner();
       if (!owner.owns()) return;
+      setCloudConnectionOwner(openedBy);
       setIsConnected(true);
       setLocalFiles(cloudLocalFilesData);
       setCurrentLocalPath(cloudConfig.local_folder);
@@ -11069,7 +12393,10 @@ const App: React.FC = () => {
       if (ownsPhase()) setLoading(false);
     }
   };
-  const changeRemoteDirectory = async (path: string, overrideProtocol?: string, plainPath?: boolean) => {
+  // `guiTarget`: AeroAgent moves the connection of its turn, and no other.
+  // `targetMoved` hears the target this call leaves when its own overlay step
+  // moved it.
+  const changeRemoteDirectory = async (path: string, overrideProtocol?: string, plainPath?: boolean, guiTarget?: number, targetMoved?: (target: number) => void) => {
     // Sync navigation guard: prevent navigating above the sync base path
     if (isSyncNavigation && syncBasePaths && path === '..') {
       const norm = (p: string) => p.endsWith('/') && p.length > 1 ? p.slice(0, -1) : p;
@@ -11089,6 +12416,9 @@ const App: React.FC = () => {
     setRemoteListLoading(true);
     setRemoteListReason(listingReason(resolveTargetDisplayPath(currentRemoteDisplayPath, path, plainPath)));
     let navigationOverlayLogId: string | null = null;
+    // Puts the overlay back as it was, once this crossed its boundary and
+    // until the folder on the other side is entered.
+    let undoCrossing: (() => Promise<void>) | null = null;
     const settleNavigationOverlayLog = (status: 'success' | 'error') => {
       if (navigationOverlayLogId && overlayLogIdRef.current === navigationOverlayLogId) {
         humanLog.updateEntry(navigationOverlayLogId, { status, message: t(status === 'success' ? 'activity.overlay_unlocked' : 'activity.overlay_failed') });
@@ -11111,16 +12441,78 @@ const App: React.FC = () => {
       // entering; only a live vault can be cleared when leaving.
       const overlayBinding = isProvider ? rawActiveCryptOverlay() : null;
       const overlayCapable = !!overlayBinding || !!(isProvider && activeSession?.savedServerId && activeSession.cryptOverlayKind);
-      const targetDisplay = resolveTargetDisplayPath(currentRemoteDisplayPath, path, plainPath);
+      // The anchor is kept as the session spells it: a short path typed for a
+      // folder of the overlay (`/Vault` on Nextcloud) is that folder, not one outside it.
+      const placedPath = overlayCapable ? await placeRemotePath(path, placeRemote) ?? path : path;
+      // Cancelled, or another tab has the page: nothing is done any more.
+      if (navId !== remoteNavCounter.current) return null;
+      const targetDisplay = resolveTargetDisplayPath(currentRemoteDisplayPath, placedPath, plainPath);
       const currentInScope = isWithinCryptScope(activeBoundRemoteScope, currentRemoteDisplayPath);
       const targetInScope = overlayCapable
         ? isWithinCryptScope(activeBoundRemoteScope, targetDisplay)
         : false;
       const crossingOut = !!overlayBinding && currentInScope && !targetInScope;
       const crossingIn = overlayCapable && !currentInScope && targetInScope;
-      const providerNavPath = (crossingOut || crossingIn) ? targetDisplay : path;
+      // Placing also tidies a path, to compare it. Where the session has no
+      // spelling of its own the folder is asked for as given: on an object
+      // store `a//b` and `a/b` are two prefixes.
+      const requested = placedPath === normCryptScope(path) ? resolveTargetDisplayPath(currentRemoteDisplayPath, path, plainPath) : targetDisplay;
+      const providerNavPath = (crossingOut || crossingIn) ? requested : path;
+      const overlayKind = activeSession?.cryptOverlayKind ?? (overlayBinding
+        ? overlayBinding.prefix === 'aerocrypt_provider' ? 'aerocrypt' : 'rclone-crypt'
+        : null);
+      // A folder that cannot be entered leaves the page where it was: the
+      // overlay and the backend's folder go back there too, and the turn that
+      // asked goes on with the target this leaves.
+      const undoAfter = (entered: boolean) => async () => {
+        const current = () => navId === remoteNavCounter.current;
+        const generation = navGeneration;
+        // The target each step answers, not one read after it: that could be
+        // of an overlay somebody else put there.
+        let left = navTarget;
+        if (entered) {
+          left = await invoke<number | null>('provider_clear_crypt_overlay', { full: false, expectedGuiTarget: navTarget ?? reactivatedOverlayTarget }) ?? navTarget;
+          // The page took the overlay for open when it was armed.
+          if (current()) {
+            setAeroCryptVaultId(aeroCryptVaultId);
+            setRcloneCryptVaultId(rcloneCryptVaultId);
+            setCryptOverlayOwner(cryptOverlayOwner);
+            if (activeSession) setSessions(prev => prev.map(s => (s.id === activeSession.id ? {
+              ...s, cryptOverlay: activeSession.cryptOverlay, cryptOverlayKind: activeSession.cryptOverlayKind, cryptOverlayScope: activeSession.cryptOverlayScope,
+            } : s)));
+          }
+        } else {
+          const back = activeSession ? await reopenTabOverlay(activeSession, overlayKind, activeBoundRemoteScope, current, generation, targetLeft) : null;
+          navigationOverlayLogId = back?.openingLogId ?? null;
+          left = back?.guiTarget ?? navTarget;
+          if (back) settleNavigationOverlayLog('success');
+        }
+        if (!current()) return;
+        // Before the folder: the overlay is back also when it cannot be listed,
+        // and the turn goes on with that target.
+        if (guiTarget !== undefined && left !== undefined) targetMoved?.(left);
+        await invoke('provider_change_dir', { path: currentRemoteDisplayPath, expectedGeneration: generation, expectedGuiTarget: guiTarget === undefined ? undefined : left });
+      };
       let reactivatedOverlayForNav = false;
       let reactivatedOverlayGeneration: number | undefined;
+      let reactivatedOverlayTarget: number | undefined;
+      let navTarget = guiTarget;
+      let navGeneration: number | undefined;
+      // An overlay that did not unlock, or could not be placed, is off, on the
+      // target the attempt left: the turn is still on its connection.
+      const targetLeft = (left: number) => {
+        if (guiTarget === undefined) return;
+        navTarget = left;
+        targetMoved?.(left);
+      };
+      // Taking the overlay off or putting it back moves the target, not the
+      // connection: across that step the connection is held by its generation,
+      // which is the turn's because the target read after it still is.
+      if (guiTarget !== undefined && (crossingOut || crossingIn)) {
+        navGeneration = await invoke<number>('provider_connection_generation');
+        if (await captureGuiTarget(() => {}) !== guiTarget) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
+        if (navId !== remoteNavCounter.current) return null;
+      }
 
       let response: FileListResponse;
       if (isAeroVaultOverlay) {
@@ -11130,43 +12522,38 @@ const App: React.FC = () => {
         });
       } else if (isProvider) {
         if (crossingOut) {
-          await invoke('provider_clear_crypt_overlay', { full: false });
+          // It waits for the transfers to end, which no Cancel shortens: bound
+          // to this target, it takes no overlay off a tab opened meanwhile.
+          const clearing = guiTarget ?? await captureGuiTarget(() => {
+            if (navId !== remoteNavCounter.current) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
+          });
+          const left = await invoke<number | null>('provider_clear_crypt_overlay', { full: false, expectedGuiTarget: clearing });
+          if (guiTarget !== undefined) navTarget = left ?? guiTarget;
+          if (navId !== remoteNavCounter.current) return null;
+          undoCrossing = undoAfter(false);
         } else if (crossingIn) {
           if (!activeSession?.savedServerId) {
             throw new Error('Re-open the crypt overlay to enter its encrypted scope.');
           }
-          const reactivated = await maybeAutoUnlockProfileOverlay(activeSession.savedServerId, () => navId === remoteNavCounter.current);
+          const reactivated = await reopenTabOverlay(activeSession, overlayKind, activeBoundRemoteScope, () => navId === remoteNavCounter.current, navGeneration, targetLeft);
           navigationOverlayLogId = reactivated?.openingLogId ?? null;
           if (navId !== remoteNavCounter.current) {
             settleNavigationOverlayLog('error');
             return null;
           }
-          setOverlayDecrypting(false);
-          setPendingOverlayUnlock(null);
           if (!reactivated) {
-            const kind = activeSession.cryptOverlayKind ?? (overlayBinding
-              ? overlayBinding.prefix === 'aerocrypt_provider' ? 'aerocrypt' : 'rclone-crypt'
-              : null);
-            // A failed return must not leave the old live binding masking the
-            // manual-unlock banner. Keep the session's capability and scope.
-            setAeroCryptVaultId(null);
-            setRcloneCryptVaultId(null);
-            overlayReloadedVaultRef.current = null;
-            setCryptOverlayOwner(null);
-            lockSessionCryptOverlay({ sessionId: activeSession.id });
-            if (kind) {
-              setLockedOverlayProfile({
-                savedServerId: activeSession.savedServerId,
-                kind,
-                reason: refusalFor(overlayRefusalRef.current, activeSession.savedServerId),
-              });
-            }
             throw new Error('Failed to re-apply crypt overlay for this scope.');
           }
           reactivatedOverlayGeneration = reactivated.generation;
+          reactivatedOverlayTarget = reactivated.guiTarget;
+          if (guiTarget !== undefined) navTarget = reactivated.guiTarget ?? guiTarget;
           reactivatedOverlayForNav = true;
+          undoCrossing = undoAfter(true);
         }
-        response = await invoke('provider_change_dir', { path: providerNavPath, ...(reactivatedOverlayGeneration !== undefined ? { expectedGeneration: reactivatedOverlayGeneration } : {}) });
+        const generation = navGeneration ?? reactivatedOverlayGeneration;
+        response = await invoke('provider_change_dir', { path: providerNavPath, expectedGeneration: generation, expectedGuiTarget: navTarget });
+        undoCrossing = null;
+        if (navTarget !== undefined && navTarget !== guiTarget) targetMoved?.(navTarget);
         if (reactivatedOverlayForNav && navId === remoteNavCounter.current) settleNavigationOverlayLog('success');
       } else {
         // Use FTP API. The server resolves a relative path against its own
@@ -11175,7 +12562,7 @@ const App: React.FC = () => {
         // means. A server reporting folders without a leading slash keeps
         // the path as asked.
         const legacyPath = currentRemotePath.startsWith('/') ? resolveTargetDisplayPath(currentRemotePath, path) : path;
-        response = await invoke('change_directory', { path: legacyPath });
+        response = await invoke('change_directory', { path: legacyPath, expectedGuiTarget: navTarget });
       }
       // Discard response if a newer navigation was initiated while we awaited
       if (navId !== remoteNavCounter.current) return null;
@@ -11206,12 +12593,7 @@ const App: React.FC = () => {
           });
           if (navId !== remoteNavCounter.current) return null;
           if (action.kind === 'legacy') {
-            const relativePath = response.current_path.startsWith(syncBasePaths.remote)
-              ? response.current_path.slice(syncBasePaths.remote.length)
-              : '';
-            const basePath = syncBasePaths.local.endsWith('/') ? syncBasePaths.local.slice(0, -1) : syncBasePaths.local;
-            const relPath = relativePath.startsWith('/') ? relativePath : '/' + relativePath;
-            const newLocalPath = (relativePath ? basePath + relPath : basePath) || '/';
+            const newLocalPath = joinedMirrorPath(response.current_path, syncBasePaths.remote, syncBasePaths.local);
             try {
               const files: LocalFile[] = await invoke('get_local_files', { path: newLocalPath, showHidden: showHiddenFiles });
               if (navId !== remoteNavCounter.current) return null;
@@ -11243,6 +12625,13 @@ const App: React.FC = () => {
       return (response as FileListResponse & { display_current_path?: string }).display_current_path || response.current_path;
     } catch (error) {
       if (navId !== remoteNavCounter.current) return null;
+      if (undoCrossing) {
+        // Another connection, or another account, is not this navigation's to
+        // put back. What fails here leaves the refusal of the first error.
+        const refused = error instanceof QueuedTargetChangedError || isTargetChangedRefusal(error);
+        if (!refused) await undoCrossing().catch(() => {});
+        if (navId !== remoteNavCounter.current) return null;
+      }
       // A listing the user aborted is not a failed navigation: stay silent.
       if (isListingCancelled(error)) return null;
       if (String(error).toLowerCase().includes('overlay session')) {
@@ -11255,7 +12644,8 @@ const App: React.FC = () => {
           ));
         }
       }
-      notify.error(t('common.error'), t('toast.changeDirFailed', { error: String(error) }));
+      const targetChanged = error instanceof QueuedTargetChangedError || isTargetChangedRefusal(error);
+      notify.error(t('common.error'), t('toast.changeDirFailed', { error: targetChanged ? t('toast.remoteTargetChanged') : String(error) }));
       return null;
     } finally {
       // A failed or obsolete scope entry must not leave its own log running.
@@ -11343,12 +12733,42 @@ const App: React.FC = () => {
     setAeroVaultOverlaySession(null);
   };
 
-  /** Unwinds a cancelled connect: drops its backend, keeps the tabs it found
-   *  (parked) and removes the ones it added, then returns to My Servers. */
-  const abortConnectAfterCancel = async (owns: () => boolean, phaseVersion: number) => {
-    if (!owns()) return;
-    remoteConnectPhaseRef.current = false;
-    if (!await boundedTeardown(owns) || !owns()) return;
+  // The navigation the last listing of a start folder ran in.
+  const startFolderNavRef = useRef(0);
+
+  /** The listing of a connect's start folder, as `withRemoteListSpinner` runs
+   *  it: a folder the server does not have fails as `StartFolderMissing`. An
+   *  FTP connect enters the folder itself, so a 550 on its listing is a
+   *  refusal, not an absence, and stays what it is. */
+  const startFolderListing = <T,>(folder: string | null, protocol: string | undefined, listing: Promise<T>, opened: BackendMark): Promise<T> => {
+    startFolderNavRef.current = remoteNavCounter.current;
+    return listing.catch((error: unknown) => {
+      throw isFolderGone(error) && !isFtpProtocol(protocol as ProviderType)
+        ? new StartFolderMissing(folder || '/', opened, error)
+        : error;
+    });
+  };
+
+  /** Ends a connect whose start folder is not there: names the folder on the
+   *  CONNECT row, then drops the connection this connect opened and
+   *  returns to My Servers, as FTP does by refusing the connect. A server the
+   *  user moved to meanwhile is left alone. Latest render: the connect's own
+   *  still holds the vault of the tab it parked. */
+  const leaveMissingStartFolder = useLatestCallback(async (
+    missing: StartFolderMissing,
+    connect: { logId: string; server: string; phase: number },
+  ) => {
+    const message = t('activity.connect_error_path_not_found', { server: connect.server, path: missing.folder });
+    humanLog.updateEntry(connect.logId, { status: 'error', message });
+    notify.error(t('connection.connectionFailed'), message);
+    await unwindConnect(() => connect.phase === remoteConnectPhaseVersionRef.current
+      && startFolderNavRef.current === remoteNavCounter.current
+      && missing.opened.replacements === backendReplacementSeqRef.current, connect.phase);
+  });
+
+  /** The page of a connect that did not come to a session: the tabs it found
+   *  stay (parked), the ones it added go, and My Servers is back. */
+  const leaveConnect = (phaseVersion: number) => {
     clearCryptOverlayState();
     setIsConnected(false);
     setLoading(false);
@@ -11368,6 +12788,34 @@ const App: React.FC = () => {
     setActiveSessionId(null);
     setShowConnectionScreen(true);
     setShowRemotePanel(false);
+  };
+
+  /** Unwinds a connect that did not get to a tab: drops its backend, then leaves
+   *  its page. False once something newer owns the workspace, left as it is. */
+  const unwindConnect = async (owns: () => boolean, phaseVersion: number): Promise<boolean> => {
+    if (!owns()) return false;
+    remoteConnectPhaseRef.current = false;
+    await boundedTeardown(owns);
+    if (!owns()) return false;
+    leaveConnect(phaseVersion);
+    return true;
+  };
+
+  /** Ends a connection whose encrypted folder could not be closed. The page
+   *  leaves it also when the backend does not answer: the teardown then marks
+   *  that backend uncertain. Says `why`, or leaves that to the caller. */
+  const dropUnguardedConnection = useLatestCallback(async (owns: () => boolean, why?: unknown) => {
+    const phaseVersion = remoteConnectPhaseVersionRef.current;
+    if (!owns()) return;
+    if (why !== undefined) notify.error(t('connection.connectionFailed'), String(why));
+    setIsConnected(false);
+    await boundedTeardown(owns);
+    if (owns()) leaveConnect(phaseVersion);
+  });
+
+  /** Unwinds a cancelled connect, and says so. */
+  const abortConnectAfterCancel = async (owns: () => boolean, phaseVersion: number) => {
+    if (!await unwindConnect(owns, phaseVersion)) return;
     // Close the story in the Activity Log too. The log had the connect succeed
     // and then went quiet while the user was bounced back to My Servers, which
     // reads as an app that lost the session on its own. Say who ended it and why.
@@ -11406,6 +12854,8 @@ const App: React.FC = () => {
     const kind = remoteConnectPhaseRef.current;
     const phaseVersion = remoteConnectPhaseVersionRef.current;
     const navVersion = ++remoteNavCounter.current;
+    // The navigation cancelled may have been opening an overlay.
+    if (remoteNavInFlightRef.current) setOverlayDecrypting(false);
     remoteNavInFlightRef.current = 0;
     // Synchronously, before any await: the connect/switch flow must observe the
     // abort on its very next resumption, not once the backend round trip returns.
@@ -11430,13 +12880,26 @@ const App: React.FC = () => {
     })();
   };
 
+  /** What follows a folder the local panel opened: Trash is left, and the
+   *  folder is the one the next start opens when "remember" is on. */
+  const settleLocalFolder = (path: string) => {
+    setIsTrashView(false);
+    if (!rememberLastFolder) return;
+    updateAppSettings(existing => ({ ...(existing || {}), lastLocalPath: path }))
+      .catch((e) => {
+        console.error('Failed to save last local path:', e);
+      });
+  };
+
   // `localOnly` leaves Navigation Sync out of it: no base guard, no remote
   // mirror. A file the OS opened is not a step inside the paired tree.
   // `waitMs` makes the navigation wait for a listing still loading instead of
   // being refused, and `onBusy` runs when it still cannot start.
   const changeLocalDirectory = useLatestCallback(async (
     path: string,
-    opts: { localOnly?: boolean; waitMs?: number; onBusy?: () => void } = {},
+    // `turn`: AeroAgent opens the folder. The remote panel follows only on the
+    // connection of its turn.
+    opts: { localOnly?: boolean; waitMs?: number; onBusy?: () => void; turn?: { target?: number } } = {},
   ) => {
     // Sync navigation guard: prevent navigating above the sync base path
     if (!opts.localOnly && isSyncNavigation && syncBasePaths) {
@@ -11457,31 +12920,32 @@ const App: React.FC = () => {
     setLocalListLoading(true);
     let success = false;
     try {
+      // Every folder opened here is the user's choice, the first one and the one
+      // already shown too: a connecting profile leaves it. Automatic startup
+      // listings do not come through here.
+      if (path) loadLocalNavigationRef.current++;
       success = await loadLocalFiles(path);
     } finally {
       setLocalListLoading(false);
       localNavGate.leave();
     }
     if (!success) return null; // Don't record failed navigations
-    humanLog.logNavigate(path, false);
-    addRecentPath(path);
-    // Exit trash view when navigating to a regular path
-    if (isTrashView) setIsTrashView(false);
-
-    // Save last local path if remember folder is enabled
-    if (rememberLastFolder) {
-      updateAppSettings(existing => ({ ...(existing || {}), lastLocalPath: path }))
-        .catch((e) => {
-          console.error('Failed to save last local path:', e);
-        });
-    }
+    // An unplugged phone sends the panel home. Remember that folder,
+    // without mirroring an involuntary move to the remote panel.
+    const opened = currentLocalPathRef.current;
+    humanLog.logNavigate(opened, false);
+    addRecentPath(opened);
+    settleLocalFolder(opened);
+    if (opened !== path) return opened;
 
     // Navigation Sync: mirror to remote panel if enabled.
     // Plain SFTP asks both inventories and then changes to the destination's
     // own spelling. A listing failure is not a missing folder. FTP and crypt
     // keep the previous join. The mirror shares remoteNavCounter and owns the
     // spinner, or a superseded navigation would leave it running.
-    if (!opts.localOnly && isSyncNavigation && syncBasePaths && isConnected) {
+    if (!opts.localOnly && isSyncNavigation && syncBasePaths && isConnected &&
+      (!opts.turn || (opts.turn.target !== undefined && await turnHoldsConnection(opts.turn.target, true)))) {
+      const onTarget = opts.turn ? { expectedGuiTarget: opts.turn.target } : {};
       const protocol = (liveConnectionParams.protocol) as ProviderType | undefined;
       const isProvider = usesProviderApi(protocol);
       const cryptActive = cryptSyncBoundaryActive({
@@ -11501,33 +12965,29 @@ const App: React.FC = () => {
           sourcePath: path,
           sourceBase: syncBasePaths.local,
           destBase: syncBasePaths.remote,
-          invoke: (command, args) => invoke(command, args),
+          invoke: (command, args) => invoke(command, command === 'provider_list_files' ? { ...args, ...onTarget } : args),
           isCurrent: () => navId === remoteNavCounter.current,
         });
         if (navId !== remoteNavCounter.current) return null;
         if (action.kind === 'legacy') {
-          const relativePath = path.startsWith(syncBasePaths.local)
-            ? path.slice(syncBasePaths.local.length)
-            : '';
-          const basePath = syncBasePaths.remote.endsWith('/') ? syncBasePaths.remote.slice(0, -1) : syncBasePaths.remote;
-          const relPath = relativePath.startsWith('/') ? relativePath : '/' + relativePath;
-          const newRemotePath = (relativePath ? basePath + relPath : basePath) || '/';
+          const newRemotePath = joinedMirrorPath(path, syncBasePaths.local, syncBasePaths.remote);
           try {
             const response: FileListResponse = isProvider
-              ? await invoke('provider_change_dir', { path: newRemotePath })
-              : await invoke('change_directory', { path: newRemotePath });
+              ? await invoke('provider_change_dir', { path: newRemotePath, ...onTarget })
+              : await invoke('change_directory', { path: newRemotePath, ...onTarget });
             if (navId !== remoteNavCounter.current) return null;
             setRemoteFiles(response.files);
             setCurrentRemotePath(response.current_path);
             setSelectedRemoteFiles(new Set());
             setRemoteSearchResults(null);
-          } catch {
+          } catch (error) {
             if (navId !== remoteNavCounter.current) return null;
+            if (opts.turn && isTargetChangedRefusal(error)) throw error;
             const target = snapshotQueuedTarget();
             setSyncNavDialog({ missingPath: newRemotePath, isRemote: true, targetPath: newRemotePath, target, preparedTarget: prepareGuiTarget(remoteActionGuard(target)) });
           }
         } else if (action.kind === 'navigate') {
-          const response: FileListResponse = await invoke('provider_change_dir', { path: action.path });
+          const response: FileListResponse = await invoke('provider_change_dir', { path: action.path, ...onTarget });
           if (navId !== remoteNavCounter.current) return null;
           setRemoteFiles(response.files);
           setCurrentRemotePath(response.current_path);
@@ -11541,6 +13001,8 @@ const App: React.FC = () => {
         }
       } catch (mirrorError) {
         if (navId !== remoteNavCounter.current) return null;
+        // The connection is no longer the one of the turn: it stays where it is.
+        if (opts.turn && isTargetChangedRefusal(mirrorError)) return path;
         if (!isListingCancelled(mirrorError)) {
           notify.error(t('common.error'), t('toast.changeDirFailed', { error: String(mirrorError) }));
         }
@@ -11656,24 +13118,50 @@ const App: React.FC = () => {
   // Safe local path navigation with fallback for invalid paths
   // (e.g. imported backup from another PC with different directory structure)
   const safeChangeLocalDirectory = async (path: string): Promise<string> => {
-    const success = await loadLocalFiles(path);
-    if (success) {
-      humanLog.logNavigate(path, false);
-      addRecentPath(path);
-      return path;
+    const before = loadLocalNavigationRef.current;
+    const home = await homeDir().catch(() => systemRoot());
+    if (loadLocalNavigationRef.current !== before) return currentLocalPathRef.current;
+    // A folder of another system is not tried: its error says nothing useful.
+    const folder = localFolderHere(path, home);
+    // A listing another one replaced did not fail: the user opened a folder
+    // meanwhile, which no fallback may cover.
+    let replaced = false;
+    const open = async (target: string) => {
+      for (;;) {
+        const opening = loadLocalFiles(target);
+        const call = loadLocalCallIdRef.current;
+        const navigation = loadLocalNavigationRef.current;
+        if (await opening) return true;
+        replaced = loadLocalNavigationRef.current !== navigation;
+        if (replaced || loadLocalCallIdRef.current === call) return false;
+        // Only the old folder was read again, as after a transfer: go on.
+      }
+    };
+    if (folder && await open(folder)) {
+      const opened = currentLocalPathRef.current;
+      humanLog.logNavigate(opened, false);
+      addRecentPath(opened);
+      settleLocalFolder(opened);
+      return opened;
     }
+    if (replaced) return currentLocalPathRef.current;
     // Path doesn't exist: fallback to home directory
-    const fallback = await homeDir().catch(() => '/');
-    const fallbackSuccess = await loadLocalFiles(fallback);
-    if (fallbackSuccess) {
-      humanLog.logNavigate(fallback, false);
+    if (await open(home)) {
+      humanLog.logNavigate(home, false);
+      settleLocalFolder(home);
       notify.warning?.(t('toast.localPathNotFound', { path })) ??
-        notify.error(t('common.error'), `Local path not found: ${path}. Navigated to ${fallback}`);
-      return fallback;
+        notify.error(t('common.error'), `Local path not found: ${path}. Navigated to ${home}`);
+      return home;
     }
+    if (replaced) return currentLocalPathRef.current;
     // Last resort: root
-    await loadLocalFiles('/');
-    return '/';
+    const root = localRootOf(home);
+    if (await loadLocalFiles(root)) {
+      settleLocalFolder(root);
+      return root;
+    }
+    // Nothing opened: the panel still shows the folder it had.
+    return currentLocalPathRef.current;
   };
 
   // Handle sync nav dialog actions
@@ -11744,10 +13232,17 @@ const App: React.FC = () => {
   // checkOverwrite and resetOverwriteSettings provided by useOverwriteCheck hook
 
   const captureGuiTarget = async (check: () => void): Promise<number> => {
+    // An unlock while the read waits renews the target it answers, which the
+    // gesture that asked for it, made before the lock, must not write to.
+    const unlocks = unlockCount();
     check();
     const epoch = await invoke<number>('provider_gui_target_epoch');
     if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error('CONNECTION_CHANGED: invalid remote target');
     check();
+    // Renewed already, perhaps, by an unlock this page has not heard of yet.
+    await unlocksSettled();
+    check();
+    if (unlockCount() !== unlocks) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
     return epoch;
   };
 
@@ -11835,7 +13330,13 @@ const App: React.FC = () => {
 
   const downloadFile = useLatestCallback(withTransferGeneration(async (remoteFilePath: string, fileName: string, destinationPath?: string, isDir: boolean = false, fileSize?: number, _skipConflictCheck: boolean = false, onError: TransferErrorMode = 'notify', ownership?: { profileId: string; generation: number; cryptScope?: string; requireOverlay?: boolean }, onTarget?: () => void, targetEpoch?: number): Promise<boolean> => {
     const logId = humanLog.logStart('DOWNLOAD', { filename: fileName });
-    pendingFileLogIds.current.set(fileName, logId); // Dedup
+    pushPendingFileEntry(pendingFileLogIds.current, fileName, logId); // Dedup
+    // Real local target once known: the failure line names it, never a path
+    // rebuilt from the current folder (wrong on a resume/retry).
+    let realLocalPath = fileName;
+    // The pending target-path entry this call pushes, so the finally cleanup
+    // removes exactly it (equality guard) and never a newer concurrent one.
+    let pendingTargetPath: string | null = null;
     const startTime = Date.now();
 
     // Check if we're using a Provider (protocol of the live connection)
@@ -11856,6 +13357,9 @@ const App: React.FC = () => {
       }
     };
     try {
+      // The supplied destination is the real target even before the ownership
+      // checks: an early refusal must still name it in the failure line.
+      if (destinationPath) realLocalPath = remoteDownloadTarget(destinationPath, fileName);
       assertOwnership();
       const expectedGuiTarget = targetEpoch ?? await captureGuiTarget(assertOwnership);
       if (ownership && (!isProvider || isAeroVaultOverlay)) throw new Error('Operation not supported: restored profile transport');
@@ -11866,6 +13370,9 @@ const App: React.FC = () => {
         const downloadPath = destinationPath || await pickFile({ directory: true, multiple: false, defaultPath: await downloadDir() });
         if (downloadPath) {
           const folderPath = remoteDownloadTarget(downloadPath, fileName);
+          realLocalPath = folderPath;
+          pendingTargetPath = folderPath;
+          pushPendingFileEntry(pendingFileTargetPaths.current, fileName, folderPath);
           // For folders, 'ask' defaults to 'overwrite' (FolderOverwriteDialog handles the ask mode at batch level)
           const folderAction = fileExistsAction === 'ask' ? '' : fileExistsAction;
           assertOwnership();
@@ -11920,6 +13427,10 @@ const App: React.FC = () => {
           }
           let targetName = fileName;
           const remoteFileInfo = remoteFiles.find(f => f.name === fileName && !f.is_dir);
+          // The intended destination is known before the fallible preflight:
+          // a failure in the listing or the checks below still names the
+          // real local target, not the bare filename.
+          realLocalPath = remoteDownloadTarget(downloadPath, targetName);
 
           if (!_skipConflictCheck) {
             // Check file conflict before downloading (single file transfers only)
@@ -11940,17 +13451,28 @@ const App: React.FC = () => {
 
             if (overwriteResult.newName) {
               targetName = overwriteResult.newName;
+              // An overwrite rename moves the real target.
+              realLocalPath = remoteDownloadTarget(downloadPath, targetName);
             }
           }
 
           assertOwnership();
-          const localFilePath = remoteDownloadTarget(downloadPath, targetName);
+          const localFilePath = realLocalPath;
+          pendingTargetPath = localFilePath;
+          pushPendingFileEntry(pendingFileTargetPaths.current, fileName, localFilePath);
           const remoteModified = remoteFileInfo?.modified || undefined;
           if (isAeroVaultOverlay) {
-            await invoke<string>('aerovault_overlay_extract_entry', {
-              sessionId: aeroVaultSessionRef.current?.sessionId,
-              entryPath: remoteFilePath,
-              outputPath: localFilePath,
+            // Hold the overlay session for the whole call: a file that takes longer
+            // than the idle timeout must not lose its session to the sweeper.
+            const overlaySessionId = aeroVaultSessionRef.current?.sessionId ?? '';
+            await withOverlayBusyLock(overlaySessionId, () => {
+              // The target may have changed while the hold was acquired.
+              assertOwnership();
+              return invoke<string>('aerovault_overlay_extract_entry', {
+                sessionId: overlaySessionId,
+                entryPath: remoteFilePath,
+                outputPath: localFilePath,
+              });
             });
           } else if (isProvider) {
             // Use provider command for file download
@@ -11996,12 +13518,25 @@ const App: React.FC = () => {
           ));
         }
       }
-      humanLog.logError('DOWNLOAD', { filename: fileName }, logId);
+      // One owner per failure: update this file's own entry in place (never a
+      // second line), name the real local target and carry the reason. The
+      // shared formatter keeps this text identical to the event handler's,
+      // so a line already finalized there is not visibly overwritten.
+      const downloadReason = formatTransferErrorReason(error, t);
+      const downloadErrKey = downloadReason ? 'activity.download_error_reason' : 'activity.download_error';
+      const downloadErrParams: Record<string, string | number> = downloadReason ? { filename: realLocalPath, reason: downloadReason } : { filename: realLocalPath };
+      humanLog.updateEntry(logId, { status: 'error', message: t(downloadErrKey, downloadErrParams) });
       if (throwsTransferError(onError, error)) throw isTargetChangedRefusal(error) ? new QueuedTargetChangedError(String(error)) : error;
       // Don't spam toasts when batch was cancelled: one summary toast is enough
       if (!batchCancelledRef.current) {
-        notify.error(t('toast.downloadFailed'), String(error));
+        notify.errorToastOnly(t('toast.downloadFailed'), redactCredentialParams(String(error)));
       }
+    } finally {
+      // Clean the pending entries this call pushed, whatever the outcome:
+      // the equality guard keeps a newer entry of a concurrent same-name
+      // transfer (e.g. a multi-row resume) intact.
+      removePendingFileEntry(pendingFileLogIds.current, fileName, logId);
+      if (pendingTargetPath !== null) removePendingFileEntry(pendingFileTargetPaths.current, fileName, pendingTargetPath);
     }
     return completed;
   }));
@@ -12023,10 +13558,21 @@ const App: React.FC = () => {
     // write (see `queuedTargetGuard`); by default the server live at the call.
     onTarget?: () => void,
     targetEpoch?: number,
+    // The answer of a caller that has asked about the conflict itself
+    // (`_skipConflictCheck`): only an explicit "Resume" continues a partial.
+    resume: boolean = false,
   ): Promise<boolean> => {
     const startTime = Date.now();
     // True only when the file or folder actually landed (see downloadFile).
     let completed = false;
+    // The entry opened by logStart owns the failure line; realTargetPath is
+    // the real remote target (journal descriptor on a resume), never a path
+    // rebuilt from the current folder.
+    let logId = '';
+    let realTargetPath = fileName;
+    // The pending target-path entry this call pushes, so the finally cleanup
+    // removes exactly it (equality guard) and never a newer concurrent one.
+    let pendingTargetPath: string | null = null;
     const checkTarget = onTarget ?? queuedTargetGuard(snapshotQueuedTarget());
     const assertOwnership = () => {
       checkTarget();
@@ -12034,6 +13580,9 @@ const App: React.FC = () => {
         throw new Error('CONNECTION_CHANGED: the restored transfer profile is no longer active');
       }
     };
+    // The intended remote target is known before the ownership checks: an
+    // early refusal must still name it, not the bare filename.
+    realTargetPath = joinRemotePath(explicitRemoteDir ?? currentRemotePath, fileName);
     try {
       assertOwnership();
       const expectedGuiTarget = targetEpoch ?? await captureGuiTarget(assertOwnership);
@@ -12050,10 +13599,15 @@ const App: React.FC = () => {
         if (isAeroVaultOverlay) {
           throw new Error('AeroVault overlay: folder upload not yet supported in main browser');
         }
-        const logId = humanLog.logStart('UPLOAD', { filename: fileName });
-        pendingFileLogIds.current.set(fileName, logId); // Register for adoption by backend event
+        logId = humanLog.logStart('UPLOAD', { filename: fileName });
+        pushPendingFileEntry(pendingFileLogIds.current, fileName, logId); // Register for adoption by backend event
+        // The folder's real remote root covers both the provider and the
+        // legacy branch: the failure line must name it either way.
+        const remoteRootForFolder = joinRemotePath(remoteBase, fileName);
+        realTargetPath = remoteRootForFolder;
+        pendingTargetPath = remoteRootForFolder;
+        pushPendingFileEntry(pendingFileTargetPaths.current, fileName, remoteRootForFolder);
         if (isProvider) {
-          const remoteRootForFolder = joinRemotePath(remoteBase, fileName);
           setScanningState({ active: true, folderName: fileName, message: t('activity.upload_start', { filename: fileName }) || `Uploading ${fileName}...`, operation: 'upload' });
           let providerFolderResult: FolderTransferOutcome;
           try {
@@ -12108,7 +13662,7 @@ const App: React.FC = () => {
           // loadRemoteFiles() is called by the transfer event handler on 'complete'
           return completed;
         }
-        const remotePath = joinRemotePath(remoteBase, fileName);
+        const remotePath = remoteRootForFolder;
         const folderAction2 = fileExistsAction === 'ask' ? '' : fileExistsAction;
         const params: UploadFolderParams = {
           expected_gui_target: expectedGuiTarget,
@@ -12135,7 +13689,11 @@ const App: React.FC = () => {
         let targetName = fileName;
         // Continue an interrupted upload from the remote partial instead of
         // re-sending it from zero (backend fail-safes crypt/unsupported to full).
-        let wantResume = false;
+        let wantResume = resume;
+        // The intended remote target is known before the fallible preflight
+        // (the listing of remoteBase, the ownership check): an early failure
+        // still names it, not the bare filename.
+        realTargetPath = joinRemotePath(remoteBase, targetName);
 
         if (!_skipConflictCheck) {
           // Check file conflict before uploading (single file transfers only)
@@ -12163,11 +13721,13 @@ const App: React.FC = () => {
 
           if (overwriteResult.newName) {
             targetName = overwriteResult.newName;
+            // An overwrite rename moves the real target.
+            realTargetPath = joinRemotePath(remoteBase, targetName);
           }
         }
 
         assertOwnership();
-        const remotePath = joinRemotePath(remoteBase, targetName);
+        const remotePath = realTargetPath;
 
         if (isGitHubRepoMode && !commitMessage && gitHubRepoInfo && gitHubRepoInfo.writeModeKind !== 'unknown') {
           setGitHubCommitDialog({
@@ -12181,19 +13741,29 @@ const App: React.FC = () => {
               void uploadFile(localFilePath, fileName, isDir, fileSize, _skipConflictCheck, message, explicitRemoteDir, onError === 'notify-stop-on-target' ? 'notify' : onError, ownership, checkTarget, expectedGuiTarget);
             },
           });
-          // Deferred to the commit dialog: not uploaded yet.
+          // Deferred to the commit dialog: not uploaded yet, and no pending
+          // target-path entry is left behind on this cancel path.
           return false;
         }
 
-        const logId = humanLog.logStart('UPLOAD', { filename: fileName });
-        pendingFileLogIds.current.set(fileName, logId); // Register for adoption by backend event
+        logId = humanLog.logStart('UPLOAD', { filename: fileName });
+        pushPendingFileEntry(pendingFileLogIds.current, fileName, logId); // Register for adoption by backend event
+        pendingTargetPath = remotePath;
+        pushPendingFileEntry(pendingFileTargetPaths.current, fileName, remotePath);
 
         if (isAeroVaultOverlay) {
-          await invoke<string>('aerovault_overlay_add_file', {
-            sessionId: aeroVaultSessionRef.current?.sessionId,
-            localPlaintextPath: localFilePath,
-            remotePlainName: targetName,
-            remoteDir: remoteBase,
+          // Hold the overlay session for the whole call: a file that takes longer
+          // than the idle timeout must not lose its session to the sweeper.
+          const overlaySessionId = aeroVaultSessionRef.current?.sessionId ?? '';
+          await withOverlayBusyLock(overlaySessionId, () => {
+            // The target may have changed while the hold was acquired.
+            assertOwnership();
+            return invoke<string>('aerovault_overlay_add_file', {
+              sessionId: overlaySessionId,
+              localPlaintextPath: localFilePath,
+              remotePlainName: targetName,
+              remoteDir: remoteBase,
+            });
           });
         } else if (isProvider) {
           const uploadOutcome = await invoke<string>('provider_upload_file', { expectedGuiTarget, ...(ownership ? { expectedGeneration: ownership.generation, expectedProfileId: ownership.profileId, expectedCryptScope: ownership.cryptScope, requireCryptOverlay: ownership.requireOverlay || undefined } : {}), localPath: localFilePath, remotePath, commitMessage: commitMessage || null, resume: wantResume || null, noClobber: protocol === 'imagekit' && fileExistsAction === 'skip' || null });
@@ -12240,19 +13810,40 @@ const App: React.FC = () => {
           ));
         }
       }
-      humanLog.logRaw('activity.upload_error', 'UPLOAD', { filename: fileName }, 'error');
+      // One owner per failure: update this file's own entry in place (never a
+      // second line), name the real remote target and carry the reason. The
+      // shared formatter keeps this text identical to the event handler's,
+      // so a line already finalized there is not visibly overwritten.
+      const uploadReason = formatTransferErrorReason(error, t);
+      const uploadErrKey = uploadReason ? 'activity.upload_error_reason' : 'activity.upload_error';
+      const uploadErrParams: Record<string, string | number> = uploadReason ? { filename: realTargetPath, reason: uploadReason } : { filename: realTargetPath };
+      if (logId) humanLog.updateEntry(logId, { status: 'error', message: t(uploadErrKey, uploadErrParams) });
+      else humanLog.logRaw(uploadErrKey, 'UPLOAD', uploadErrParams, 'error');
       if (throwsTransferError(onError, error)) throw isTargetChangedRefusal(error) ? new QueuedTargetChangedError(String(error)) : error;
       if (!batchCancelledRef.current) {
-        notify.error(t('toast.uploadFailed'), String(error));
+        notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
       }
+    } finally {
+      // Clean the pending entries this call pushed, whatever the outcome:
+      // the equality guard keeps a newer entry of a concurrent same-name
+      // transfer (e.g. a multi-row resume) intact.
+      if (logId) removePendingFileEntry(pendingFileLogIds.current, fileName, logId);
+      if (pendingTargetPath !== null) removePendingFileEntry(pendingFileTargetPaths.current, fileName, pendingTargetPath);
     }
     return completed;
   }));
+
+  const isQuickConnectServer = async (target: QueuedTarget, server: QuickConnectServer | undefined) =>
+    !!server && (await quickConnectServer(target))?.target === server.target;
+  const quickConnectRefusal = (server: QuickConnectServer | undefined) => server
+    ? t('transfer.resumeOpenServer', { server: server.label })
+    : t('transfer.resumeServerUnknown');
 
   // The retry of an item restored from the journal, which the user starts long
   // after the restore: it runs with the queue and the transfers of now.
   const retryRestoredEntry = useLatestCallback(async (id: string, entry: TransferQueueJournalEntryDto) => {
     const stops = stopCountRef.current;
+    const unlocks = unlockCount();
     while (syncRunnerPendingRef.current || syncCancelPendingRef.current) await (syncRunnerPendingRef.current ?? syncCancelPendingRef.current);
     if (stopCountRef.current !== stops) {
       // As for a queued row (`boundToQueuedServer`): stopped while it waited
@@ -12261,8 +13852,17 @@ const App: React.FC = () => {
       return;
     }
     if (transferQueue.getItemNow(id)?.status !== 'pending') return;
+    // Clicked before a lock: the unlock does not start it. Checked again until
+    // the transfer has read its target, which the backend then holds it to.
+    const checkUnlock = () => {
+      if (unlockCount() !== unlocks) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
+    };
     const direction = entry.direction === 'upload' ? 'upload' : 'download';
     transferQueue.startTransfer(id);
+    // Set only once downloadFile/uploadFile is entered: an error before that
+    // (profile reload, login-folder probe, native-cancel rearm) has no log
+    // line of its own, so the catch must write one instead of toasting only.
+    let enteredTransfer = false;
     try {
       let ownership: { profileId: string; generation: number; cryptScope?: string; requireOverlay: boolean } | undefined;
       if (entry.profile_id) {
@@ -12272,9 +13872,11 @@ const App: React.FC = () => {
           throw new Error('CONNECTION_CHANGED: the restored transfer profile is not ready');
         }
         // The backend compares the active overlay's absolute anchor, so a
-        // scope under the login folder is placed through the live session.
+        // scope under the login folder is placed through the live session, and
+        // the scope and the path are spelled as the session spells them.
         const loginFolder = await restoredTransferLoginFolder(profile);
-        const requireOverlay = restoredTransferRequiresOverlay(profile, entry.remote_path, loginFolder);
+        const cryptScope = await restoredTransferCryptScope(profile, loginFolder, placeRemote);
+        const requireOverlay = await restoredTransferRequiresOverlay(profile, entry.remote_path, cryptScope, placeRemote);
         if (!isLiveOnProfile(entry.profile_id, requireOverlay)) {
           throw new Error('CONNECTION_CHANGED: the restored transfer profile is not ready');
         }
@@ -12282,9 +13884,19 @@ const App: React.FC = () => {
         if (!isLiveOnProfile(entry.profile_id, requireOverlay)) {
           throw new Error('CONNECTION_CHANGED: the restored transfer profile changed');
         }
-        ownership = { profileId: entry.profile_id, generation, requireOverlay, cryptScope: restoredTransferCryptScope(profile, loginFolder) };
+        ownership = { profileId: entry.profile_id, generation, requireOverlay, cryptScope };
       }
+      const target = snapshotQueuedTarget();
+      // No profile says where a quick connect row goes: only its own server
+      // does. The guard below holds the transfer to the one compared here.
+      if (!entry.profile_id && !(await isQuickConnectServer(target, entry.server))) {
+        throw new QueuedTargetChangedError(quickConnectRefusal(entry.server));
+      }
+      checkUnlock();
+      const checkTarget = queuedTargetGuard(target);
+      const onDispatch = () => { checkTarget(); checkUnlock(); };
       if (direction === 'download') {
+        enteredTransfer = true;
         await downloadFile(
           entry.remote_path,
           entry.filename,
@@ -12294,9 +13906,11 @@ const App: React.FC = () => {
           false,
           'throw',
           ownership,
+          onDispatch,
         );
       } else {
         // Option (a): explicit remote dir from the journal.
+        enteredTransfer = true;
         await uploadFile(
           entry.local_path,
           entry.filename,
@@ -12307,6 +13921,7 @@ const App: React.FC = () => {
           parentDir(entry.remote_path, 'remote') || undefined,
           'throw',
           ownership,
+          onDispatch,
         );
       }
       transferQueue.completeTransfer(id);
@@ -12318,13 +13933,24 @@ const App: React.FC = () => {
         transferQueue.cancelTransfer(id, t('transfer.cancelledByUser'));
       } else {
         transferQueue.failTransfer(id, String(error));
-        notify.error(t(direction === 'download' ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+        if (!enteredTransfer) {
+          // The failure happened before the transfer opened its log line:
+          // write the one error entry here, naming the journaled target.
+          const preReason = formatTransferErrorReason(error, t);
+          const preKey = direction === 'download' ? 'activity.download_error' : 'activity.upload_error';
+          const preTarget = displayPathForRestore(direction, entry.local_path, entry.remote_path);
+          humanLog.logRaw(preReason ? `${preKey}_reason` : preKey, 'ERROR',
+            preReason ? { filename: preTarget, reason: preReason } : { filename: preTarget }, 'error');
+        }
+        // The failure line is already in the Activity Log (one entry per
+        // file): toast only, do not log a second INFO-typed copy.
+        notify.errorToastOnly(t(direction === 'download' ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
       }
     }
   });
 
-  // Queues the restorable entries of the journal read at startup.
-  const restoreJournalEntries = useLatestCallback((entries: TransferQueueJournalEntryDto[]) => {
+  // Queues the restorable entries of an account's journal.
+  const restoreJournalEntries = useLatestCallback((entries: TransferQueueJournalEntryDto[], account: number | null) => {
     // A journal from before the cancel marker saved a row stopped in another
     // language as failed, with the translated label: read it as a cancel.
     const legacyCancelLabels = new Set(translationsInEveryLanguage('transfer.cancelledByUser'));
@@ -12344,6 +13970,7 @@ const App: React.FC = () => {
         {
           restored: true,
           isFolder: !!entry.is_folder,
+          account,
         },
       );
       recordQueueDescriptor(id, {
@@ -12354,34 +13981,293 @@ const App: React.FC = () => {
         filename: entry.filename,
         size: Number(entry.size) || 0,
         is_folder: !!entry.is_folder,
+        server: entry.server,
       });
       registerTransferCallback(id, () => retryRestoredEntry(id, entry));
     }
   });
 
-  // TQ-7b: restore interrupted queue items from the journal on startup.
-  // Does NOT auto-start or auto-reconnect; items land pending + restored.
-  React.useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  // TQ-7b: show the queue of the account in the window, and restore what its
+  // journal holds from an earlier session. Does NOT auto-start or
+  // auto-reconnect; items land pending + restored. No earlier row shows until
+  // the backend says which account this is; new transfers go on meanwhile, and
+  // also when the journal cannot be read, which is then never written. That is
+  // told once, and the journal read again for a minute: a busy database would
+  // else hide the earlier rows until the next unlock.
+  const queueLoadRef = React.useRef(0);
+  // Even a failed journal read names the account that can queue new work.
+  // Only successful reads go into journalHydratedRef, which authorises saves.
+  const queueOwnersRef = React.useRef(new Map<number, number | null>());
+  const showAccountQueue = useLatestCallback(async () => {
+    const load = ++queueLoadRef.current;
+    const tabsBefore = tabsAccountRef.current;
+    transferQueue.setAccount(undefined);
+    const failed = (problem: string, wait: number) => {
+      logger.warn('[TQ-7b] failed to load transfer queue journal', problem);
+      // Behind a lock screen its unlock asks again.
+      if (load !== queueLoadRef.current || windowLocked || problem.includes('USER_LOCKED')) return;
+      if (wait === 1000) notify.error(t('transfer.restoredQueueTitle'), problem);
+      if (wait <= 32_000) setTimeout(() => { if (load === queueLoadRef.current) void read(wait * 2); }, wait);
+    };
+    const read = async (wait: number) => {
       try {
-        const journal = await invoke<TransferQueueJournalDto | null>(
-          'load_transfer_queue_journal_cmd',
-        );
-        if (cancelled) return;
-        restoreJournalEntries(journal?.entries ?? []);
+        const queue = await invoke<RestoredQueueDto>('load_transfer_queue_journal_cmd');
+        // Also of an answer another load overtook: the backend counts the refused
+        // ones, and hands over the rows of nobody, only once.
+        if (queue.refused > 0) {
+          notify.error(t('transfer.restoredQueueTitle'), t('transfer.restoredRowsRefused', { count: String(queue.refused) }));
+        }
+        const hydrated = journalHydratedRef.current;
+        // An import gave this id to another account: it comes in as after a
+        // switch, with nothing of the one that is gone, whose creation time is
+        // not saved with any more.
+        const owners = queueOwnersRef.current;
+        if (queue.account !== null && owners.has(queue.account) && owners.get(queue.account) !== queue.created) {
+          // A late answer from the previous account cannot restore its rows.
+          if (load !== queueLoadRef.current) return;
+          hydrated.delete(queue.account);
+          // A folder still being read for the account that is gone adds no rows.
+          stopCountRef.current += 1;
+          transferQueue.retireRows(queue.account);
+          retireTransfers(queue.account);
+          // The tabs of another id were closed by its switch already: one that
+          // is open by now, after reads that failed, is of the new account.
+          if (tabsBefore === queue.account) void closeForAccountChange();
+        }
+        if (queue.account !== null) owners.set(queue.account, queue.created);
+        // Back on an account seen in this session: its rows are still here. An
+        // answer from before the first account comes too late after one of it.
+        const known = hydrated.has(queue.account) || (queue.account === null && hydrated.size > 0);
+        if (queue.problem === null && !known) {
+          // Queued in this window before the first account: they become its own.
+          const adopted = queue.account !== null ? transferQueue.adoptLocalRows(queue.account) : [];
+          const entries = queue.account !== null && hydrated.delete(null)
+            ? entriesNotShown(queue.entries, queue.local, adopted.flatMap(id => journalDescriptorsRef.current.get(id) ?? []))
+            : queue.entries;
+          hydrated.set(queue.account, queue.created);
+          restoreJournalEntries(entries, queue.account);
+        }
+        if (load === queueLoadRef.current) transferQueue.setAccount(queue.account);
+        if (queue.problem !== null) failed(queue.problem, wait);
       } catch (e) {
-        logger.warn('[TQ-7b] failed to load transfer queue journal', e);
-      } finally {
-        if (!cancelled) {
-          journalHydratedRef.current = true;
+        failed(String(e), wait);
+      }
+    };
+    await read(1000);
+  });
+  React.useEffect(() => {
+    if (vaultBootComplete && !isAppLocked && accountLockState === 'ready') void showAccountQueue();
+  }, [vaultBootComplete, isAppLocked, accountLockState, showAccountQueue]);
+  React.useEffect(() => {
+    const onProfilesChanged = (event: Event) => {
+      if ((event as CustomEvent<{ accountChanged?: boolean }>).detail?.accountChanged) void showAccountQueue();
+    };
+    window.addEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+    return () => window.removeEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+  }, [showAccountQueue]);
+
+  /** Another account came in: the window starts as new for it. The page goes
+   *  first, the tabs with their sign-ins included, then the connection: a
+   *  transfer still running can hold the connection for a while, and nothing
+   *  of the previous account may show meanwhile. Transfers already running go
+   *  on, in the queue of their account. */
+  const closeForAccountChange = useLatestCallback(async () => {
+    // Asked before anything is awaited: the connection to end is the one of
+    // now, never one the new account opens meanwhile.
+    const providerGeneration = invoke<number>('provider_connection_generation');
+    const ftpGeneration = invoke<number>('ftp_connection_generation');
+    const vaults = new Set([aeroVaultOverlaySession, ...allSessions.map(session => session.aeroVaultOverlaySession)]
+      .map(vault => vault?.sessionId).filter((id): id is string => !!id));
+
+    // A connect still in flight is of the previous account: it installs nothing.
+    void supersedeOlderConnects(++remoteConnectPhaseVersionRef.current);
+    remoteConnectPhaseRef.current = false;
+    // Nor does one that ended just now make its tab the live one.
+    accountSinceRef.current = ++backendReplacementSeqRef.current;
+    takeOverActiveSession();
+    providerCapsVersionRef.current++;
+
+    // Who waits on an open question gets the answer of its Cancel.
+    confirmDialog?.onCancel?.();
+    deltaEligibilityPrompt?.onCancel();
+    gitHubSyncWarning?.resolve('cancel');
+    hostKeyDialog.resolve?.(false);
+    folderOverwriteDialog.resolve?.({ action: 'cancel', applyToAll: false });
+    overwriteDialog.resolve?.({ action: 'cancel', applyToAll: false });
+    leaveQuestion?.answer(false);
+    gitHubCommitDialog?.onCancel?.();
+    batchResumeResolverRef.current?.('leave');
+    setHostKeyDialog({ visible: false, info: null, host: '', port: 22, resolve: null });
+    setFolderOverwriteDialog(prev => ({ ...prev, isOpen: false, resolve: null }));
+    setOverwriteDialog(prev => ({ ...prev, isOpen: false, resolve: null }));
+
+    allSessions.forEach(session => forgetSiteSession(session.id));
+    fileClipboardRef.current = null;
+    overlayReloadedVaultRef.current = null;
+    overlayUnlockInFlightRef.current = false;
+    devToolsDirtyRef.current = false;
+    closeAeroSyncForTornDownSession();
+    closeUniversalPreview();
+    contextMenu.hide();
+    dispatchTransferToast(null);
+    setAllSessions([]);
+    setConnectionParams({ server: '', username: '', password: '' });
+    setQuickConnectDirs({ remoteDir: '', localDir: '' });
+    setCurrentRemotePath('/');
+    setLockedFiles(new Map());
+    setExportImportServers([]);
+    setGitHubBranches([]);
+    setScanningState(INITIAL_SCANNING_STATE);
+    setActivePanel('local');
+    setShowZohoTrash(false);
+    setShowJottaTrash(false);
+    setShowMegaTrash(false);
+    setShowGDriveTrash(false);
+    setShowBoxTrash(false);
+    setShowDropboxTrash(false);
+    setShowOneDriveTrash(false);
+    setShowFileLuTrash(false);
+    setShowKoofrTrash(false);
+    setShowInternxtTrash(false);
+    setShowOpenDriveTrash(false);
+    setShowYandexTrash(false);
+    setShowPCloudTrash(false);
+    setShowKDriveTrash(false);
+    setShowAzureTrash(false);
+    setShowNextcloudTrash(false);
+    setShowSiteCommand(false);
+    closeSettings();
+    setShowCloudPanel(false);
+    setShowMcpDialog(false);
+    setShowExportImport(false);
+    setShowConnectUrlModal(false);
+    setShowMountManager(false);
+    setShowVaultPanel(false);
+    setShowCryptomatorBrowser(false);
+    setShowCrossProfilePanel(false);
+    setShowGitHubReleaseBrowser(false);
+    setShowGitLabReleaseBrowser(false);
+    setShowGitHubPages(false);
+    setShowGitHubActions(false);
+    setHasGitHubPages(false);
+    setHasActiveGitHubActions(false);
+    setShowFilenNotes(false);
+    setShowCommandPalette(false);
+    setQuickLookOpen(false);
+    setStillConnecting(false);
+    setHasClipboard(false);
+    setShowRemotePanel(false);
+    setDevToolsOpen(false);
+    setPermissionsDialog(null);
+    setConfirmDialog(null);
+    setPendingUnifiedTransferPlan(null);
+    setDeltaEligibilityPrompt(null);
+    setInputDialog(null);
+    setArchivePasswordDialog(null);
+    setKeystoreImportResult(null);
+    setZohoShareLinksDialog(null);
+    setGitHubCommitDialog(null);
+    setBatchRenameDialog(null);
+    setInlineRename(null);
+    setPropertiesDialog(null);
+    setMultiPropertiesDialog(null);
+    setRemoteSyncResult(null);
+    setCanaryResult(null);
+    setShowRcloneCryptUnlock(null);
+    setShowAeroCryptUnlock(null);
+    setRcloneCryptVaultId(null);
+    setAeroCryptVaultId(null);
+    setRcloneCryptImportBanner(null);
+    setBadgeRecoveryKit(null);
+    setBadgeKeyslots(null);
+    setPendingOverlayUnlock(null);
+    setLockedOverlayProfile(null);
+    setCryptOverlayOwner(null);
+    setArchiveBrowserState(null);
+    setCommentsTarget(null);
+    setBoxCollabTarget(null);
+    setObjectTierTarget(null);
+    setBoxTagsTarget(null);
+    setNextcloudTrashOwner(null);
+    setShareLinkDialog(null);
+    setFileLuFolderSettingsDialog(null);
+    setFileLuRemoteUploadDialog(null);
+    setGitHubRepoInfo(null);
+    setGitHubSyncWarning(null);
+    setCompressDialogState(null);
+    setCryptomatorCreateDialog(null);
+    setSyncNavDialog(null);
+    setTwoFactorPrompt(null);
+    setTotpAutoRetry(null);
+    setConnectingProfileId(null);
+    setLastSelectedRemoteIndex(null);
+    setDevToolsPreviewFile(null);
+    setActiveTransfer(null);
+    setActiveBatchSnapshot(null);
+    setExportImportBridgeFile(null);
+    setExportImportAccountId(null);
+    setWindowMount(mount => mount + 1);
+    setShowConnectionScreen(true);
+    activityLog.clear();
+
+    // Each on its own: one that waits for a running transfer, or fails, leaves
+    // none of the others open.
+    const end = async (what: string, close: () => Promise<unknown>) => {
+      for (;;) {
+        try {
+          await close();
+          return;
+        } catch (error) {
+          // The backend waited for a running transfer in vain: ask again. Once
+          // another connection is in its place it answers at once.
+          if (String(error).includes('Transfer still in progress')) continue;
+          logger.warn(`[closeForAccountChange] ${what} was not closed`, error);
+          return;
         }
       }
-    })();
-    return () => {
-      cancelled = true;
     };
-  }, [restoreJournalEntries]);
+    await Promise.all([
+      ...[...vaults].map(sessionId => end('a vault', () => invoke('aerovault_overlay_lock', { sessionId }))),
+      end('the provider connection', async () => invoke('provider_disconnect', { expectedGeneration: await providerGeneration })),
+      end('the FTP connection', async () => invoke('disconnect_ftp', { expectedGeneration: await ftpGeneration })),
+    ]);
+  });
+
+  // Asks which account is in the window, and closes what another one left
+  // open. A lock and an unlock of the same account change nothing. Nor does a
+  // question that failed: it says nothing about the account, so it is asked
+  // again until it is answered.
+  const accountAskRef = React.useRef(0);
+  const followAccount = useLatestCallback(async () => {
+    const ask = ++accountAskRef.current;
+    let account: number | null | undefined;
+    for (let wait = 1000; account === undefined; wait = Math.min(wait * 2, 30_000)) {
+      try {
+        account = (await getUnlockStatus()).activeUserId ?? null;
+      } catch (error) {
+        logger.warn('[followAccount] the account could not be read', error);
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      if (ask !== accountAskRef.current) return;
+    }
+    if (account === tabsAccountRef.current) return;
+    const first = tabsAccountRef.current === undefined;
+    tabsAccountRef.current = account;
+    setTabsAccount(account);
+    // Opened before the first account was known: they are its own.
+    if (first) setAllSessions(prev => prev.map(tab => tab.account === undefined ? { ...tab, account } : tab));
+    else await closeForAccountChange();
+  });
+  React.useEffect(() => {
+    if (vaultBootComplete && !isAppLocked && accountLockState === 'ready') void followAccount();
+  }, [vaultBootComplete, isAppLocked, accountLockState, followAccount]);
+  React.useEffect(() => {
+    const onProfilesChanged = (event: Event) => {
+      if ((event as CustomEvent<{ accountChanged?: boolean }>).detail?.accountChanged) void followAccount();
+    };
+    window.addEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+    return () => window.removeEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+  }, [followAccount]);
 
   // TQ-7c smart resume: ensure the journal profile is live (auto-connect with
   // confirm when needed), then fire the stored retry callbacks. Never starts a
@@ -12390,17 +14276,15 @@ const App: React.FC = () => {
     for (const id of ids) {
       const cb = retryCallbacksRef.current.get(id);
       if (!cb) continue;
+      // Called in the turn of the Resume's own checks: a retry takes the unlock
+      // count when it starts, and an unlock that came between the two would
+      // pass as one from before the click.
+      if (profileId && !isLiveOnProfile(profileId, requireOverlay)) continue;
       // Callbacks are often async; Map type is () => void so ignore the
       // return type and still surface rejections.
-      void Promise.resolve()
-        .then(() => {
-          // A queued microtask must not outlive ownership of this profile.
-          if (profileId && !isLiveOnProfile(profileId, requireOverlay)) return;
-          return cb();
-        })
-        .catch((e) => {
-          console.error('resume transfer failed', e);
-        });
+      void (async () => cb())().catch((e) => {
+        console.error('resume transfer failed', e);
+      });
     }
   };
 
@@ -12427,8 +14311,10 @@ const App: React.FC = () => {
     sessionId: activeSessionId,
     connection: connectionNumberOf(liveConnectionParams),
     oauthLogins: oauthLoginCount(oauthLoginKey(liveConnectionParams.protocol, liveProfileId())),
+    accountStamp: savedAccountStamp(liveProfileId(), liveConnectionParams.useSavedCredential === true),
     overlay: liveOverlay(),
     aeroVault: aeroVaultSessionRef.current?.sessionId ?? null,
+    account: transferQueue.rowAccount,
   }));
 
   /** A queued transfer's Start or Retry, bound to the server it was queued
@@ -12439,6 +14325,7 @@ const App: React.FC = () => {
    *  the reason instead, and runs again once that target is live. */
   const boundToQueuedServer = useLatestCallback((queuedFor: QueuedTarget, id: string, run: () => unknown): (() => Promise<void>) => async () => {
     const stops = stopCountRef.current;
+    const unlocks = unlockCount();
     while (syncRunnerPendingRef.current || syncCancelPendingRef.current) await (syncRunnerPendingRef.current ?? syncCancelPendingRef.current);
     if (stopCountRef.current !== stops) {
       // Stopped while it waited for a sync run: the row Start or Retry set
@@ -12447,7 +14334,9 @@ const App: React.FC = () => {
       return;
     }
     if (transferQueue.getItemNow(id)?.status !== 'pending') return;
-    const problem = queuedTargetProblem(queuedFor);
+    // Clicked before a lock, it waited past the unlock: `run` would read the
+    // target the unlock renewed, and write without a click made after it.
+    const problem = unlockCount() !== unlocks ? 'toast.remoteTargetChanged' : queuedTargetProblem(queuedFor);
     if (problem) {
       transferQueue.failTransfer(id, t(problem));
       return;
@@ -12498,7 +14387,11 @@ const App: React.FC = () => {
     const queuedProtocol = queuedFor.params.protocol as ProviderType | undefined;
     const accountInParams = !queuedProtocol || !(isOAuthProvider(queuedProtocol) || isFourSharedProvider(queuedProtocol));
     const profileMustMatch = queuedFor.profileId !== null || !accountInParams;
+    // For a profile whose password stays in Rust both passwords are empty,
+    // and the account stamp is what tells a changed saved password (a new
+    // login since the batch was queued) apart from the same account.
     if ((liveConnectionParams.password || '') !== (queuedFor.params.password || '')
+      || savedAccountStamp(liveProfileId(), liveConnectionParams.useSavedCredential === true) !== queuedFor.accountStamp
       || accountKeysDiffer(liveConnectionParams, queuedFor.params)
       || (profileMustMatch && liveProfileId() !== queuedFor.profileId)) {
       return 'transfer.queuedForAnotherServer';
@@ -12549,14 +14442,14 @@ const App: React.FC = () => {
 
   /** The editor's save: a local file to its path, a remote one to its own
    *  server only (see `PreviewFile.target`). */
-  const saveDevToolsFile = useLatestCallback(async (content: string, file: PreviewFile) => {
+  const saveDevToolsFile = useLatestCallback(withTransferGeneration(async (content: string, file: PreviewFile) => {
     // A remote file is its server's: saved after a switch to another
     // tab, the content went to the file at the same path there.
     // A refused or failed save rejects, so the editor keeps the buffer
     // marked modified: it was not saved.
-    const refuse = (): never => {
-      notify.error(t('toast.saveFailed'), t('toast.saveOnAnotherServer'));
-      throw new QueuedTargetChangedError(t('toast.saveOnAnotherServer'));
+    const refuse = (why = t('toast.saveOnAnotherServer')): never => {
+      notify.error(t('toast.saveFailed'), why);
+      throw new QueuedTargetChangedError(why);
     };
     if (file.isRemote && (!file.target || editorTargetProblem(file.target))) refuse();
     const logId = humanLog.logStart('UPLOAD', { filename: file.name, size: formatBytes(content.length) });
@@ -12567,8 +14460,11 @@ const App: React.FC = () => {
         // that comes first gets the save refused, never written to the target
         // now in the slot. Read at save time, not at open, so a reconnect to
         // the same server in between does not refuse the save.
+        const unlocks = unlockCount();
         const expectedGeneration = await invoke<number>('provider_connection_generation');
         const expectedGuiTarget = await captureGuiTarget(() => {
+          // Saved before a lock: the content stays in the editor for a new Save.
+          if (unlockCount() !== unlocks) refuse(t('toast.remoteTargetChanged'));
           if (!file.target || editorTargetProblem(file.target)) refuse();
         });
         try {
@@ -12597,7 +14493,7 @@ const App: React.FC = () => {
     } catch {
       // The panel shows its own error; the file was saved.
     }
-  });
+  }));
 
   // `requireOverlay` is the caller's: before the connect no session can place
   // a scope under the login folder, so a default read here left it unplaced.
@@ -12775,11 +14671,6 @@ const App: React.FC = () => {
       }
 
       // Credential-based providers (FTP/SFTP/S3/WebDAV/API keys…).
-      let password = '';
-      try {
-        password = await getCredentialWithRetry(`server_${profile.id}`);
-      } catch { /* may be key-only or empty */ }
-
       // After the peer early-return, TS narrows `protocol`; keep a wide binding
       // so registry preset rewrites still type-check.
       let proto: ProviderType = protocol;
@@ -12788,6 +14679,17 @@ const App: React.FC = () => {
         if (presetProto && presetProto !== proto) {
           proto = presetProto as ProviderType;
         }
+      }
+
+      // A connect whose saved password stays in Rust asks provider_connect for
+      // it (`use_saved_credential`): the page reads nothing then, not even the
+      // Filen key, which Rust reads under the same flag.
+      const passwordStaysInRust = savedPasswordStaysInRust(proto, profile.providerId);
+      let password = '';
+      if (!passwordStaysInRust) {
+        try {
+          password = await getCredentialWithRetry(`server_${profile.id}`);
+        } catch { /* may be key-only or empty */ }
       }
 
       // Seed local initial dir so connectToFtp lands the dual panel correctly.
@@ -12799,7 +14701,7 @@ const App: React.FC = () => {
       }
 
       let options = profile.options ? { ...profile.options } : undefined;
-      if (proto === 'filen' && options && !options.filen_api_key) {
+      if (proto === 'filen' && options && !options.filen_api_key && !passwordStaysInRust) {
         try {
           const filenKey = await getCredentialWithRetry(`filen_api_key_${profile.id}`);
           if (filenKey) options = { ...options, filen_api_key: filenKey };
@@ -12817,6 +14719,9 @@ const App: React.FC = () => {
         options,
         providerId: profile.providerId,
         savedServerId: profile.id,
+        profileStart: profile.initialPath ?? '',
+        useSavedCredential: passwordStaysInRust,
+        hasStoredSessionToken: profile.hasStoredSessionToken,
       });
       return waitForLiveProfile(profile.id, requireOverlay);
     } catch (e) {
@@ -12843,22 +14748,39 @@ const App: React.FC = () => {
   const resumeRestoredTransfers = async (ids: string[]) => {
     if (ids.length === 0) return;
     const groups = groupIdsByProfileId(ids, journalDescriptorsRef.current);
+    // An unlock ends what was clicked before the lock: the rows stay restored,
+    // for a new Resume, and one message says so.
+    const clicked = unlockCount();
+    let ended = false;
 
     for (const group of groups) {
+      if (unlockCount() !== clicked) {
+        ended = true;
+        break;
+      }
       const { profileId, ids: groupIds } = group;
+      // The answer to the dialog below is a new click, for its group only.
+      let unlocks = clicked;
 
       if (!profileId) {
-        // Ad-hoc / quick-connect journal entries: only resume if already live.
-        if (!isConnected) {
-          notify.error(
-            t('transfer.restoredQueueTitle'),
-            t('transfer.resumeNoProfile'),
-          );
-          continue;
+        // Quick connect entries: only those of the server that is open now.
+        const target = snapshotQueuedTarget();
+        const here: string[] = [];
+        const refusals = new Set<string>();
+        for (const id of groupIds) {
+          const server = journalDescriptorsRef.current.get(id)?.server;
+          if (isConnected && await isQuickConnectServer(target, server)) here.push(id);
+          else refusals.add(quickConnectRefusal(server));
         }
-        transferQueue.clearRestoredFlags(groupIds);
-        logResume(groupIds.length);
-        fireRetryCallbacks(groupIds, profileId ?? undefined);
+        if (unlockCount() !== clicked) {
+          ended = true;
+          break;
+        }
+        for (const refusal of refusals) notify.error(t('transfer.restoredQueueTitle'), refusal);
+        if (here.length === 0) continue;
+        transferQueue.clearRestoredFlags(here);
+        logResume(here.length);
+        fireRetryCallbacks(here);
         continue;
       }
 
@@ -12878,21 +14800,41 @@ const App: React.FC = () => {
       }
 
       // Plaintext entries do not wait behind an encrypted sibling. Each
-      // callback retains its own requirement through the queued microtask and
-      // the backend ownership check, even after the user navigates elsewhere.
+      // callback retains its own requirement through the backend ownership
+      // check, even after the user navigates elsewhere.
       // The session is live on the profile here, so a scope under the login
       // folder is placed through it, as on a retry (`retryRestoredEntry`).
       const resumeOwnedEntries = async () => {
         const loginFolder = await restoredTransferLoginFolder(profile);
+        const cryptScope = await restoredTransferCryptScope(profile, loginFolder, placeRemote);
+        let notStarted = false;
         await Promise.all(groupIds.map(async id => {
           const entry = journalDescriptorsRef.current.get(id);
           if (!entry) return;
-          const requireOverlay = restoredTransferRequiresOverlay(profile, entry.remote_path, loginFolder);
-          if (!await waitForLiveProfile(profileId, requireOverlay)) return;
+          const requireOverlay = await restoredTransferRequiresOverlay(profile, entry.remote_path, cryptScope, placeRemote);
+          const live = await waitForLiveProfile(profileId, requireOverlay);
+          // Said also when the wait ran out: the overlay may have stayed
+          // locked after that unlock.
+          if (unlockCount() !== unlocks) {
+            ended = true;
+            return;
+          }
+          if (!live) {
+            notStarted = true;
+            return;
+          }
           transferQueue.clearRestoredFlags([id]);
           logResume(1, profile.name);
           fireRetryCallbacks([id], profileId, requireOverlay);
         }));
+        // Once for the server: its rows stay restored, for a new Resume. On the
+        // server they are for, what was missing is its open encrypted folder.
+        if (notStarted && !ended) {
+          notify.error(
+            t('transfer.restoredQueueTitle'),
+            t(isLiveOnProfile(profileId) ? 'transfer.queuedOverlayChanged' : 'toast.remoteTargetChanged'),
+          );
+        }
       };
       if (isLiveOnProfile(profileId)) {
         await resumeOwnedEntries();
@@ -12902,9 +14844,9 @@ const App: React.FC = () => {
       // Confirm before auto-connect so the user can cancel.
       const confirmed = await new Promise<boolean>((resolve) => {
         setConfirmDialog({
-          message: t('transfer.resumeConnectConfirm', {
+          message: t(groupIds.length === 1 ? 'transfer.resumeConnectConfirm_one' : 'transfer.resumeConnectConfirm_many', {
             name: profile.name,
-            count: String(groupIds.length),
+            count: groupIds.length,
           }),
           confirmLabel: t('transfer.connectAndResume'),
           confirmColor: 'blue',
@@ -12919,18 +14861,26 @@ const App: React.FC = () => {
         });
       });
       if (!confirmed) continue;
+      unlocks = unlockCount();
 
       const ok = await connectSavedProfileForResume(profile, false);
-      if (!ok || !isLiveOnProfile(profileId)) continue;
+      if (!ok || !isLiveOnProfile(profileId)) {
+        if (unlockCount() !== unlocks) ended = true;
+        continue;
+      }
       await resumeOwnedEntries();
     }
+    if (ended) notify.error(t('transfer.restoredQueueTitle'), t('transfer.resumeEndedByUnlock'));
   };
 
   // Two-level cancel: Stop (finish current file) → Force Stop (interrupt immediately)
   const cancelTransfer = async () => {
     stopCountRef.current += 1;
     stopAllCountRef.current += 1;
-    batchCancelledRef.current = true;
+    // The backend's Stop ends whatever runs. While that is a transfer another
+    // account left running, only what this one has waiting is stopped here.
+    const leaveRunning = !activeTransferRef.current && transferQueue.onlyOthersTransferNow();
+    if (!leaveRunning) batchCancelledRef.current = true;
     const cancelledPreflight = syncPreflightPendingRef.current;
     if (cancelledPreflight) {
       syncPreflightPendingRef.current = null;
@@ -12950,6 +14900,10 @@ const App: React.FC = () => {
     // If batch is paused by circuit breaker, resolve the pause promise
     if (batchResumeResolverRef.current) {
       batchResumeResolverRef.current('cancel');
+    }
+    if (leaveRunning) {
+      transferQueue.stopPending();
+      return;
     }
     // The runner has already returned during completion refresh. A native
     // cancellation could arrive after cleanup releases the latch and cancel
@@ -13030,7 +14984,11 @@ const App: React.FC = () => {
   // Tracks consecutive resume attempts per file index to prevent infinite i-- loops
   const batchResumeAttemptsRef = React.useRef({ fileIndex: -1, count: 0 });
 
-  const waitForBatchResume = (currentFileIndex: number): Promise<'resume' | 'cancel'> => {
+  const waitForBatchResume = (currentFileIndex: number, queuedFor: QueuedTarget): Promise<BatchPauseAnswer> => {
+    // Its account left the window meanwhile: the next one is shown no pause.
+    if (queuedFor.account !== undefined && tabsAccountRef.current !== undefined
+      && queuedFor.account !== tabsAccountRef.current) return Promise.resolve('leave');
+
     // Track resume attempts for same file index
     if (batchResumeAttemptsRef.current.fileIndex === currentFileIndex) {
       batchResumeAttemptsRef.current.count++;
@@ -13048,7 +15006,7 @@ const App: React.FC = () => {
 
     setIsBatchPaused(true);
     setBatchPauseReason(t('transfer.circuitBreaker.connectionLost'));
-    return new Promise<'resume' | 'cancel'>((resolve) => {
+    return new Promise<BatchPauseAnswer>((resolve) => {
       batchResumeResolverRef.current = (action) => {
         setIsBatchPaused(false);
         setBatchPauseReason(null);
@@ -13058,8 +15016,21 @@ const App: React.FC = () => {
     });
   };
 
+  /** Settles the rows from `from` on after a pause that does not resume; true
+   *  when it did. Cancelled rows are the user's Stop. Those of an account that
+   *  left the window stay failed in its queue, where it can retry them. */
+  const endPausedBatch = (answer: BatchPauseAnswer, items: { id: string }[], from: number): boolean => {
+    if (answer === 'resume') return false;
+    for (let j = from; j < items.length; j++) {
+      if (answer === 'cancel') transferQueue.cancelTransfer(items[j].id, t('transfer.cancelledByUser'));
+      else transferQueue.failTransfer(items[j].id, t('transfer.queuedForAnotherServer'));
+    }
+    return true;
+  };
+
   // Resume batch after pause: attempt connection verify first
   const resumeBatch = async () => {
+    const paused = batchResumeResolverRef.current;
     const protocol = liveConnectionParams.protocol;
     const isProvider = usesProviderApi(protocol);
 
@@ -13075,22 +15046,33 @@ const App: React.FC = () => {
         notify.error(t('toast.connectionLostTitle'), t('transfer.circuitBreaker.reconnectFailed'));
     }
 
+    // Stopped, or left by its account, while the connection was checked.
+    if (!paused || batchResumeResolverRef.current !== paused) return;
     circuitBreaker.reset();
-    if (batchResumeResolverRef.current) {
-      batchResumeResolverRef.current('resume');
-    }
+    paused('resume');
   };
 
   // Retry all failed items in queue
   const retryAllFailedItems = async () => {
     const stops = stopCountRef.current;
+    const unlocks = unlockCount();
     while (syncRunnerPendingRef.current || syncCancelPendingRef.current) await (syncRunnerPendingRef.current ?? syncCancelPendingRef.current);
     if (stopCountRef.current !== stops) return;
-    const failedIds = transferQueue.retryAllFailed();
+    if (unlockCount() !== unlocks) {
+      notify.error(t('toast.remoteTargetChanged'));
+      return;
+    }
+    const failedIds = transferQueue.retryAllFailed(id => retryCallbacksRef.current.has(id));
     // A Stop during these retries ends them. The flag of a batch stopped
     // before stays set, and would end them before the first.
     for (const id of failedIds) {
       if (stopCountRef.current !== stops) break;
+      if (unlockCount() !== unlocks) {
+        // Locked and unlocked during the retries: this click does not start
+        // the rows still waiting.
+        if (transferQueue.getItemNow(id)?.status === 'pending') transferQueue.failTransfer(id, t('toast.remoteTargetChanged'));
+        continue;
+      }
       const cb = retryCallbacksRef.current.get(id);
       if (cb) await cb();
     }
@@ -13112,7 +15094,7 @@ const App: React.FC = () => {
    * the opposite local panel's current directory. Wired to F5 / F6 and to the
    * "Copy to other panel" / "Move to other panel" context menu items.
    */
-  const transferLocalSelectionAcrossPanels = useCallback(async (mode: 'copy' | 'move', sourceOverride?: 'local' | 'local2', staged?: StagedLocalTransfer) => {
+  const transferLocalSelectionAcrossPanels = useCallback(withTransferGeneration(async (mode: 'copy' | 'move', sourceOverride?: 'local' | 'local2', staged?: StagedLocalTransfer) => {
     // sourceOverride lets the right-click context menu pin which panel
     // owns the selection at the moment the menu was opened, instead of
     // racing with React state updates: showLocalContextMenu does
@@ -13227,8 +15209,9 @@ const App: React.FC = () => {
     // Refresh both panels after the transfer so the source pane drops
     // moved entries and the target pane shows the new ones. Skip the
     // refresh when one side has no current path (panel never opened).
-    if (currentLocalPath) await loadLocalFiles(currentLocalPath);
-    if (currentLocalPath2) await loadLocalFiles2(currentLocalPath2);
+    // A panel moved since the start is reloaded where it is now.
+    if (currentLocalPathRef.current) await loadLocalFiles(currentLocalPathRef.current);
+    if (currentLocalPath2Ref.current) await loadLocalFiles2(currentLocalPath2Ref.current);
     if (ok > 0) {
       // Rich activity-log line: name(s) + sourceDir → targetDir. The
       // previous "1 → /target/path" form was ambiguous about which file
@@ -13247,7 +15230,7 @@ const App: React.FC = () => {
     } else if (skipped > 0) {
       notify.info(t('overwrite.title') || 'File Already Exists', `${skipped} skipped`);
     }
-  }, [activeLocalPanelId, selectedLocalFiles, selectedLocalFiles2, localFiles, localFiles2, sortedLocalFiles, sortedLocalFiles2, currentLocalPath, currentLocalPath2, loadLocalFiles, loadLocalFiles2, notify, t]);
+  }), [activeLocalPanelId, selectedLocalFiles, selectedLocalFiles2, localFiles, localFiles2, sortedLocalFiles, sortedLocalFiles2, currentLocalPath, currentLocalPath2, loadLocalFiles, loadLocalFiles2, notify, t]);
   // Keep the F5/F6 forward ref pointing at the latest closure so the keyboard
   // shortcut handler always invokes the up-to-date implementation.
   React.useEffect(() => {
@@ -13417,32 +15400,37 @@ const App: React.FC = () => {
         && (plan.mode === 'sync' || plan.mode === 'backup' || plan.mode === 'mirror' || plan.mode === 'bisync')
       ) {
         try {
-          const report = await invoke<{
-            status: string;
-            uploaded: number;
-            skipped: number;
-            errors: number;
-            elapsed_ms: number;
-            total_payload_bytes: number;
-            bytes_on_wire: number;
-            savings_ratio: number;
-            error_messages: string[];
-          }>('local_sync_run', {
-            request: {
-              source: plan.source.path,
-              destination: plan.destination.path,
-              exclude: [],
-              no_delta: plan.engine !== 'local-delta',
-              dry_run: false,
-              // CO-1: forward the Plan tab knobs when present so the
-              // Rust planner can apply post-copy verification (and,
-              // in a future slice, parallelism). When absent
-              // (Plan-tab-less invocations) the backend defaults
-              // remain unchanged via #[serde(default)].
-              speed_mode: pendingUnifiedTransferPlan.runtime?.speedMode,
-              verify_policy: pendingUnifiedTransferPlan.runtime?.verifyPolicy,
-            },
-          });
+          // Tracked like the remote sync runners below: while this command is
+          // pending the quit guard refuses, so File > Quit cannot stop a
+          // multi-file panel-to-panel sync halfway.
+          const report = await runTrackedSync(syncRunnerPendingRef, () =>
+            invoke<{
+              status: string;
+              uploaded: number;
+              skipped: number;
+              errors: number;
+              elapsed_ms: number;
+              total_payload_bytes: number;
+              bytes_on_wire: number;
+              savings_ratio: number;
+              error_messages: string[];
+            }>('local_sync_run', {
+              request: {
+                source: plan.source.path,
+                destination: plan.destination.path,
+                exclude: [],
+                no_delta: plan.engine !== 'local-delta',
+                dry_run: false,
+                // CO-1: forward the Plan tab knobs when present so the
+                // Rust planner can apply post-copy verification (and,
+                // in a future slice, parallelism). When absent
+                // (Plan-tab-less invocations) the backend defaults
+                // remain unchanged via #[serde(default)].
+                speed_mode: pendingUnifiedTransferPlan.runtime?.speedMode,
+                verify_policy: pendingUnifiedTransferPlan.runtime?.verifyPolicy,
+              },
+            }),
+          );
           setPendingUnifiedTransferPlan(null);
           if (report.errors > 0) {
             notify.warning(
@@ -13518,8 +15506,10 @@ const App: React.FC = () => {
             if (await uploadFile(entry.path, entry.name, entry.is_dir, entry.size, false, undefined, plan.destination.path, 'notify-stop-on-target', undefined, planDispatch, planEpoch)) ok += 1;
           } catch (e) {
             failed += 1;
+            // Post-execution refusal: uploadFile already wrote this entry's
+            // single failure line before rethrowing, so toast only here.
             if (!stoppedSinceStart()) {
-              notify.error(t('toast.uploadFailed') || 'Upload failed', `${entry.name}: ${String(e)}`);
+              notify.errorToastOnly(t('toast.uploadFailed') || 'Upload failed', `${entry.name}: ${redactCredentialParams(String(e))}`);
             }
             // The plan's target refused this entry, here or in the backend
             // (a stale epoch, as after a reconnect, while the panel still
@@ -13581,8 +15571,10 @@ const App: React.FC = () => {
             if (await downloadFile(entry.path, entry.name, plan.destination.path, entry.is_dir, entry.size, false, 'notify-stop-on-target', undefined, planDispatch, planEpoch)) ok += 1;
           } catch (e) {
             failed += 1;
+            // Post-execution refusal: downloadFile already wrote this entry's
+            // single failure line before rethrowing, so toast only here.
             if (!stoppedSinceStart()) {
-              notify.error(t('toast.downloadFailed') || 'Download failed', `${entry.name}: ${String(e)}`);
+              notify.errorToastOnly(t('toast.downloadFailed') || 'Download failed', `${entry.name}: ${redactCredentialParams(String(e))}`);
             }
             // The plan's target refused this entry, here or in the backend
             // (a stale epoch, as after a reconnect, while the panel still
@@ -13639,6 +15631,8 @@ const App: React.FC = () => {
     // starts one: the Compare and Plan tabs offer it, and Start and Rescan
     // pass true here.
     startScan: boolean = false,
+    // AeroAgent compares the connection of its turn, and no other.
+    guiTarget?: number,
   ) => {
     // Bump the compare token: any recursive scan still in flight from a
     // previous open is now stale and will discard its own result.
@@ -13715,7 +15709,7 @@ const App: React.FC = () => {
               progressId: scanProgressId,
             });
             // Both sides are local: local_info = left, remote_info = right.
-            resolved = adaptFileComparisons(report.differences, true, report.summary, report.modify_window);
+            resolved = adaptFileComparisons(report.differences, true, report.summary, report.modify_window, report.left_out);
           } catch (err) {
             // Stopped from the dialog, which already shows it as stopped.
             if (isCompareCancelled(err)) return;
@@ -13816,7 +15810,25 @@ const App: React.FC = () => {
           compareExcludes: userExcludes,
           compareBackupDir: backupDir,
           protocol: activeUnifiedRemoteProfile?.protocol,
-          activeProfileInitialPath: activeUnifiedRemoteProfile?.initialPath,
+          // The start folder the CLI opens for this profile (`{username}`
+          // filled, a hosted Nextcloud root read as the root), so the Plan
+          // offers a CLI command only where the CLI reaches the same folder.
+          activeProfileInitialPath: activeUnifiedRemoteProfile
+            ? profileStartAndScope({
+              initialPath: activeUnifiedRemoteProfile.initialPath,
+              username: liveConnectionParams.username || '',
+              providerId: activeUnifiedRemoteProfile.providerId,
+              // The server URL and the binding of the saved profile, which
+              // the CLI reads: an old-preset Jianguoyun `/dav` opens the
+              // root unless an encrypted folder is bound.
+              host: endpointSelectorProfiles.find(p => p.id === activeUnifiedRemoteProfile.savedProfileId)?.host
+                ?? liveConnectionParams.server,
+              aeroCryptOverlay: endpointSelectorProfiles.find(p => p.id === activeUnifiedRemoteProfile.savedProfileId)?.aeroCryptOverlay,
+              // The server's saved `dav` answer, which keeps a real `/dav`
+              // folder as written, as the CLI reads it.
+              jianguoyunDavFolder: endpointSelectorProfiles.find(p => p.id === activeUnifiedRemoteProfile.savedProfileId)?.jianguoyunDavFolder,
+            }).start ?? undefined
+            : undefined,
           activeProfileSaved: activeUnifiedRemoteProfile?.saved,
         },
       });
@@ -13840,12 +15852,13 @@ const App: React.FC = () => {
               : {}),
             options: aeroSyncCompareOptions(userExcludes, backupDir),
             progressId: scanProgressId,
+            expectedGuiTarget: guiTarget,
           };
           const report = await invoke<CompareReport>(
             isProviderConn ? 'provider_compare_directories' : 'compare_directories',
             compareArgs,
           );
-          resolved = adaptFileComparisons(report.differences, leftLocal, report.summary, report.modify_window);
+          resolved = adaptFileComparisons(report.differences, leftLocal, report.summary, report.modify_window, report.left_out);
         } catch (err) {
           // Stopped from the dialog, which already shows it as stopped.
           if (isCompareCancelled(err)) return;
@@ -13859,6 +15872,12 @@ const App: React.FC = () => {
             // error and leave Compare with no executable result.
             resolved = compareEntries([], []);
             refused = describeScanIncompleteError(err);
+            notify.error(t('aerosync.title') || 'AeroSync', refused);
+          } else if (isTargetChangedRefusal(err)) {
+            // Another connection than the one asked for: nothing of it was
+            // read, and the rows of the panel are no comparison either.
+            resolved = compareEntries([], []);
+            refused = t('toast.remoteTargetChanged');
             notify.error(t('aerosync.title') || 'AeroSync', refused);
           } else if (isScanIncompleteError(err)) {
             // CLAUDE-AV-B3-13: the backend refused because the local walk did
@@ -13990,6 +16009,10 @@ const App: React.FC = () => {
       && runDirs.local.length === 0
       && !opts.resumeJournal;
     if (nothingToRun) {
+      if (opts.leftOut?.length) {
+        notify.warning(t('aerosync.title'), t('syncPanel.leftOut', { count: opts.leftOut.length }));
+        return;
+      }
       notify.info(
         t('syncPresets.nothingToDo') || 'Nothing to sync',
         t('syncPresets.allSkipped') || 'No actionable entries for this preset.',
@@ -14055,6 +16078,7 @@ const App: React.FC = () => {
       versionedBackup: opts.versionedBackup ?? null,
       transferBudget: opts.transferBudget ?? 0,
       direction: opts.direction,
+      leftOut: opts.leftOut,
       uploadLimitKbps: readLimit('aerosync.bandwidth.upload'),
       downloadLimitKbps: readLimit('aerosync.bandwidth.download'),
       // GAP-9a: Maniac drops the journal and runs a post-sync verify sweep.
@@ -14141,7 +16165,7 @@ const App: React.FC = () => {
             { invoke, deltaStats, resumeJournal: opts.resumeJournal, writeIndex: true,
               remoteTarget: { epoch, assertCurrent: checkTarget, ownerBinding } },
           ));
-          setRemoteSyncResult({ report, localLocal: false });
+          setRemoteSyncResult({ report, localLocal: false, leftOut: opts.leftOut });
           if (!report.cancelled && (report.uploaded > 0 || report.downloaded > 0 || report.deleted > 0)) {
             const refreshController = new AbortController();
             syncRefreshAbortRef.current = refreshController;
@@ -14321,6 +16345,10 @@ const App: React.FC = () => {
       && runDirs.local.length === 0
       && !opts.resumeJournal;
     if (nothingToRun) {
+      if (opts.leftOut?.length) {
+        notify.warning(t('aerosync.title'), t('syncPanel.leftOut', { count: opts.leftOut.length }));
+        return;
+      }
       notify.info(
         t('syncPresets.nothingToDo') || 'Nothing to sync',
         t('syncPresets.allSkipped') || 'No actionable entries for this preset.',
@@ -14358,6 +16386,7 @@ const App: React.FC = () => {
       versionedBackup: opts.versionedBackup ?? null,
       transferBudget: opts.transferBudget ?? 0,
       direction: opts.direction,
+      leftOut: opts.leftOut,
       // Maniac drops the journal and runs a post-sync verify sweep.
       journalEnabled: !opts.maniac,
       postSyncVerification: opts.maniac === true,
@@ -14380,10 +16409,10 @@ const App: React.FC = () => {
           },
           { invoke, resumeJournal: opts.resumeJournal, writeIndex: true },
         ));
-        setRemoteSyncResult({ report, localLocal: true });
+        setRemoteSyncResult({ report, localLocal: true, leftOut: opts.leftOut });
         if (report.uploaded > 0 || report.downloaded > 0 || report.deleted > 0) {
-          await loadLocalFiles(currentLocalPath);
-          await loadLocalFiles2(currentLocalPath2);
+          await loadLocalFiles(currentLocalPathRef.current);
+          await loadLocalFiles2(currentLocalPath2Ref.current);
         }
       } catch (err) {
         notify.error(t('aerosync.title') || 'AeroSync', String(err).includes('SYNC_RESUME_NEEDS_COMPARE')
@@ -14411,11 +16440,12 @@ const App: React.FC = () => {
     // case (via the `isLocalLocal` mode) instead of the flat name-staging
     // dance, which could not address files inside subdirectories.
     if (context.pairKind === 'local-local') {
-      const { files, dirs } = buildMirrorSyncInput(entries, 'left', true);
+      const { files, dirs } = buildMirrorSyncInput(entries, 'left', true, context.compareResult?.entries ?? entries);
       runLocalLocalSync(files, dirs, {
         direction: 'local_to_remote',
         verifyPolicy: 'size_only',
         planBatchGeneration: context.batchGeneration,
+        leftOut: context.compareResult?.leftOut,
         roots: comparedLocalRoots(context),
       });
       return;
@@ -14426,7 +16456,7 @@ const App: React.FC = () => {
     // runner so nested files land in the right subdirs.
     if (context.pairKind === 'local-remote' || context.pairKind === 'remote-local') {
       const leftIsLocal = context.pairKind === 'local-remote';
-      const { files, dirs } = buildMirrorSyncInput(entries, 'left', leftIsLocal);
+      const { files, dirs } = buildMirrorSyncInput(entries, 'left', leftIsLocal, context.compareResult?.entries ?? entries);
       // Source is the left side, so the destination is remote iff left is local.
       runConnectedRemoteSync(files, dirs, {
         direction: leftIsLocal ? 'local_to_remote' : 'remote_to_local',
@@ -14434,6 +16464,7 @@ const App: React.FC = () => {
         verifyPolicy: 'size_only',
         profileId: context.activeProfileId,
         planBatchGeneration: context.batchGeneration,
+        leftOut: context.compareResult?.leftOut,
         requestedConnection,
       });
     }
@@ -14454,11 +16485,12 @@ const App: React.FC = () => {
     // GAP-10 — local-local mirror flowing the other way: source = the right
     // panel, destination = the left.
     if (context.pairKind === 'local-local') {
-      const { files, dirs } = buildMirrorSyncInput(entries, 'right', true);
+      const { files, dirs } = buildMirrorSyncInput(entries, 'right', true, context.compareResult?.entries ?? entries);
       runLocalLocalSync(files, dirs, {
         direction: 'remote_to_local',
         verifyPolicy: 'size_only',
         planBatchGeneration: context.batchGeneration,
+        leftOut: context.compareResult?.leftOut,
         roots: comparedLocalRoots(context),
       });
       return;
@@ -14468,7 +16500,7 @@ const App: React.FC = () => {
     // visual right side, destination = the left side.
     if (context.pairKind === 'local-remote' || context.pairKind === 'remote-local') {
       const leftIsLocal = context.pairKind === 'local-remote';
-      const { files, dirs } = buildMirrorSyncInput(entries, 'right', leftIsLocal);
+      const { files, dirs } = buildMirrorSyncInput(entries, 'right', leftIsLocal, context.compareResult?.entries ?? entries);
       // Source is the right side, so the destination is remote iff left is local.
       runConnectedRemoteSync(files, dirs, {
         direction: leftIsLocal ? 'remote_to_local' : 'local_to_remote',
@@ -14476,6 +16508,7 @@ const App: React.FC = () => {
         verifyPolicy: 'size_only',
         profileId: context.activeProfileId,
         planBatchGeneration: context.batchGeneration,
+        leftOut: context.compareResult?.leftOut,
         requestedConnection,
       });
     }
@@ -14513,6 +16546,7 @@ const App: React.FC = () => {
         retryPolicy: journal.retry_policy,
         versionedBackup: journal.backup_dir ? { dir: journal.backup_dir } : null,
         resumeJournal: journal,
+        leftOut: journal.left_out,
         roots: comparedLocalRoots(context),
       });
       return;
@@ -14526,6 +16560,7 @@ const App: React.FC = () => {
       errorCorrection: journal.ec_enabled ? { enabled: true, pct: journal.ec_pct ?? 0,
         ...(journal.ec_max_file_size != null ? { maxFileSize: journal.ec_max_file_size } : {}) } : null,
       resumeJournal: journal,
+      leftOut: journal.left_out,
       profileId: context.activeProfileId,
       requestedConnection,
     });
@@ -14609,6 +16644,7 @@ const App: React.FC = () => {
         versionedBackup: runtime.versionedBackup,
         maniac: runtime.speedMode === 'maniac',
         planBatchGeneration: context.batchGeneration,
+        leftOut: context.compareResult?.leftOut,
         roots: comparedLocalRoots(context),
       });
       return;
@@ -14646,6 +16682,7 @@ const App: React.FC = () => {
           // P3: thread EC (only populated for backup preset from Plan tab)
           errorCorrection: runtime.errorCorrection,
           planBatchGeneration: context.batchGeneration,
+          leftOut: context.compareResult?.leftOut,
           requestedConnection,
         });
       };
@@ -14700,7 +16737,7 @@ const App: React.FC = () => {
     // after it. `runFileBatch` resets `batchCancelledRef` when it starts, so
     // the Stop count taken here is what tells.
     const stops = stopCountRef.current;
-    const pasteStopped = () => stopCountRef.current !== stops;
+    const pasteStopped = () => stopCountRef.current !== stops || quitPendingRef.current;
     // The paste's own scope: each native delete of a cut source carries it,
     // so the Cancel of the toast a folder delete shows stops the delete in
     // flight and starts none after it (L2).
@@ -14807,13 +16844,16 @@ const App: React.FC = () => {
             : await uploadFile(file.path, file.name, file.is_dir, undefined, false, undefined, targetDir, 'throw', undefined, onPasteDispatch, expectedGuiTarget);
           if (ok) landed.push(file);
         } catch (e) {
+          // Post-execution failures: uploadFile/downloadFile already wrote
+          // this file's single failure line (and rethrew), so toast only
+          // here, a notify.error would add a second Activity Log entry.
           if (e instanceof QueuedTargetChangedError || isTargetChangedRefusal(e)) {
             retargetNotified = true;
-            notify.error(t('contextMenu.paste'), t('transfer.pasteFromAnotherServer'));
+            notify.errorToastOnly(t('contextMenu.paste'), t('transfer.pasteFromAnotherServer'));
             break;
           }
           if (!pasteStopped()) {
-            notify.error(t(sourceIsRemote ? 'toast.downloadFailed' : 'toast.uploadFailed'), `${file.name}: ${String(e)}`);
+            notify.errorToastOnly(t(sourceIsRemote ? 'toast.downloadFailed' : 'toast.uploadFailed'), `${file.name}: ${redactCredentialParams(String(e))}`);
           }
         }
       }
@@ -14885,9 +16925,17 @@ const App: React.FC = () => {
         const protocol = liveConnectionParams.protocol;
         const useProvider = usesProviderApi(protocol);
         const isAeroVaultOverlay = targetIsRemote && !!aeroVaultSessionRef.current?.sessionId;
+        // Local cut/paste can fall back to cross-device copy-then-delete, so
+        // count it as an in-flight transfer for File > Quit (outside-diff
+        // review 6210811819).
+        const renameLocalPasted = withTransferGeneration(async (from: string, to: string) => {
+          // Safe-fail instead of silently overwriting a same-named file in
+          // the target directory (irreversible, no trash). (audit C-F01)
+          await invoke('rename_local_file', { from, to, overwrite: false });
+        });
 
         for (const file of files) {
-          // This gesture's Stop starts no further move (K4 twin).
+          // This gesture's Stop or Quit starts no further move (K4 twin, 7AWzYf).
           if (pasteStopped()) break;
           if (targetIsRemote && pasteRetargeted()) break;
           const sep = targetIsRemote ? '/' : (targetDir.includes('\\') ? '\\' : '/');
@@ -14906,9 +16954,7 @@ const App: React.FC = () => {
                 await invoke('rename_remote_file', { from: file.path, to: destPath, expectedGuiTarget });
               }
             } else {
-              // Safe-fail instead of silently overwriting a same-named file in
-              // the target directory (irreversible, no trash). (audit C-F01)
-              await invoke('rename_local_file', { from: file.path, to: destPath, overwrite: false });
+              await renameLocalPasted(file.path, destPath);
             }
             moveFinished.add(file.path);
           } catch (e) {
@@ -14927,7 +16973,14 @@ const App: React.FC = () => {
         // Copy files within same panel
         if (!targetIsRemote) {
           // Local copy: a Stop raised during this paste starts no further
-          // copy (the one in flight runs to its end) (K4).
+          // copy (the one in flight runs to its end) (K4). Each clipboard
+          // copy counts as an in-flight transfer while it runs, so File >
+          // Quit refuses mid-copy instead of exiting mid-write.
+          const copyPasted = withTransferGeneration(async (from: string, to: string, overwrite?: boolean) => {
+            // Safe-fail instead of silently overwriting an existing file in
+            // the target directory. (audit C-F01)
+            await invoke('copy_local_file', { from, to, ...(overwrite === undefined ? {} : { overwrite }) });
+          });
           for (const file of files) {
             if (pasteStopped()) break;
             const sep = targetDir.includes('\\') ? '\\' : '/';
@@ -14939,15 +16992,13 @@ const App: React.FC = () => {
               const copyName = `${baseName} (copy)${ext}`;
               const copyDest = `${targetDir}${targetDir.endsWith(sep) ? '' : sep}${copyName}`;
               try {
-                await invoke('copy_local_file', { from: file.path, to: copyDest });
+                await copyPasted(file.path, copyDest);
               } catch (e) {
                 notify.error(t('toast.copyFailed'), `${file.name}: ${String(e)}`);
               }
             } else {
               try {
-                // Safe-fail instead of silently overwriting an existing file in
-                // the target directory. (audit C-F01)
-                await invoke('copy_local_file', { from: file.path, to: destPath, overwrite: false });
+                await copyPasted(file.path, destPath, false);
               } catch (e) {
                 notify.error(t('toast.copyFailed'), `${file.name}: ${String(e)}`);
               }
@@ -14978,28 +17029,68 @@ const App: React.FC = () => {
                 return `${targetDir}${targetDir.endsWith('/') ? '' : '/'}${baseName} (copy)${ext}`;
               })()
               : destPath;
+            // A copy whose start event arrived has its Activity Log entry,
+            // which its terminal event closes. A vault copy, a copy refused
+            // before it started, or one whose answer came before its start
+            // event has none: the paste writes it here, file by file, so a
+            // later file that fails or a Stop loses no outcome. The toasts
+            // write no entry of their own.
+            let copyLogged = false;
+            const logCopy = (title: string, detail: string, status: 'success' | 'error' | 'cancelled') => {
+              if (!copyLogged) humanLog.log('INFO', `${title}: ${detail}`, status);
+            };
             try {
               if (isAeroVaultOverlay) {
-                await invoke<string>('aerovault_overlay_copy_entry', {
-                  sessionId: aeroVaultSessionRef.current?.sessionId,
-                  fromPath: from,
-                  toPath: finalDest,
+                // Hold the overlay session for the whole call: a file that takes longer
+                // than the idle timeout must not lose its session to the sweeper.
+                const overlaySessionId = aeroVaultSessionRef.current?.sessionId ?? '';
+                const copied = await withOverlayBusyLock(overlaySessionId, async () => {
+                  // A Stop or a retarget that came while the hold was acquired
+                  // starts no copy; the hold is still released.
+                  if (pasteStopped() || pasteRetargeted()) return false;
+                  await invoke<string>('aerovault_overlay_copy_entry', {
+                    sessionId: overlaySessionId,
+                    fromPath: from,
+                    toPath: finalDest,
+                  });
+                  return true;
                 });
+                if (!copied) {
+                  anyFailed = true;
+                  break;
+                }
               } else {
-                await invoke('provider_server_copy', {
-                  from: serverCopySource(from, !!file.is_dir, liveConnectionParams.protocol, isCryptOverlayActive()),
-                  to: finalDest,
-                  expectedGuiTarget,
-                });
+                // The backend gives each copy its own Stop flag, which the
+                // global Stop raises: no shared flag is reset here (#1633).
+                const transferId = `server-copy-${crypto.randomUUID()}`;
+                try {
+                  await invoke('provider_server_copy', {
+                    from: serverCopySource(from, !!file.is_dir, liveConnectionParams.protocol, isCryptOverlayActive()),
+                    to: finalDest,
+                    expectedGuiTarget,
+                    transferId,
+                  });
+                } finally {
+                  copyLogged = takeServerCopyLogOwner(transferId);
+                }
               }
+              logCopy(t('toast.copyCompleted'), `${from} -> ${finalDest}`, 'success');
             } catch (e) {
-              notify.error(t('toast.copyFailed'), `${file.name}: ${String(e)}`);
+              // A Stop ends the copy with a message that says how much was
+              // copied and that the source is unchanged: not a failure. The
+              // error itself says so; a Stop pressed during another failure
+              // leaves that failure a failure.
+              const stopped = isServerCopyStoppedError(e);
+              const title = t(stopped ? 'toast.copyStopped' : 'toast.copyFailed');
+              const detail = sanitizeTransferErrorText(`${file.name}: ${redactCredentialParams(String(e))}`);
+              logCopy(title, detail, stopped ? 'cancelled' : 'error');
+              (stopped ? notify.warningToastOnly : notify.errorToastOnly)(title, detail);
               anyFailed = true;
               if (isTargetChangedRefusal(e)) { retargetNotified = true; break; }
             }
           }
           if (!anyFailed && files.length > 0) {
-            notify.info(t('toast.copyCompleted'), files.length === 1 ? files[0].name : t('browser.fileCount', { count: files.length }));
+            notify.infoToastOnly(t('toast.copyCompleted'), files.length === 1 ? files[0].name : t('browser.fileCount', { count: files.length }));
           }
           if (!retargetNotified && expectedGuiTarget !== undefined) loadRemoteFiles(undefined, true, undefined, { epoch: expectedGuiTarget, check: onPasteTarget });
         }
@@ -15253,7 +17344,7 @@ const App: React.FC = () => {
       filename: entry.display_name,
       size: entry.size,
       is_folder: false,
-    });
+    }, queuedTarget);
 
     // OpenDrive and 4shared make a new upload public unless told otherwise;
     // the single-file path sets it private, and so does the batch.
@@ -15314,6 +17405,13 @@ const App: React.FC = () => {
       // The batch id is ours, so each row is registered against its per-file
       // event id (`<batchId>-<index>`) before anything starts.
       const batchId = `${isDownload ? 'dl' : 'ul'}-files-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      // A download batch's start event names it "N files" (the backend's
+      // display name for the entry count) and carries the first entry's
+      // remote folder as its path: register the local destination under
+      // that label, so the start binds it and a child's file_error maps its
+      // remote path onto the local one (useTransferEvents.ts).
+      const batchLabel = `${batchEntries.length} file${batchEntries.length === 1 ? '' : 's'}`;
+      if (isDownload) pushPendingFileEntry(pendingFileTargetPaths.current, batchLabel, targetDir);
       if (isProvider) registerFileBatchRows(batchId, queueIds);
       const params = {
         expected_gui_target: attempt.epoch,
@@ -15374,11 +17472,17 @@ const App: React.FC = () => {
         // forbids, a locked crypt store): no file event will ever settle these
         // queue rows, so settle them here instead of leaving them pending.
         result.failed += batchEntries.length;
-        for (const id of queueIds) transferQueue.failTransfer(id, String(error));
+        for (const id of queueIds) transferQueue.failTransfer(id, redactCredentialParams(String(error)));
         if (!batchCancelledRef.current) {
-          notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+          notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), redactCredentialParams(String(error)));
         }
-      } finally { releaseCompletion(); }
+      } finally {
+        releaseCompletion();
+        // The batch start consumes the label entry; this removes it only
+        // when no start ever arrived (equality guard keeps a concurrent
+        // same-count batch's entry intact).
+        if (isDownload) removePendingFileEntry(pendingFileTargetPaths.current, batchLabel, targetDir);
+      }
       return landedIds;
     });
 
@@ -15461,7 +17565,7 @@ const App: React.FC = () => {
     });
 
     const enqueue = (list: Entry[], staged: boolean) => list.map(entry => {
-      const id = transferQueue.addItem(entry.display_name, entry.remote_path, entry.size, direction, staged ? { staged: true } : undefined);
+      const id = transferQueue.addItem(entry.display_name, entry.remote_path, entry.size, direction, { staged, account: queuedTarget.account });
       describe(id, entry);
       return id;
     });
@@ -15474,11 +17578,20 @@ const App: React.FC = () => {
     const statusOf = (id: string) => queueItemsRef.current.find(q => q.id === id)?.status;
     const batchIds = enqueue(entries, staged);
     const singleIds = enqueue(singles, staged);
+    // A Retry pressed while its file was being sent waits for that: an unlock
+    // meanwhile ends it.
+    const unlockEnds = {
+      gesture: () => {
+        const unlocks = unlockCount();
+        return () => unlockCount() === unlocks;
+      },
+      expired: (id: string) => transferQueue.failTransfer(id, t('toast.remoteTargetChanged')),
+    };
     const batchDispatcher = createFileBatchDispatcher({
-      ids: batchIds, entries, run: launchBatch, statusOf, firstStartRunsAll: staged,
+      ids: batchIds, entries, run: launchBatch, statusOf, firstStartRunsAll: staged, ...unlockEnds,
     });
     const singleDispatcher = createFileBatchDispatcher({
-      ids: singleIds, entries: singles, run: runSingles, statusOf, firstStartRunsAll: staged,
+      ids: singleIds, entries: singles, run: runSingles, statusOf, firstStartRunsAll: staged, ...unlockEnds,
     });
     // A Start of staged rows or a Retry clears a Stop left from an earlier
     // transfer when the user acts; a Stop during this run still holds.
@@ -15554,20 +17667,45 @@ const App: React.FC = () => {
               repo_matches?: boolean;
               unpushed_count?: number;
               branch?: string;
+              push_branch?: string | null;
+              push_matches_upload_branch?: boolean;
+              expected_repo?: string;
+              expected_source_oid?: string | null;
             }>('github_check_local_sync', { localPath: panel.currentPath });
-            if (syncStatus.is_local_repo && syncStatus.repo_matches && (syncStatus.unpushed_count || 0) > 0) {
+            if (
+              syncStatus.is_local_repo &&
+              syncStatus.repo_matches &&
+              (syncStatus.unpushed_count || 0) > 0
+            ) {
+              // The warning (Continue / Cancel) shows whenever local commits are
+              // missing from the connected branch; Push First only when the push
+              // is bound to that branch, repository and commit.
+              const confirmedBranch =
+                syncStatus.push_matches_upload_branch === true &&
+                syncStatus.push_branch &&
+                syncStatus.push_branch === syncStatus.branch &&
+                syncStatus.expected_repo &&
+                syncStatus.expected_source_oid
+                  ? syncStatus.push_branch
+                  : null;
               const action = await new Promise<'push' | 'continue' | 'cancel'>((resolve) => {
                 setGitHubSyncWarning({
                   unpushedCount: syncStatus.unpushed_count!,
-                  branch: syncStatus.branch || 'main',
+                  branch: confirmedBranch ?? syncStatus.branch ?? '',
+                  canPushFirst: confirmedBranch !== null,
                   resolve,
                 });
               });
               setGitHubSyncWarning(null);
               if (action === 'cancel') return;
-              if (action === 'push') {
+              if (action === 'push' && confirmedBranch !== null) {
                 try {
-                  await invoke('github_push_local', { localPath: panel.currentPath });
+                  await invoke('github_push_local', {
+                    localPath: panel.currentPath,
+                    expectedRepo: syncStatus.expected_repo,
+                    expectedBranch: confirmedBranch,
+                    expectedSourceOid: syncStatus.expected_source_oid,
+                  });
                   notify.success('Local commits pushed to GitHub');
                 } catch (e) {
                   notify.error('Push failed', String(e));
@@ -15657,7 +17795,7 @@ const App: React.FC = () => {
         const queueItems = filesToUpload.map(({ path: filePath, file }) => {
           const fileName = filePath.split(/[/\\]/).pop() || filePath;
           const size = file?.size || 0;
-          const id = transferQueue.addItem(fileName, filePath, size, 'upload', stagedUploadMode ? { staged: true } : undefined);
+          const id = transferQueue.addItem(fileName, filePath, size, 'upload', { staged: stagedUploadMode, account: queuedTarget.account });
           const remoteFull = joinRemotePath(frozenUploadRemoteDir, fileName);
           recordQueueDescriptor(id, {
             direction: 'upload',
@@ -15667,13 +17805,17 @@ const App: React.FC = () => {
             filename: fileName,
             size,
             is_folder: !!file?.is_dir,
-          });
+          }, queuedTarget);
           registerTransferCallback(id, boundToQueuedServer(queuedTarget, id, async () => {
             // A Start or Retry is the user's own gesture: its Stop count, not the batch's.
             const onRowDispatch = dispatchGuardForGesture(onQueuedTarget, stopCountRef);
             transferQueue.startTransfer(id);
+            // Set only once uploadFile is entered: an error before that
+            // (native-cancel rearm) has no log line of its own.
+            let enteredTransfer = false;
             try {
               const rowEpoch = await rearmNativeCancelForRow(onRowDispatch);
+              enteredTransfer = true;
               await uploadFile(filePath, fileName, file?.is_dir || false, file?.size || undefined, false, batchCommitMessage, remoteDir, 'throw', undefined, onRowDispatch, rowEpoch);
               transferQueue.completeTransfer(id);
             } catch (error) {
@@ -15684,7 +17826,15 @@ const App: React.FC = () => {
                 transferQueue.cancelTransfer(id, t('transfer.cancelledByUser'));
               } else {
                 transferQueue.failTransfer(id, String(error));
-                notify.error(t('toast.uploadFailed'), String(error));
+                if (!enteredTransfer) {
+                  // Pre-transfer failure: write the one error entry here.
+                  const preReason = formatTransferErrorReason(error, t);
+                  const preTarget = joinRemotePath(remoteDir, fileName);
+                  humanLog.logRaw(preReason ? 'activity.upload_error_reason' : 'activity.upload_error', 'ERROR',
+                    preReason ? { filename: preTarget, reason: preReason } : { filename: preTarget }, 'error');
+                }
+                // The failure line is already in the Activity Log: toast only.
+                notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
               }
             }
           }));
@@ -15705,7 +17855,7 @@ const App: React.FC = () => {
         catch (error) { for (const item of queueItems) transferQueue.failTransfer(item.id, String(error)); return; }
 
         // GitHub atomic batch upload: commit all non-dir files in a single commit
-        if (isGitHubRepoMode && batchCommitMessage && queueItems.filter(i => !i.file.is_dir).length >= 1) {
+        if (isGitHubRepoMode && batchCommitMessage && !inOpenCryptFolder(remoteDir) && queueItems.filter(i => !i.file.is_dir).length >= 1) {
           const nonDirItems = queueItems.filter(i => !i.file.is_dir);
           const totalSize = nonDirItems.reduce((sum, i) => sum + (i.file.size || 0), 0);
           const MAX_BATCH_SIZE = 50 * 1024 * 1024; // 50 MB GraphQL limit
@@ -15791,7 +17941,8 @@ const App: React.FC = () => {
                 transferQueue.completeTransfer(item.id);
               } catch (error) {
                 transferQueue.failTransfer(item.id, String(error));
-                if (!batchCancelledRef.current) notify.error(t('toast.uploadFailed'), String(error));
+                // uploadFile already wrote the one failure line: toast only.
+                if (!batchCancelledRef.current) notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
               }
             }
             resetOverwriteSettings();
@@ -15812,6 +17963,7 @@ const App: React.FC = () => {
           if (failQueuedRestIfRetargeted(queuedTarget, queueItems, i)) break;
           const item = queueItems[i];
           const remainingInQueue = queueItems.length - i - 1;
+          let resume = false;
 
           if (item.file.is_dir) {
             // Folder: show FolderOverwriteDialog in 'ask' mode
@@ -15854,6 +18006,7 @@ const App: React.FC = () => {
               continue;
             }
 
+            resume = overwriteResult.action === 'resume';
             // Use renamed target if rename was chosen
             if (overwriteResult.newName) {
               item.fileName = overwriteResult.newName;
@@ -15883,25 +18036,13 @@ const App: React.FC = () => {
             if (errorKind && RECONNECT_ERROR_KINDS.has(errorKind)) {
               const reconnected = await attemptBatchReconnect();
               if (!reconnected) {
-                const decision = await waitForBatchResume(i);
-                if (decision === 'cancel') {
-                  for (let j = i; j < queueItems.length; j++) {
-                    transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-                  }
-                  break;
-                }
+                if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
                 i--;
                 continue;
               }
             } else {
               // Non-network consecutive errors (rate_limit, unknown): pause and wait
-              const decision = await waitForBatchResume(i);
-              if (decision === 'cancel') {
-                for (let j = i; j < queueItems.length; j++) {
-                  transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-                }
-                break;
-              }
+              if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
               circuitBreaker.reset();
               i--;
               continue;
@@ -15923,7 +18064,7 @@ const App: React.FC = () => {
               transferQueue.startTransfer(item.id);
             }
             try {
-              await uploadFile(item.filePath, item.fileName, item.file?.is_dir || false, item.file?.size || undefined, true, batchCommitMessage, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget);
+              await uploadFile(item.filePath, item.fileName, item.file?.is_dir || false, item.file?.size || undefined, true, batchCommitMessage, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget, resume);
               if (attempt > 0) transferQueue.retryItem(item.id);
               transferQueue.completeTransfer(item.id);
               circuitBreaker.recordSuccess();
@@ -15939,7 +18080,8 @@ const App: React.FC = () => {
               const result = error instanceof FolderTransferFailedError || error instanceof QueuedTargetChangedError ? null : await circuitBreaker.recordFailure(String(error));
               if (!result || result.isFatal || !result.retryable || result.shouldPause || attempt >= maxUploadRetries) {
                 transferQueue.failTransfer(item.id, String(error));
-                notify.error(t('toast.uploadFailed'), String(error));
+                // uploadFile already wrote the one failure line: toast only.
+                notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
                 break;
               }
             }
@@ -15974,13 +18116,20 @@ const App: React.FC = () => {
 
     if (files.length > 0) {
       // Issue #591: several picked files go out as one parallel batch.
-      const picked = files.map(filePath => ({
-        name: filePath.replace(/^.*[\\\/]/, ''),
-        sourcePath: filePath,
-        size: 0, // unknown here; the backend reads it from the disk
-        modified: null,
-        is_dir: false,
+      // The size and date a panel row would carry: without them the overwrite
+      // check cannot tell a partial (Resume) nor compare the two files. A file
+      // that cannot be read is left to its own upload to report.
+      const picked = await Promise.all(files.map(async filePath => {
+        const props = await invoke<{ size: number; modified: string | null }>('get_file_properties', { path: filePath }).catch(() => null);
+        return {
+          name: filePath.replace(/^.*[\\\/]/, ''),
+          sourcePath: filePath,
+          size: props?.size ?? 0,
+          modified: props?.modified ?? null,
+          is_dir: false,
+        };
       }));
+      if (stopCountRef.current !== stops) return;
       const { batch: pickedBatch } = splitForFileBatch(picked, fileBatchSessionFlags('upload'));
       if (pickedBatch.length > 0) {
         resetOverwriteSettings();
@@ -16016,7 +18165,7 @@ const App: React.FC = () => {
       const frozenDialogRemoteDir = remoteDir;
       const queueItems = files.map(filePath => {
         const fileName = filePath.replace(/^.*[\\\/]/, '');
-        const id = transferQueue.addItem(fileName, filePath, 0, 'upload', stagedDialogMode ? { staged: true } : undefined);
+        const id = transferQueue.addItem(fileName, filePath, 0, 'upload', { staged: stagedDialogMode, account: queuedTarget.account });
         recordQueueDescriptor(id, {
           direction: 'upload',
           local_path: filePath,
@@ -16025,13 +18174,17 @@ const App: React.FC = () => {
           filename: fileName,
           size: 0,
           is_folder: false,
-        });
+        }, queuedTarget);
         registerTransferCallback(id, boundToQueuedServer(queuedTarget, id, async () => {
           // A Start or Retry is the user's own gesture: its Stop count, not the batch's.
           const onRowDispatch = dispatchGuardForGesture(onQueuedTarget, stopCountRef);
           transferQueue.startTransfer(id);
+          // Set only once uploadFile is entered: an error before that
+          // (native-cancel rearm) has no log line of its own.
+          let enteredTransfer = false;
           try {
             const rowEpoch = await rearmNativeCancelForRow(onRowDispatch);
+            enteredTransfer = true;
             await uploadFile(filePath, fileName, false, undefined, true, undefined, remoteDir, 'throw', undefined, onRowDispatch, rowEpoch);
             transferQueue.completeTransfer(id);
           } catch (error) {
@@ -16042,7 +18195,15 @@ const App: React.FC = () => {
               transferQueue.cancelTransfer(id, t('transfer.cancelledByUser'));
             } else {
               transferQueue.failTransfer(id, String(error));
-              notify.error(t('toast.uploadFailed'), String(error));
+              if (!enteredTransfer) {
+                // Pre-transfer failure: write the one error entry here.
+                const preReason = formatTransferErrorReason(error, t);
+                const preTarget = joinRemotePath(remoteDir, fileName);
+                humanLog.logRaw(preReason ? 'activity.upload_error_reason' : 'activity.upload_error', 'ERROR',
+                  preReason ? { filename: preTarget, reason: preReason } : { filename: preTarget }, 'error');
+              }
+              // The failure line is already in the Activity Log: toast only.
+              notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
             }
           }
         }));
@@ -16061,8 +18222,8 @@ const App: React.FC = () => {
         // Check for overwrite
         const overwriteResult = await checkOverwrite(
           item.fileName,
-          0, // Size unknown from dialog
-          undefined, // Modified unknown from dialog
+          picked[i].size,
+          picked[i].modified ? new Date(picked[i].modified!) : undefined,
           false, // sourceIsRemote = false for upload
           remainingInQueue,
           destinationFiles,
@@ -16109,25 +18270,13 @@ const App: React.FC = () => {
           if (errorKind && RECONNECT_ERROR_KINDS.has(errorKind)) {
             const reconnected = await attemptBatchReconnect();
             if (!reconnected) {
-              const decision = await waitForBatchResume(i);
-              if (decision === 'cancel') {
-                for (let j = i; j < queueItems.length; j++) {
-                  transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-                }
-                break;
-              }
+              if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
               i--;
               continue;
             }
           } else {
             // Non-network consecutive errors (rate_limit, unknown): pause and wait
-            const decision = await waitForBatchResume(i);
-            if (decision === 'cancel') {
-              for (let j = i; j < queueItems.length; j++) {
-                transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-              }
-              break;
-            }
+            if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
             circuitBreaker.reset();
             i--;
             continue;
@@ -16149,7 +18298,7 @@ const App: React.FC = () => {
             transferQueue.startTransfer(item.id);
           }
           try {
-            await uploadFile(item.filePath, item.fileName, false, undefined, true, undefined, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget);
+            await uploadFile(item.filePath, item.fileName, false, undefined, true, undefined, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget, overwriteResult.action === 'resume');
             if (attempt > 0) transferQueue.retryItem(item.id);
             transferQueue.completeTransfer(item.id);
             circuitBreaker.recordSuccess();
@@ -16164,7 +18313,8 @@ const App: React.FC = () => {
             const result = error instanceof QueuedTargetChangedError ? null : await circuitBreaker.recordFailure(String(error));
             if (!result || result.isFatal || !result.retryable || result.shouldPause || attempt >= maxUploadRetries) {
               transferQueue.failTransfer(item.id, String(error));
-              notify.error(t('toast.uploadFailed'), String(error));
+              // uploadFile already wrote the one failure line: toast only.
+              notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
               break;
             }
           }
@@ -16260,7 +18410,7 @@ const App: React.FC = () => {
         sessions.find(s => s.id === activeSessionId)?.savedServerId ?? null;
       if (stopCountRef.current !== stops) return;
       const queueItems = filesToDownload.map(file => {
-        const id = transferQueue.addItem(file.name, file.path, file.size || 0, 'download', stagedDownloadMode ? { staged: true } : undefined);
+        const id = transferQueue.addItem(file.name, file.path, file.size || 0, 'download', { staged: stagedDownloadMode, account: queuedTarget.account });
         recordQueueDescriptor(id, {
           direction: 'download',
           local_path: remoteDownloadTarget(frozenLocalPath, file.name),
@@ -16269,13 +18419,17 @@ const App: React.FC = () => {
           filename: file.name,
           size: file.size || 0,
           is_folder: !!file.is_dir,
-        });
+        }, queuedTarget);
         registerTransferCallback(id, boundToQueuedServer(queuedTarget, id, async () => {
           // A Start or Retry is the user's own gesture: its Stop count, not the batch's.
           const onRowDispatch = dispatchGuardForGesture(onQueuedTarget, stopCountRef);
           transferQueue.startTransfer(id);
+          // Set only once downloadFile is entered: an error before that
+          // (native-cancel rearm) has no log line of its own.
+          let enteredTransfer = false;
           try {
             const rowEpoch = await rearmNativeCancelForRow(onRowDispatch);
+            enteredTransfer = true;
             await downloadFile(file.path, file.name, frozenLocalPath, file.is_dir, file.size || undefined, false, 'throw', undefined, onRowDispatch, rowEpoch);
             transferQueue.completeTransfer(id);
           } catch (error) {
@@ -16286,7 +18440,15 @@ const App: React.FC = () => {
               transferQueue.cancelTransfer(id, t('transfer.cancelledByUser'));
             } else {
               transferQueue.failTransfer(id, String(error));
-              notify.error(t('toast.downloadFailed'), String(error));
+              if (!enteredTransfer) {
+                // Pre-transfer failure: write the one error entry here.
+                const preReason = formatTransferErrorReason(error, t);
+                const preTarget = remoteDownloadTarget(frozenLocalPath, file.name);
+                humanLog.logRaw(preReason ? 'activity.download_error_reason' : 'activity.download_error', 'ERROR',
+                  preReason ? { filename: preTarget, reason: preReason } : { filename: preTarget }, 'error');
+              }
+              // The failure line is already in the Activity Log: toast only.
+              notify.errorToastOnly(t('toast.downloadFailed'), redactCredentialParams(String(error)));
             }
           }
         }));
@@ -16390,25 +18552,13 @@ const App: React.FC = () => {
           if (errorKind && RECONNECT_ERROR_KINDS.has(errorKind)) {
             const reconnected = await attemptBatchReconnect();
             if (!reconnected) {
-              const decision = await waitForBatchResume(i);
-              if (decision === 'cancel') {
-                for (let j = i; j < queueItems.length; j++) {
-                  transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-                }
-                break;
-              }
+              if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
               i--;
               continue;
             }
           } else {
             // Non-network consecutive errors (rate_limit, unknown): pause and wait
-            const decision = await waitForBatchResume(i);
-            if (decision === 'cancel') {
-              for (let j = i; j < queueItems.length; j++) {
-                transferQueue.cancelTransfer(queueItems[j].id, t('transfer.cancelledByUser'));
-              }
-              break;
-            }
+            if (endPausedBatch(await waitForBatchResume(i, queuedTarget), queueItems, i)) break;
             circuitBreaker.reset();
             i--;
             continue;
@@ -16446,7 +18596,8 @@ const App: React.FC = () => {
             const result = error instanceof FolderTransferFailedError || error instanceof QueuedTargetChangedError ? null : await circuitBreaker.recordFailure(String(error));
             if (!result || result.isFatal || !result.retryable || result.shouldPause || attempt >= circuitBreaker.config.maxRetriesPerFile) {
               transferQueue.failTransfer(item.id, String(error));
-              notify.error(t('toast.downloadFailed'), String(error));
+              // downloadFile already wrote the one failure line: toast only.
+              notify.errorToastOnly(t('toast.downloadFailed'), redactCredentialParams(String(error)));
               break;
             }
           }
@@ -16593,7 +18744,7 @@ const App: React.FC = () => {
         } catch (err) {
           notify.error(t('toast.deleteFail'), String(err));
         }
-      } else if (isGitHubRepoMode && batchCommitMessage) {
+      } else if (isGitHubRepoMode && batchCommitMessage && !inOpenCryptFolder(currentRemotePath)) {
         const resolvedFiles = names
           .map(name => remoteFiles.find(f => f.name === name))
           .filter(Boolean) as RemoteFile[];
@@ -17364,7 +19515,7 @@ const App: React.FC = () => {
       {
         label: t('contextMenu.properties'), icon: <Info size={14} />, action: () => openRemoteProperties('general')
       },
-      { actionId: 'delete', label: ['zohoworkdrive', 'opendrive', 'jottacloud'].includes(currentProtocol || '') ? t('contextMenu.moveToTrash') : (currentProtocol === 'github' || currentProtocol === 'gitlab') ? t('github.deleteCommit') : t('contextMenu.delete'), icon: currentProtocol === 'github' ? <Github size={14} className="text-red-500" /> : currentProtocol === 'gitlab' ? <GitLabLogo size={14} /> : <Trash2 size={14} />, action: () => deleteMultipleRemoteFiles(filesToUse), danger: true, divider: !['jottacloud', 'mega', 'googledrive', 'box', 'dropbox', 'onedrive', 'zohoworkdrive', 'opendrive'].includes(currentProtocol || '') },
+      { actionId: 'delete', label: ['zohoworkdrive', 'opendrive', 'jottacloud', 'dosya'].includes(currentProtocol || '') ? t('contextMenu.moveToTrash') : (currentProtocol === 'github' || currentProtocol === 'gitlab') ? t('github.deleteCommit') : t('contextMenu.delete'), icon: currentProtocol === 'github' ? <Github size={14} className="text-red-500" /> : currentProtocol === 'gitlab' ? <GitLabLogo size={14} /> : <Trash2 size={14} />, action: () => deleteMultipleRemoteFiles(filesToUse), danger: true, divider: !['jottacloud', 'mega', 'googledrive', 'box', 'dropbox', 'onedrive', 'zohoworkdrive', 'opendrive', 'dosya'].includes(currentProtocol || '') },
       // Jottacloud: Delete now does soft-delete (Trash mountpoint) via the trait,
       // so the separate "Move to Trash" item was a second button doing exactly
       // the same call; the entry above carries the honest label instead (#397).
@@ -17649,16 +19800,16 @@ const App: React.FC = () => {
         },
         disabled: currentProtocol === 'immich',
       },
-      ...((aeroVaultOverlaySession?.sessionId || (currentProtocol && SERVER_COPY_PROVIDERS.includes(currentProtocol))) ? [{
+      {
         label: t('contextMenu.copy') || 'Copy', icon: <Copy size={14} />, action: () => {
           const selectedFiles = remoteFiles.filter(f => selection.has(f.name)).map(f => ({ name: f.name, path: f.path, is_dir: f.is_dir }));
           clipboardCopy(selectedFiles, true, currentRemotePath);
         }
-      }] : []),
+      },
       {
         label: t('contextMenu.paste') || 'Paste', icon: <ClipboardPaste size={14} />,
         action: () => clipboardPaste(true, currentRemotePath),
-        disabled: !hasClipboard || (fileClipboardRef.current?.isRemote && fileClipboardRef.current?.operation === 'copy' && !aeroVaultOverlaySession?.sessionId && currentProtocol && !SERVER_COPY_PROVIDERS.includes(currentProtocol)),
+        disabled: !canPasteRemote(),
         divider: true,
       },
       { label: t('contextMenu.copyPath'), icon: <Copy size={14} />, action: () => { copyText(file.path).then(() => notify.success(t('contextMenu.pathCopied')), () => notify.error(t('toast.copyFailed'))); } },
@@ -17735,7 +19886,9 @@ const App: React.FC = () => {
     }
 
     // Add native Share Link for providers that support it (OAuth + S3 pre-signed URLs + MEGA)
-    const hasNativeShareLink = currentProtocol && supportsNativeShareLink(currentProtocol);
+    const hasNativeShareLink = currentProtocol && supportsNativeShareLink(currentProtocol)
+      && (currentProtocol !== 's3' || s3OffersShareLinks(liveConnectionParams.providerId, liveConnectionParams.server, liveConnectionParams.options?.endpoint))
+      && (!file.is_dir || sharesFoldersByLink(currentProtocol));
     if (hasNativeShareLink) {
       // Resolve share link icon from provider logo map (supports S3/WebDAV sub-providers)
       const shareProviderId = liveConnectionParams.providerId;
@@ -17773,7 +19926,7 @@ const App: React.FC = () => {
                 checkMenuTarget();
                 setRemoteFiles(prev => prev.map(r => r.path === file.path ? { ...r, permissions: 'public' } : r));
                 notify.info(t('contextMenu.creatingShareLink'), t('contextMenu.shareLinkMoment'));
-                const result = await invoke<{ url: string; password: string | null }>('provider_create_share_link', { path: file.path, expectedGuiTarget });
+                const result = await invoke<{ url: string; password: string | null }>('provider_create_share_link', { path: file.path, isDir: false, expectedGuiTarget });
                 checkMenuTarget();
                 await copyText(result.url);
                 notify.success(t('contextMenu.shareLinkCopied'), result.url);
@@ -17812,12 +19965,13 @@ const App: React.FC = () => {
               case 'webdav': return 'Nextcloud';
               case 'kdrive': return 'kDrive';
               case 'drime': return 'Drime';
+              case 'dosya': return 'Dosya';
               case 'azure': return 'Azure Blob';
               case 's3': return 'S3';
               default: return currentProtocol?.toUpperCase() || 'Provider';
             }
           })();
-          setShareLinkDialog({ path: file.path, fileName: file.name, providerName: providerLabel, providerIcon: shareIcon });
+          setShareLinkDialog({ path: file.path, isDir: file.is_dir, fileName: file.name, providerName: providerLabel, providerIcon: shareIcon });
         }
       });
       }
@@ -18044,7 +20198,8 @@ const App: React.FC = () => {
     // GitHub: View on GitHub, Copy Raw URL, File History
     if (currentProtocol === 'github' && currentServer) {
       const [ghOwner, ghRepo] = (currentServer || '').split('/');
-      if (ghOwner && ghRepo) {
+      const links = githubLinks(`${ghOwner}/${ghRepo}`, file, inOpenCryptFolder(file.path));
+      if (ghOwner && ghRepo && links) {
         // Resolve branch asynchronously in each action via github_get_info
         const getGhBranch = async (): Promise<string> => {
           try {
@@ -18059,19 +20214,16 @@ const App: React.FC = () => {
           label: t('github.viewOnGithub') || 'View on GitHub',
           icon: <ExternalLink size={14} />,
           action: async () => {
-            const ghBranch = await getGhBranch();
-            const filePath = file.path.replace(/^\//, '');
-            void openUrl(`https://github.com/${ghOwner}/${ghRepo}/blob/${ghBranch}/${filePath}`);
+            void openUrl(links(await getGhBranch()).view);
           },
           divider: true,
         });
-        items.push({
+        // GitHub serves the raw content of a file only.
+        if (!file.is_dir) items.push({
           label: t('github.copyRawUrl') || 'Copy Raw URL',
           icon: <Link2 size={14} />,
           action: async () => {
-            const ghBranch = await getGhBranch();
-            const filePath = file.path.replace(/^\//, '');
-            const url = `https://raw.githubusercontent.com/${ghOwner}/${ghRepo}/${ghBranch}/${filePath}`;
+            const url = links(await getGhBranch()).raw;
             try {
               await copyText(url);
               notify.success(t('github.rawUrlCopied'));
@@ -18084,9 +20236,7 @@ const App: React.FC = () => {
           label: t('github.fileHistory') || 'File History',
           icon: <History size={14} />,
           action: async () => {
-            const ghBranch = await getGhBranch();
-            const filePath = file.path.replace(/^\//, '');
-            void openUrl(`https://github.com/${ghOwner}/${ghRepo}/commits/${ghBranch}/${filePath}`);
+            void openUrl(links(await getGhBranch()).history);
           },
         });
       }
@@ -18235,7 +20385,7 @@ const App: React.FC = () => {
         } catch (err) {
           const message = String(err);
           notify.error(
-            'Import failed',
+            t('settings.importFailed'),
             message.includes('Invalid password') ? (t('settings.invalidPassword') || 'Invalid password') : message,
           );
           return;
@@ -18298,7 +20448,9 @@ const App: React.FC = () => {
             userPartitionsRekeyed?: number;
             userPartitionsUnreadable?: number;
             userPartitionsBackupPath?: string;
+            profileDecisionsError?: string;
             sqliteDbsFailed?: string[];
+            sqliteDbsNotKept?: { name: string; detail: string }[];
             securityReset?: { name: string; keys: string[] }[];
             securityResetFailed?: number;
             securityResetQuarantine?: string;
@@ -18343,7 +20495,7 @@ const App: React.FC = () => {
         } catch (err) {
           const message = String(err);
           notify.error(
-            'Import failed',
+            t('settings.importFailed'),
             message.includes('Invalid password') || message.includes('decrypt')
               ? (t('settings.invalidPassword') || 'Invalid password')
               : message,
@@ -18414,9 +20566,7 @@ const App: React.FC = () => {
       if (route.kind === 'terminal') {
         setDevToolsOpen(true);
         window.dispatchEvent(new CustomEvent('devtools-panel-ensure', { detail: 'terminal' }));
-        window.dispatchEvent(new CustomEvent('terminal-execute', {
-          detail: { command: route.command, insertOnly: true },
-        }));
+        sendTerminalCommand({ command: route.command, insertOnly: true, local: true });
         notify.success(t('contextMenu.openInTerminal') || 'Open in Terminal', route.command);
         return;
       }
@@ -18955,7 +21105,7 @@ const App: React.FC = () => {
 
     // Add Share Link option if AeroCloud is active with public_url_base configured
     // and the file is within the AeroCloud local folder
-    if (isCloudActive && cloudPublicUrlBase && cloudLocalFolder && file.path.startsWith(cloudLocalFolder)) {
+    if (isCloudActive && cloudPublicUrlBase && cloudLocalFolder && isWithinSyncFolder(file.path, cloudLocalFolder)) {
       items.push({
         label: t('contextMenu.copyShareLink'),
         icon: <Share2 size={14} />,
@@ -19133,7 +21283,7 @@ const App: React.FC = () => {
       {
         label: t('contextMenu.paste') || 'Paste', icon: <ClipboardPaste size={14} />,
         action: () => clipboardPaste(true, currentRemotePath),
-        disabled: !hasClipboard,
+        disabled: !canPasteRemote(),
       },
       {
         actionId: 'mkdir', label: t('contextMenu.newFolder'), icon: <FolderPlus size={14} />,
@@ -19550,18 +21700,111 @@ const App: React.FC = () => {
   const latestChangeRemoteDirectory = useLatestCallback((path: string, protocol?: string) =>
     changeRemoteDirectory(path, protocol));
   const latestActiveSessionId = useLatestCallback(() => activeSessionId);
-  const navigateAfterLaunch = async (path: string, protocol: string | undefined, sessionId?: string) => {
+  // The navigation a link's last segment started (#1534), until it ends.
+  const launchEntryNavRef = useRef<Promise<unknown> | null>(null);
+  // Whether that navigation is an OS link's: a lock drops its response.
+  const launchEntryNavOsLinkRef = useRef(false);
+  // An OS link passes `stillReady` (its readiness check): a lock that lands
+  // during the wait (the app lock, or an account switch that asks for its
+  // passphrase) changes no phase, so it is read again after the barrier. A
+  // trusted launch passes none.
+  const navigateAfterLaunch = async (path: string, protocol: string | undefined, sessionId?: string, stillReady?: () => boolean) => {
+    // A link's last segment still opening (an earlier launch of the same
+    // queue) would refuse this navigation as one already in flight: it ends
+    // first, then this launch opens its own folder.
+    // The phase is read before that wait: a switch away and back meanwhile
+    // drops this launch.
     const phase = remoteConnectPhaseVersionRef.current;
+    const entryOpening = launchEntryNavRef.current;
+    if (entryOpening) await entryOpening.catch(() => undefined);
     await afterCommit();
     if (phase !== remoteConnectPhaseVersionRef.current || (sessionId !== undefined && latestActiveSessionId() !== sessionId)) {
       logger.debug('[navigateAfterLaunch] another tab or connect took the workspace: the link folder is not opened');
       return null;
     }
+    if (stillReady && !stillReady()) {
+      logger.debug('[navigateAfterLaunch] the app locked before the link folder opened: it is not opened');
+      return null;
+    }
     return latestChangeRemoteDirectory(path, protocol);
   };
 
+  // #1534: a link path without a trailing slash (`sftp://h/srv/etc`) opens
+  // its parent; its last segment waits here from the moment the launch
+  // landed there until that listing is usable (an overlay unlock and its
+  // decrypted reload included). Then it is entered when the listing shows a
+  // folder and selected when it shows a file, as a double click would, or
+  // dropped once the launch lost its tab, its phase or its folder.
+  const launchEntryWaitRef = useRef<(LaunchEntryWait & { protocol?: ProviderType; stillReady?: () => boolean }) | null>(null);
+  const [launchEntryArmed, setLaunchEntryArmed] = useState(0);
+  const latestLaunchTab = useLatestCallback(() => ({
+    session: isConnected ? sessions.find(s => s.id === activeSessionId) ?? null : null,
+    path: currentRemotePath,
+    displayPath: currentRemoteDisplayPath,
+  }));
+  // Armed only for the launch's own landing: `phase` was read before the
+  // connect or navigation awaited, so a switch or a newer connect meanwhile
+  // drops it; the tab must be the one the launch opened (`sessionId`, or a
+  // saved profile's `isTarget`), and still on the folder its navigation
+  // landed in (`landed`, the path it returned, as the path bar shows it). A
+  // fresh connect arms only on the folder it reported (`onLanded`).
+  const armLaunchEntry = async (
+    entry: string,
+    protocol: ProviderType | undefined,
+    phase: number,
+    target: { sessionId?: string; isTarget?: (session: FtpSession) => boolean; landed?: string },
+    stillReady?: () => boolean,
+  ) => {
+    await afterCommit();
+    if (phase !== remoteConnectPhaseVersionRef.current || (stillReady && !stillReady())) return;
+    const { session, path, displayPath } = latestLaunchTab();
+    if (!session) return;
+    if (target.sessionId !== undefined && session.id !== target.sessionId) return;
+    if (target.isTarget && !target.isTarget(session)) return;
+    if (target.landed !== undefined && !sameLaunchFolder(displayPath, target.landed)) return;
+    launchEntryWaitRef.current = { entry, protocol, phase, sessionId: session.id, landing: path, stillReady };
+    setLaunchEntryArmed(n => n + 1);
+  };
+  const applyLaunchEntryWait = useLatestCallback(() => {
+    const wait = launchEntryWaitRef.current;
+    if (!wait) return;
+    const step = wait.stillReady && !wait.stillReady() ? { kind: 'drop' as const } : launchEntryStep(wait, {
+      phase: remoteConnectPhaseVersionRef.current,
+      activeSessionId,
+      connected: isConnected,
+      busy: remoteListLoading || overlayDecrypting || pendingOverlayUnlock !== null,
+      path: currentRemotePath,
+      files: remoteFiles,
+    });
+    if (step.kind === 'wait') return;
+    launchEntryWaitRef.current = null;
+    if (step.kind === 'enter') {
+      const opening = changeRemoteDirectory(usesProviderApi(wait.protocol) ? step.file.path : step.file.name, wait.protocol);
+      launchEntryNavRef.current = opening;
+      launchEntryNavOsLinkRef.current = !!wait.stillReady;
+      void opening.catch(() => undefined).finally(() => {
+        if (launchEntryNavRef.current === opening) launchEntryNavRef.current = null;
+      });
+    } else if (step.kind === 'select') {
+      // A filter left in the search box would hide the row it selects.
+      setRemoteSearchQuery('');
+      setSelectedRemoteFiles(new Set([step.file.name]));
+    }
+  });
+  useEffect(() => {
+    applyLaunchEntryWait();
+  }, [launchEntryArmed, activeSessionId, isConnected, remoteListLoading, overlayDecrypting, pendingOverlayUnlock, currentRemotePath, remoteFiles, applyLaunchEntryWait]);
+
   // Open one saved profile: its live tab when it has one, else a connect.
-  const openSavedProfile = async (matched: ServerProfile, initialPath?: string) => {
+  const openSavedProfile = async (matched: ServerProfile, initialPath?: string, entry?: string | null) => {
+    // The link's folder, its `{username}` filled with the profile's user name
+    // as the profile's connect fills it. One still holding the placeholder
+    // once filled is refused first: no tab is activated, nothing connects.
+    const folder = launchFolderToOpen(initialPath, matched.username);
+    if (hasUnresolvedUsernameTemplate(folder)) {
+      notify.error(t('connection.connectionFailed'), USERNAME_TEMPLATE_UNRESOLVED);
+      return;
+    }
     const existing = sessions.find(
       s => s.savedServerId === matched.id || s.connectionParams?.savedServerId === matched.id,
     );
@@ -19585,8 +21828,16 @@ const App: React.FC = () => {
     // After either branch, the open tab or the fresh connect: `/` is a folder
     // the link asks for too; a link that names none leaves the tab where it
     // is, or on the profile's start folder.
-    const folder = launchFolderToOpen(initialPath);
-    if (folder) await navigateAfterLaunch(folder, matched.protocol, targetSessionId);
+    // The phase the tab was opened under, read before the navigation awaits.
+    const landingPhase = remoteConnectPhaseVersionRef.current;
+    const landed = folder ? await navigateAfterLaunch(folder, matched.protocol, targetSessionId) : null;
+    if (entry && landed != null) {
+      await armLaunchEntry(entry, matched.protocol as ProviderType, landingPhase, {
+        sessionId: targetSessionId,
+        landed,
+        isTarget: s => s.savedServerId === matched.id || s.connectionParams?.savedServerId === matched.id,
+      });
+    }
   };
 
   // A sign-in provider (OAuth and the like) opens only through a saved
@@ -19612,14 +21863,188 @@ const App: React.FC = () => {
       );
       return;
     }
-    await openSavedProfile(match.profile, req.initialPath);
+    await openSavedProfile(match.profile, req.initialPath, launchEntryToOpen(req));
   };
 
   // The port a protocol listens on when a link names none: the manifest's
   // (src/shared/connection-manifest.json), the table the backend reads too.
   const manifestDefaultPort = (protocol: string) => connectionProtocol(protocol)?.defaultPort || 21;
 
+  // === Confirmation for OS url-handler links (`--url-handler URL`) ===
+  // A protocol link another application handed to the OS is untrusted:
+  // nothing runs for it (no network, focus, navigation or secret lookup)
+  // until the user consents in ExternalUrlConfirm, even when a session
+  // already matches the link. CLI (`aeroftp <url>`) and Connect-to-URL
+  // launches are trusted and keep the direct path.
+  const [externalUrlConfirm, setExternalUrlConfirm] = useState<{ request: OpenRequest; matchedProfileName: string | null; matchedProfileId: string | null; matchedProfileStart: string | null; s3SigningRegion: string | null; matchedProfileEndpoint: string | null } | null>(null);
+  // One dialog at a time: every external request chains onto this promise,
+  // so a second link waits for the first one's answer.
+  const externalUrlConfirmChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingExternalUrlConfirmRef = useRef<{ resolve: (answer: ExternalUrlConfirmAnswer | null) => void } | null>(null);
+  const latestOpenRequestsReady = useLatestCallback(() =>
+    vaultBootComplete && !isAppLocked && accountLockState === 'ready' && localFilesBootstrapped);
+
+  // Settles the open dialog: the user's answer, or null when it was
+  // cancelled (button, Escape, X, lock, account change).
+  const settleExternalUrlConfirm = useCallback((answer: ExternalUrlConfirmAnswer | null) => {
+    setExternalUrlConfirm(null);
+    const pending = pendingExternalUrlConfirmRef.current;
+    pendingExternalUrlConfirmRef.current = null;
+    pending?.resolve(answer);
+  }, []);
+
+  // The scopes of OS-link tab switches still running: a lock cancels them,
+  // which also closes a host-key prompt they opened (`checkSftpHostKey`).
+  const openRequestScopesRef = useRef(new Set<ConnectScope>());
+  // A scope for one OS-link step: cancelled when the app locks, and every
+  // checkpoint re-reads readiness, so neither an accepted prompt nor a later
+  // step runs for a link the lock dropped.
+  const openRequestScope = () => {
+    const scope = new ConnectScope(() => {
+      if (!latestOpenRequestsReady()) throw new Error(CONNECT_CANCELLED_MARKER);
+    });
+    openRequestScopesRef.current.add(scope);
+    return scope;
+  };
+
+  // The connect phase of an OS link's connect while it runs (null otherwise).
+  const launchConnectPhaseRef = useRef<number | null>(null);
+  // Counts the locks and account changes that dropped OS-link work.
+  const openRequestDropsRef = useRef(0);
+  // An OS link's readiness from now on: false for good once a lock dropped
+  // its work, even after the unlock, so a step in flight across the lock (a
+  // profile read, a parent navigation, a 2FA retry) never resumes it.
+  const launchReadiness = () => {
+    const drops = openRequestDropsRef.current;
+    return () => drops === openRequestDropsRef.current && latestOpenRequestsReady();
+  };
+  // A lock takes the workspace from an OS link's connect, as a newer connect
+  // would: its phase is superseded, so every check that phase already guards
+  // stops it (after the host-key prompt, before the tab is parked; before the
+  // dav probe; `trackedConnect` before the connect is sent, and the cancel of
+  // one already sent) and its held attempt is released by its own finally.
+  // A connect that no longer owns the phase is left alone.
+  const supersedeLaunchConnect = () => {
+    const phase = launchConnectPhaseRef.current;
+    launchConnectPhaseRef.current = null;
+    if (phase === null || phase !== remoteConnectPhaseVersionRef.current) return;
+    releaseRemoteNavigation();
+    const next = ++remoteConnectPhaseVersionRef.current;
+    void supersedeOlderConnects(next);
+    remoteConnectPhaseRef.current = false;
+  };
+
+  // A lock or an account change cancels a pending confirmation: the link is
+  // dropped, never auto-confirmed. It also cancels an OS link's running
+  // switch and supersedes its running connect.
+  const dropOpenRequestWork = () => {
+    openRequestDropsRef.current += 1;
+    settleExternalUrlConfirm(null);
+    for (const scope of openRequestScopesRef.current) scope.cancel(new Error(CONNECT_CANCELLED_MARKER));
+    openRequestScopesRef.current.clear();
+    supersedeLaunchConnect();
+    // A link's last segment waiting on its listing is cancelled with it: an
+    // unlock does not resume it.
+    if (launchEntryWaitRef.current?.stillReady) launchEntryWaitRef.current = null;
+    // And so is the navigation into it that an OS link already started: its
+    // response is dropped (`releaseRemoteNavigation` moves the navigation
+    // counter on and cancels the listing), so the folder does not change
+    // after the lock.
+    if (launchEntryNavRef.current && launchEntryNavOsLinkRef.current) {
+      launchEntryNavRef.current = null;
+      releaseRemoteNavigation();
+    }
+  };
+  useEffect(() => {
+    if (accountLockState === 'needed' || isAppLocked) dropOpenRequestWork();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the lock transition only; the work it drops is read through refs
+  }, [accountLockState, isAppLocked, settleExternalUrlConfirm]);
+  useEffect(() => {
+    const onProfilesChanged = (event: Event) => {
+      if ((event as CustomEvent<{ accountChanged?: boolean }>).detail?.accountChanged) settleExternalUrlConfirm(null);
+    };
+    window.addEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+    return () => window.removeEventListener(PROFILES_CHANGED_EVENT, onProfilesChanged);
+  }, [settleExternalUrlConfirm]);
+
+  // Shows the confirmation for one external link and resolves with the
+  // user's answer (null on cancel). The saved-profile match is determined
+  // HERE, by the exact `savedProfileMatchesLaunch` check, BEFORE the modal
+  // opens: the dialog only displays it and never picks a profile itself. No
+  // secret is read before the consent. The resolver is installed BEFORE the
+  // profile read, so a lock or an account change during the read settles it
+  // (null) like an open dialog, and the dialog never opens for a link that
+  // cancellation dropped, even when the app is ready again by then.
+  const enqueueExternalUrlConfirm = (req: OpenRequest): Promise<ExternalUrlConfirmAnswer | null> => {
+    const answer = externalUrlConfirmChainRef.current.then(() => {
+      if (!latestOpenRequestsReady()) return null;
+      return new Promise<ExternalUrlConfirmAnswer | null>(resolve => {
+        const pending = { resolve };
+        pendingExternalUrlConfirmRef.current = pending;
+        // A read that fails drops the link (null): an unreadable profile list
+        // is not an empty one, where the dialog would offer credentials for a
+        // link a saved profile may cover. A successful empty list is kept.
+        void loadSavedServerProfiles().then(profiles => profiles, () => null).then(profiles => {
+          // Settled during the read: a lock or an account change cancelled it.
+          if (pendingExternalUrlConfirmRef.current !== pending) return;
+          const drop = () => {
+            pendingExternalUrlConfirmRef.current = null;
+            resolve(null);
+          };
+          if (profiles === null || !latestOpenRequestsReady()) {
+            drop();
+            return;
+          }
+          // A profile the matchers cannot read drops this link (null), never
+          // the queue: an unsettled promise would hold every later request.
+          try {
+            const match = profiles.find(s => savedProfileMatchesLaunch(s, req));
+            setExternalUrlConfirm({
+              request: req,
+              matchedProfileName: match?.name ?? null,
+              matchedProfileId: match?.id ?? null,
+              matchedProfileStart: match ? launchStartFolder(undefined, match) : null,
+              // The region the connect signs with, over the same profile.
+              s3SigningRegion: req.protocol === 's3' ? launchS3Location(req, match).signingRegion : null,
+              // The endpoint it goes to when the profile supplies it.
+              matchedProfileEndpoint: launchProfileEndpoint(req, match),
+            });
+          } catch (error) {
+            logger.debug('[enqueueExternalUrlConfirm] the saved profiles could not be matched: the link is dropped', error);
+            drop();
+          }
+        });
+      });
+    });
+    externalUrlConfirmChainRef.current = answer.catch(() => null);
+    return answer;
+  };
+
   const openRemoteUrlSession = async (req: OpenRequest) => {
+    // An OS url-handler link is confirmed before anything else, even when a
+    // session already matches: no network,
+    // focus, navigation or secret lookup happens until the user consents.
+    // The answer carries the profile id matched BEFORE the dialog opened
+    // (null when none matched) plus, for an unmatched link, the credentials
+    // typed into the dialog; null means the user cancelled.
+    let urlHandlerAnswer: ExternalUrlConfirmAnswer | null = null;
+    // An OS link keeps its readiness check through every later wait.
+    let launchReady: (() => boolean) | undefined;
+    if (req.origin === 'urlHandler') {
+      // Rust never builds a secret handle or a sign-in target for an OS
+      // link: a payload that carries either is not trusted, and is dropped.
+      if (req.options?.launchSecret || req.signIn) return;
+      urlHandlerAnswer = await enqueueExternalUrlConfirm(req);
+      if (!urlHandlerAnswer) return;
+      // Consent is not a stale ticket: re-check readiness once the dialog
+      // closed, and again after every later await, right before the connect.
+      if (!latestOpenRequestsReady()) return;
+      launchReady = launchReadiness();
+      // The dialog may answer an S3 access key id the link lacked: the rest
+      // of the launch (profile match, open tab, connect) reads the confirmed
+      // username, on a copy of the request.
+      if (urlHandlerAnswer.username !== (req.username || '')) req = { ...req, username: urlHandlerAnswer.username };
+    }
     if (req.signIn) {
       await openSignInUrlSession(req);
       return;
@@ -19630,57 +22055,200 @@ const App: React.FC = () => {
     const defaultPort = manifestDefaultPort(targetProtocol);
     const targetPort = req.port || defaultPort;
     const targetUser = req.username || '';
+    const launchPhase = remoteConnectPhaseVersionRef.current;
 
-    const existingSession = sessions.find(s => openSessionMatchesLaunch(s.connectionParams, req));
-
-    if (existingSession) {
-      setShowConnectionScreen(false);
-      setShowRemotePanel(true);
-      setShowLocalPreview(false);
-      if (!await switchSession(existingSession.id)) return;
-      const folder = launchFolderToOpen(req.initialPath);
-      if (folder) await navigateAfterLaunch(folder, targetProtocol, existingSession.id);
-      return;
-    }
-
+    const launchOptions = { ...req.options };
+    if (launchOptions.githubBranch === '') delete launchOptions.githubBranch;
+    // A blank endpoint (`?endpoint=`) names none: the matcher and the dialog
+    // read it so, and a matched profile's endpoint then applies. Kept, it
+    // would blank that endpoint in the merge below and send the connect to
+    // the host the dialog did not show.
+    if (typeof launchOptions.endpoint === 'string' && !launchOptions.endpoint.trim()) delete launchOptions.endpoint;
     const params: ConnectionParams = {
       server: req.server,
       username: targetUser,
-      password: req.password || '',
+      // An OS link connects only with what the user typed in the dialog
+      // (blank stays blank); a matched profile's secret comes from the vault.
+      password: urlHandlerAnswer ? urlHandlerAnswer.password : (req.password || ''),
       protocol: targetProtocol,
       port: targetPort,
       displayName: req.server,
       providerId: req.providerId,
-      options: { ...req.options },
+      options: launchOptions,
+      ...(req.hasSessionToken ? { sendsSessionToken: true } : {}),
     };
 
     // A link whose secret came from the environment has no password here by
     // design: provider_connect reads it in Rust through the handle, so no
     // saved profile's secret stands in for it.
     let matchedProfile: ServerProfile | undefined;
+    let needsSavedPassword = false;
     if (!params.password && !req.options?.launchSecret) {
       const all = await loadSavedServerProfiles().catch(() => [] as ServerProfile[]);
+      if (launchReady && !launchReady()) return;
       const match = all.find(s => savedProfileMatchesLaunch(s, req));
       matchedProfile = match;
+      // An OS link reuses only the profile the user confirmed: none when the
+      // dialog showed none, the same one again on the fresh list otherwise.
+      // A profile that vanished, changed or appeared meanwhile fails closed,
+      // and so does one whose start folder moved since the dialog showed it.
+      if (urlHandlerAnswer && (match?.id ?? null) !== urlHandlerAnswer.profileId) return;
+      if (urlHandlerAnswer && match && launchStartFolder(undefined, match) !== urlHandlerAnswer.profileStart) return;
+      // And so does one whose endpoint changed since the dialog showed it.
+      if (urlHandlerAnswer && launchProfileEndpoint(req, match) !== urlHandlerAnswer.profileEndpoint) return;
       if (match) {
         params.savedServerId = match.id;
+        params.profileStart = match.initialPath ?? '';
+        params.hasStoredSessionToken = match.hasStoredSessionToken;
         params.displayName = match.name;
         params.providerId = match.providerId ?? req.providerId;
         params.options = {
           ...match.options,
-          ...req.options,
+          ...launchOptions,
           allowScpFallback: match.options?.allowScpFallback ?? req.options?.allowScpFallback,
         };
-        try {
-          const stored = await getCredentialWithRetry(`server_${match.id}`, 2);
-          if (stored) params.password = stored;
-        } catch {
-          // Vault lookup failed or no stored password
+        // A connect whose saved password stays in Rust asks provider_connect
+        // for it (`use_saved_credential`): the page reads nothing then.
+        if (savedPasswordStaysInRust(targetProtocol, match.providerId)) {
+          params.password = '';
+          params.useSavedCredential = true;
+        } else {
+          needsSavedPassword = true;
         }
       }
     }
 
-    await connectToFtp(params, { initialRemotePath: launchStartFolder(req.initialPath, matchedProfile) });
+    // The region an S3 connect signs with, over the profile matched now; an
+    // OS link refuses it when it is not the one its dialog showed (a profile
+    // edited while the dialog was open), and an open tab is reused only when
+    // it signs with it.
+    const launchRegion = targetProtocol === 's3' ? launchS3Location(req, matchedProfile).signingRegion : null;
+    if (urlHandlerAnswer && launchRegion !== urlHandlerAnswer.s3SigningRegion) return;
+    if (launchPhase !== remoteConnectPhaseVersionRef.current) return;
+    // An OS link opens the folder its dialog showed, even in a tab that is
+    // elsewhere; a trusted launch that names none leaves the tab there. The
+    // same folder when the connect below finds an open tab itself (one that
+    // connected while the dialog was open).
+    const reusedTabFolder = urlHandlerAnswer ? urlHandlerAnswer.folder : launchFolderToOpen(req.initialPath, req.username);
+    // A folder that still holds `{username}` once filled (a user name that
+    // cannot fill it, or one that writes it back) is refused before any tab
+    // changes, as every connect refuses it: the backend fills a start folder
+    // again, so neither the open tab nor a fresh connect could open the
+    // folder the link showed.
+    if (hasUnresolvedUsernameTemplate(reusedTabFolder)) {
+      notify.error(t('connection.connectionFailed'), USERNAME_TEMPLATE_UNRESOLVED);
+      return;
+    }
+    // The last segment of a link path without a trailing slash, entered or
+    // selected once its parent is listed: the one the dialog showed.
+    const launchEntry = urlHandlerAnswer ? urlHandlerAnswer.entry : launchEntryToOpen(req);
+    // An OS link whose dialog matched no profile signs in with what was typed
+    // there (blank stays blank): an open tab for the same destination was
+    // authenticated otherwise, so it is never reused, here or by the connect.
+    // A matched profile and a trusted launch keep reusing their tab. A
+    // folder that is not absolute (a saved relative start such as `www` or
+    // `~/www`) is resolved by a fresh connection against the login folder;
+    // navigated in an open tab it would land under the folder that tab is
+    // on, so it takes no open tab, here or in the connect.
+    const reuseOpenTab = (!urlHandlerAnswer || urlHandlerAnswer.profileId !== null)
+      && (!reusedTabFolder || reusedTabFolder.startsWith('/'));
+    // An OS link reuses only a tab of the profile its dialog confirmed: a
+    // tab saved under another profile with the same endpoint and user is
+    // that profile's session. A tab with no saved profile keeps the match.
+    // Matched on the destination the connect goes to: the endpoint and the
+    // bucket a matched profile supplies count (the link's own win in the
+    // merge above), so a tab on the bare host or on another bucket is not
+    // taken for a link confirmed to that profile's destination.
+    const launchDestination: OpenRequest = { ...req, options: { ...req.options, endpoint: params.options?.endpoint, bucket: params.options?.bucket } };
+    const isLaunchSession = (s: FtpSession) => !!s.connectionParams
+      && openSessionMatchesLaunch(s.connectionParams, launchDestination, params.options?.githubBranch, launchRegion ?? undefined);
+    const existingSession = reuseOpenTab
+      ? sessions.find(s => (!urlHandlerAnswer || !s.connectionParams?.savedServerId || s.connectionParams.savedServerId === urlHandlerAnswer.profileId)
+        && isLaunchSession(s))
+      : undefined;
+
+    if (existingSession) {
+      setShowConnectionScreen(false);
+      setShowRemotePanel(true);
+      setShowLocalPreview(false);
+      // An OS link switches under a scope the lock cancels: a host-key prompt
+      // open at the lock closes, and an accepted one activates nothing. A
+      // trusted launch switches as before.
+      const switchScope = urlHandlerAnswer ? openRequestScope() : null;
+      // A switch that asks for a 2FA code returns false and carries the
+      // launch into its retry: the retry opens the link's folder and arms the
+      // last segment on the landing it reports, as a fresh connect does. A
+      // failed or cancelled switch opens nothing.
+      const switchLaunch: LaunchConnectOpts | undefined = reusedTabFolder
+        ? {
+          initialRemotePath: reusedTabFolder,
+          launchReady,
+          onLanded: launchEntry
+            ? (folder: string, phase: number) => { void armLaunchEntry(launchEntry, targetProtocol, phase, { landed: folder }, launchReady); }
+            : undefined,
+        }
+        : undefined;
+      let switched = false;
+      try {
+        switched = await switchSession(existingSession.id, switchScope ?? undefined, switchLaunch);
+      } catch (error) {
+        if (!switchScope) throw error;
+      } finally {
+        if (switchScope) openRequestScopesRef.current.delete(switchScope);
+      }
+      if (!switched) return;
+      if (launchReady && !launchReady()) return;
+      // A trusted launch navigates exactly as before; an OS link keeps its
+      // readiness check through the wait.
+      // The phase the switch left this tab in, read before the navigation
+      // awaits: a later switch or connect drops the link's last segment.
+      const tabPhase = remoteConnectPhaseVersionRef.current;
+      let landed: string | null | undefined = null;
+      if (reusedTabFolder && launchReady) landed = await navigateAfterLaunch(reusedTabFolder, targetProtocol, existingSession.id, launchReady);
+      else if (reusedTabFolder) landed = await navigateAfterLaunch(reusedTabFolder, targetProtocol, existingSession.id);
+      if (launchEntry && landed != null) await armLaunchEntry(launchEntry, targetProtocol, tabPhase, { sessionId: existingSession.id, landed }, launchReady);
+      return;
+    }
+
+    if (needsSavedPassword && matchedProfile) {
+      try {
+        const stored = await getCredentialWithRetry(`server_${matchedProfile.id}`, 2);
+        if (stored) params.password = stored;
+      } catch {
+        // Vault lookup failed or no stored password
+      }
+    }
+    // The connect is the first real action after the awaits above: an OS
+    // link re-checks readiness once more, so a lock that arrived meanwhile
+    // stops it.
+    if (launchReady && !launchReady()) return;
+    const connectFolder = urlHandlerAnswer ? urlHandlerAnswer.folder : launchStartFolder(reusedTabFolder ?? undefined, matchedProfile);
+    // The connect reports the folder it opened as the link named it, once it
+    // returned, in its own phase (a 2FA retry, which carries this on, in the
+    // retry's): a refused host key, a newer connect, a failure, a cancel or a
+    // landing elsewhere reports none, and the tab left active gets nothing,
+    // even one on the link's own destination. The last segment waits on that
+    // folder, in the tab that phase opened, until the user leaves it.
+    const onLanded = launchEntry
+      ? (folder: string, phase: number) => { void armLaunchEntry(launchEntry, targetProtocol, phase, { landed: folder }, launchReady); }
+      : undefined;
+    const connecting = connectToFtp(params, {
+      initialRemotePath: connectFolder,
+      reusedTabFolder,
+      launchReady,
+      reuseOpenTab,
+      onLanded,
+    });
+    // The connect took its phase synchronously: an OS link records it, so a
+    // lock while it runs supersedes it (`supersedeLaunchConnect`).
+    const connectPhase = remoteConnectPhaseVersionRef.current;
+    const ownPhase = urlHandlerAnswer ? connectPhase : null;
+    if (ownPhase !== null) launchConnectPhaseRef.current = ownPhase;
+    try {
+      await connecting;
+    } finally {
+      if (ownPhase !== null && launchConnectPhaseRef.current === ownPhase) launchConnectPhaseRef.current = null;
+    }
   };
 
   const handleOpenRequests = async (requests: OpenRequest[]) => {
@@ -19692,8 +22260,7 @@ const App: React.FC = () => {
           break;
         case 'keystore':
           // SettingsPanel selects the Backup tab itself from the preloaded path.
-          setSettingsInitialKeystorePath(request.path);
-          setShowSettingsPanel(true);
+          openSettingsOn({ keystorePath: request.path });
           break;
         case 'profiles':
           importAeroFtpProfileFile(request.path);
@@ -19775,24 +22342,24 @@ const App: React.FC = () => {
     // drives them. Everything else (confirm/input/host-key/2FA/overwrite/
     // vault/locked overlay) still blocks agent control.
     blocked: !!confirmDialog || !!inputDialog || hostKeyDialog.visible || !!twoFactorPrompt?.open ||
-      overwriteDialog.isOpen || !!showVaultPanel || !!lockedOverlayProfile || showCyberTools,
+      overwriteDialog.isOpen || !!showVaultPanel || !!lockedOverlayProfile || showCyberTools || trashWindowOpen,
     view: showSettingsPanel || showVaultPanel ? 'other' : showConnectionScreen ? 'servers' : 'files',
     connected: isConnected,
     activeSessionId,
     sessions: sessions.map(session => ({ id: session.id, name: session.serverName,
-      protocol: session.connectionParams.protocol || 'ftp', status: session.status, savedProfileId: session.savedServerId })),
+      protocol: session.connectionParams.protocol || 'ftp', status: session.status, savedProfileId: session.savedServerId, owner: session.owner })),
     panels: {
       ...(isConnected && showRemotePanel ? { remote: { path: (rcloneCryptVaultId || aeroCryptVaultId || overlayBadgeDecrypting) ? currentRemoteDisplayPath : currentRemotePath,
         loading: remoteListLoading || !!pendingOverlayUnlock || overlayBadgeDecrypting,
-        selection: selectedRemoteFiles, entriesCount: remoteFiles.length } } : {}),
+        selection: selectedRemoteFiles, entriesCount: remoteFiles.length, owner: connectionOwner } } : {}),
       local: { path: currentLocalPath, loading: localListLoading, selection: selectedLocalFiles, entriesCount: localFiles.length },
       ...(showDualLocalPanel && (!isConnected || !showRemotePanel) ? { local2: { path: currentLocalPath2, loading: localListLoading2,
         selection: selectedLocalFiles2, entriesCount: localFiles2.length } } : {}),
     },
     queue: {
-      active: transferQueue.items.filter(item => item.status === 'transferring').length,
-      pending: transferQueue.items.filter(item => item.status === 'pending').length,
-      failed: transferQueue.items.filter(item => item.status === 'error').length,
+      active: transferQueue.visibleItems.filter(item => item.status === 'transferring').length,
+      pending: transferQueue.visibleItems.filter(item => item.status === 'pending').length,
+      failed: transferQueue.visibleItems.filter(item => item.status === 'error').length,
     },
     // Safe Settings projection: live general preferences from useSettings
     // (allowlisted keys only) and the public AI blob projection. The locked
@@ -19813,24 +22380,31 @@ const App: React.FC = () => {
   }, {
     showView: view => setShowConnectionScreen(view === 'servers'),
     aeroSyncOpen: () => openAeroSync('compare'),
-    aeroSyncCompare: () => {
+    aeroSyncCompare: async target => {
       // With one side alone the window opens with nothing to scan, and the caller would wait for a result that never comes.
-      if (!showDualLocalPanel && !(isConnected && showRemotePanel)) throw new GuiError('blocked', 'needs a connected server or the second local panel');
-      openAeroSync('compare', [], AEROSYNC_DEFAULT_BACKUP_DIR, true);
+      const remoteSide = isConnected && showRemotePanel;
+      if (!showDualLocalPanel && !remoteSide) throw new GuiError('blocked', 'needs a connected server or the second local panel');
+      // Two local folders are nobody's connection. A remote side is the
+      // turn's only while the same target is open and its account holds.
+      // A turn that has none, as after an unlock, compares no remote side.
+      if (remoteSide && (target === undefined || !await turnHoldsConnection(target, true))) throw new GuiError('connection_changed', TURN_CONNECTION_GONE);
+      openAeroSync('compare', [], AEROSYNC_DEFAULT_BACKUP_DIR, true, remoteSide ? target : undefined);
     },
     aeroSyncClose: () => setAeroSync(null),
-    navigate: async (panel, path) => {
-      const target = panel === 'remote' ? await changeRemoteDirectory(path, undefined, !!(rcloneCryptVaultId || aeroCryptVaultId))
-        : panel === 'local2' ? await changeLocalDirectory2(path) : await changeLocalDirectory(path);
-      if (target === null || target === undefined) throw new GuiError('action_failed');
+    navigate: async (panel, path, guiTarget, moved) => {
+      let left = guiTarget;
+      const target = panel === 'remote' ? await changeRemoteDirectory(path, undefined, !!(rcloneCryptVaultId || aeroCryptVaultId), guiTarget, to => { left = to; moved?.(to); })
+        : panel === 'local2' ? await changeLocalDirectory2(path) : await changeLocalDirectory(path, { turn: { target: guiTarget } });
+      if (target === null || target === undefined) throw panel === 'remote' ? await turnFailure(left) : new GuiError('action_failed');
       return target;
     },
-    refresh: async panel => {
-      if (panel === 'remote') { if (!await loadRemoteFiles()) throw new GuiError('action_failed'); }
+    refresh: async (panel, target) => {
+      if (panel === 'remote') { if (!await loadRemoteFiles(undefined, undefined, undefined, target === undefined ? undefined : { epoch: target, check: () => {} })) throw await turnFailure(target); }
       else if (panel === 'local2') { if (!await loadLocalFiles2(currentLocalPath2)) throw new GuiError('action_failed'); }
       else if (!await loadLocalFiles(currentLocalPath)) throw new GuiError('action_failed');
     },
-    select: (panel, names, mode) => {
+    select: async (panel, names, mode, target) => {
+      if (target !== undefined && !await turnHoldsConnection(target, true)) throw new GuiError('connection_changed', TURN_CONNECTION_GONE);
       if (!setPanelSelection(panel, names, mode)) throw new GuiError('invalid_args');
       setActivePanel(panel === 'remote' ? 'remote' : 'local');
       if (panel !== 'remote') setActiveLocalPanelId(panel);
@@ -19839,7 +22413,9 @@ const App: React.FC = () => {
       if (!profileConnector.current) throw new GuiError('blocked');
       return profileConnector.current(id, scope);
     },
-    disconnect: async () => { if (isConnected) await disconnectFromFtp('button'); },
+    disconnect: async target => { if (isConnected && !await disconnectFromFtp('button', target)) throw await turnFailure(target); },
+    guiTarget: () => captureGuiTarget(() => {}),
+    connection: () => invoke<{ target: number; holds: boolean }>('provider_gui_owner'),
     stop: async () => { await cancelActiveConnect(); if (syncPreflightPendingRef.current || remoteSyncRunningRef.current || batchOperationPendingRef.current || hasActiveTransfer || hasQueueActivity) await cancelTransfer(); },
     // Settings surface: typed open/close/read/update over the SAME public
     // persistence the UI uses. The general update merges allowlisted keys
@@ -19850,20 +22426,16 @@ const App: React.FC = () => {
     ...createSettingsHandlers({
       openGeneral: () => {
         setAiSettingsOpenRequest(false);
-        setSettingsInitialTab('general');
-        setSettingsInitialAppearanceSubTab(undefined);
-        setShowSettingsPanel(true);
+        openSettingsOn({ tab: 'general' });
       },
       openAi: () => {
-        setShowSettingsPanel(false);
+        closeSettings();
         setDevToolsOpen(true);
         window.dispatchEvent(new CustomEvent('devtools-panel-solo', { detail: 'agent' }));
         setAiSettingsOpenRequest(true);
       },
       closeAll: () => {
-        setShowSettingsPanel(false);
-        setSettingsInitialTab(undefined);
-        setSettingsInitialAppearanceSubTab(undefined);
+        closeSettings();
         setAiSettingsOpenRequest(false);
       },
       onAiProjection: setAiPublicSettings,
@@ -19886,12 +22458,15 @@ const App: React.FC = () => {
 
   return (
     <>
+      {leaveQuestion && !windowLocked && (
+        <GuardedCloseConfirm kind={leaveQuestion.kind} canAbort={false} onKeep={() => leaveQuestion.answer(false)} onConfirm={() => leaveQuestion.answer(true)} />
+      )}
       {lockNow.error && !isAppLocked && accountLockState !== 'needed' && <LockNowError error={lockNow.error} onClose={lockNow.dismissError} />}
       {/* Lock Screen - shown when app is locked with master password */}
       {isAppLocked && (masterPasswordSet || autoKeyringTotpRequired) && (
         <LockScreen
           mode={autoKeyringTotpRequired ? 'totp' : 'master'}
-          lockFeedback={lockNow.error && <LockNowError error={lockNow.error} onClose={lockNow.dismissError} />}
+          lockFeedback={lockFeedback}
           onUnlock={() => {
             setIsAppLocked(false);
             setAutoKeyringTotpRequired(false);
@@ -19907,7 +22482,7 @@ const App: React.FC = () => {
           renders nothing and lets the main app boot through. */}
       {vaultBootComplete && !isAppLocked && accountLockState === 'needed' && (
         <AccountLockScreen
-          lockFeedback={lockNow.error && <LockNowError error={lockNow.error} onClose={lockNow.dismissError} />}
+          lockFeedback={lockFeedback}
           onContinue={() => {
             setAccountLockState('ready');
             setServersRefreshKey(k => k + 1);
@@ -19968,6 +22543,7 @@ const App: React.FC = () => {
           onShowSiteCommand={() => setShowSiteCommand(true)}
           onShowConnectionScreen={handleNewTabFromSavedServer}
           showConnectionScreen={showConnectionScreen}
+          onConnectToUrl={() => setShowConnectUrlModal(true)}
           onOpenSettings={() => setShowSettingsPanel(true)}
           onShowExportImport={async () => {
             try {
@@ -19991,8 +22567,8 @@ const App: React.FC = () => {
           onShowMountManager={() => setShowMountManager({})}
           onUsersChanged={() => setServersRefreshKey(k => k + 1)}
           masterPasswordSet={masterPasswordSet}
-          onLockApp={() => { void lockNow.lock('vault'); }}
-          onLockAccount={() => lockNow.lock('account')}
+          onLockApp={() => { void lockFromWindow('vault'); }}
+          onLockAccount={() => lockFromWindow('account')}
           lockBusy={lockNow.busy}
           onSetupMasterPassword={() => setShowMasterPasswordSetup(true)}
           onRefresh={() => { if (isConnected) loadRemoteFiles(); loadLocalFiles(currentLocalPath); }}
@@ -20060,7 +22636,7 @@ const App: React.FC = () => {
           onToggleActivityLog={() => setShowActivityLog(v => !v)}
           onToggleDebugPanel={() => setShowDebugPanel(v => !v)}
           onShowAeroSync={openAeroSync}
-          onQuit={async () => { try { await getCurrentWindow().close(); } catch { /* noop */ } }}
+          onQuit={handleQuit}
           onCheckForUpdates={() => checkForUpdate(true)}
           hasActivity={hasActivity || hasQueueActivity}
           cardLayout={cardLayout}
@@ -20192,18 +22768,15 @@ const App: React.FC = () => {
                   ) : ['msi', 'exe', 'portable'].includes(updateAvailable.install_format) ? (
                     <button
                       onClick={async () => {
-                        setUpdateDownload(prev => prev ? { ...prev, installing: true } : null);
+                        setUpdateDownload(prev => prev ? { ...prev, installing: true, error: undefined } : null);
                         try {
                           await invoke('install_windows_update', {
                             downloadedPath: updateDownload.completedPath,
                             verificationMode: updateDownload.verification?.mode ?? 'VerificationUnavailable',
                           });
                         } catch (e) {
-                          // A refused portable update discards its downloaded ZIP, so
-                          // Install & Restart would only find a missing file: drop the
-                          // path and leave Retry, which downloads it again.
-                          const discarded = updateAvailable.install_format === 'portable';
-                          setUpdateDownload(prev => prev ? { ...prev, installing: false, error: String(e), ...(discarded ? { completedPath: undefined } : {}) } : null);
+                          const failure = updateInstallFailure(e, updateAvailable.install_format, t);
+                          setUpdateDownload(prev => prev ? { ...prev, installing: false, error: failure.message, ...(failure.keepsDownload ? {} : { completedPath: undefined }) } : null);
                         }
                       }}
                       className="bg-green-500 text-white px-3 py-2 rounded-lg font-medium text-sm hover:bg-green-400 transition-colors shadow-sm w-full flex items-center justify-center gap-1.5"
@@ -20293,7 +22866,7 @@ const App: React.FC = () => {
         )}
 
         <TransferQueue
-          items={transferQueue.items}
+          items={transferQueue.visibleItems}
           isVisible={transferQueue.isVisible}
           onToggle={transferQueue.toggle}
           onClear={transferQueue.clear}
@@ -20301,10 +22874,16 @@ const App: React.FC = () => {
           onStopAll={cancelTransfer}
           forceStopMode={isForceStopMode}
           onRemoveItem={transferQueue.removeItem}
+          canRetryItem={(id: string) => retryCallbacksRef.current.has(id)}
           onRetryItem={async (id: string) => {
             const stops = stopCountRef.current;
+            const unlocks = unlockCount();
             while (syncRunnerPendingRef.current || syncCancelPendingRef.current) await (syncRunnerPendingRef.current ?? syncCancelPendingRef.current);
             if (stopCountRef.current !== stops) return;
+            if (unlockCount() !== unlocks) {
+              notify.error(t('toast.remoteTargetChanged'));
+              return;
+            }
             const item = transferQueue.getItemNow(id);
             if (!item || (item.status !== 'error' && !(item.restored && item.status === 'pending'))) return;
             // TQ-7c: restored items go through smart resume (auto-connect).
@@ -20312,9 +22891,10 @@ const App: React.FC = () => {
               void resumeRestoredTransfers([id]);
               return;
             }
-            transferQueue.retryItem(id);
             const cb = retryCallbacksRef.current.get(id);
-            if (cb) cb();
+            if (!cb) return;
+            transferQueue.retryItem(id);
+            cb();
           }}
           onStartItem={transferQueue.startStaged}
           onStartAll={transferQueue.startAll}
@@ -20332,22 +22912,23 @@ const App: React.FC = () => {
             // TQ-7c: drop restored pending items + descriptors + callbacks.
             // Journal rewrite follows via the existing persist effect (or
             // clear eagerly when the queue will be empty).
-            const beforeCount = transferQueue.items.length;
+            const beforeCount = transferQueue.visibleItems.length;
             const removed = transferQueue.discardRestored();
             for (const id of removed) {
               journalDescriptorsRef.current.delete(id);
               retryCallbacksRef.current.delete(id);
             }
-            if (removed.length > 0 && removed.length === beforeCount) {
-              void invoke('clear_transfer_queue_journal_cmd').catch(() => undefined);
+            const { account } = transferQueue;
+            if (removed.length > 0 && removed.length === beforeCount && account !== undefined && journalHydratedRef.current.has(account)) {
+              void invoke('clear_transfer_queue_journal_cmd', { account, created: journalHydratedRef.current.get(account) }).catch(() => undefined);
             }
           }}
         />
-        {contextMenu.state.visible && <ContextMenu x={contextMenu.state.x} y={contextMenu.state.y} items={contextMenu.state.items} onClose={contextMenu.hide} />}
+        {contextMenu.state.visible && <ContextMenu x={contextMenu.state.x} y={contextMenu.state.y} items={contextMenu.state.items} transferRunning={overlayLockBlocked} onClose={contextMenu.hide} />}
         {settings.showTransferProgress !== false && (
           <TransferToastContainer
-            onToggleQueue={transferQueue.items.length > 0 ? transferQueue.toggle : undefined}
-            queueOpen={transferQueue.isVisible && transferQueue.items.length > 0}
+            onToggleQueue={transferQueue.visibleItems.length > 0 ? transferQueue.toggle : undefined}
+            queueOpen={transferQueue.isVisible && transferQueue.visibleItems.length > 0}
           />
         )}
         <GlobalTooltip />
@@ -20366,7 +22947,7 @@ const App: React.FC = () => {
             initialTab={aeroSync.initialTab}
             context={aeroSync.context}
             onClose={() => setAeroSync(null)}
-            onBusyChange={setAeroSyncBusy}
+            onBusyChange={handleAeroSyncBusyChange}
             onApplyMirrorLeftToRight={handleCompareMirrorLeftToRight}
             onApplyMirrorRightToLeft={handleCompareMirrorRightToLeft}
             onExecutePreset={executeSyncPresetPlan}
@@ -20441,6 +23022,7 @@ const App: React.FC = () => {
         <RemoteSyncResultDialog
           report={remoteSyncResult?.report ?? null}
           localLocal={remoteSyncResult?.localLocal ?? false}
+          leftOut={remoteSyncResult?.leftOut}
           onClose={() => setRemoteSyncResult(null)}
         />
 
@@ -20530,6 +23112,7 @@ const App: React.FC = () => {
             branch={gitHubCommitDialog.branch}
             writeMode={gitHubCommitDialog.writeMode}
             workingBranch={gitHubCommitDialog.workingBranch}
+            encrypted={gitHubCommitDialog.files.some(file => inOpenCryptFolder(file.remote))}
             onCommit={gitHubCommitDialog.onCommit}
             onCancel={gitHubCommitDialog.onCancel || (() => setGitHubCommitDialog(null))}
           />
@@ -20560,7 +23143,7 @@ const App: React.FC = () => {
           <GitHubLocalSyncWarning
             unpushedCount={gitHubSyncWarning.unpushedCount}
             branch={gitHubSyncWarning.branch}
-            onPushFirst={() => gitHubSyncWarning.resolve('push')}
+            onPushFirst={gitHubSyncWarning.canPushFirst ? () => gitHubSyncWarning.resolve('push') : undefined}
             onContinue={() => gitHubSyncWarning.resolve('continue')}
             onCancel={() => gitHubSyncWarning.resolve('cancel')}
           />
@@ -20968,7 +23551,7 @@ const App: React.FC = () => {
                 <Loader2 size={22} className="text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
                 <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">{t('toast.stillConnecting')}</h3>
               </div>
-              <p className="text-sm text-gray-600 dark:text-gray-300 mb-5">{t('toast.stillConnectingHint')}</p>
+              <StillConnectingReason connectToken={() => activeConnectTokenRef.current} />
               <div className="flex justify-end gap-2">
                 <button
                   onClick={() => {
@@ -21066,11 +23649,16 @@ const App: React.FC = () => {
         />
         <ShortcutsDialog isOpen={showShortcutsDialog} onClose={() => setShowShortcutsDialog(false)} />
         <SettingsPanel
+          key={`settings-${windowMount}`}
           isOpen={showSettingsPanel}
-          onClose={() => { setShowSettingsPanel(false); setSettingsInitialTab(undefined); setSettingsInitialAppearanceSubTab(undefined); setSettingsInitialKeystorePath(undefined); }}
+          isAppLocked={isAppLocked || accountLockState === 'needed'}
+          onClose={closeSettings}
           onOpenCloudPanel={() => setShowCloudPanel(true)}
+          cloudStopping={cloudStopping}
           onActivityLog={{ logRaw: humanLog.logRaw }}
           initialTab={settingsInitialTab}
+          openRequest={settingsRequest}
+          initialOAuthProvider={settingsInitialOAuthProvider}
           initialAppearanceSubTab={settingsInitialAppearanceSubTab}
           initialKeystoreImportPath={settingsInitialKeystorePath}
           onServersChanged={() => setServersRefreshKey(k => k + 1)}
@@ -21088,6 +23676,9 @@ const App: React.FC = () => {
           onPrevious={previewPrevious}
           hasNext={hasPreviewNext}
           hasPrevious={hasPreviewPrevious}
+          onDirtyChange={(dirty) => { previewDirtyRef.current = dirty; }}
+          editingLocked={quitPending}
+          isEditingLocked={() => quitPendingRef.current}
           onEdit={universalPreviewFile ? () => {
             const pf = universalPreviewFile;
             closeUniversalPreview();
@@ -21095,9 +23686,11 @@ const App: React.FC = () => {
           } : undefined}
         />
         <CloudPanel
+          key={`cloud-${windowMount}`}
           isOpen={showCloudPanel}
           onClose={() => setShowCloudPanel(false)}
           onOpenServers={() => setShowConnectionScreen(true)}
+          account={tabsAccount}
         />
         {showVaultPanel && <VaultPanel onClose={() => setShowVaultPanel(false)} initialMode={showVaultPanel.mode} initialContainerKind={showVaultPanel.containerKind} initialPath={showVaultPanel.path} initialFiles={showVaultPanel.files} initialFolderPath={showVaultPanel.folderPath} initialOutputDir={showVaultPanel.outputDir} isConnected={isConnected} iconProvider={iconProvider} onOverlaySessionChange={handleAeroVaultOverlaySessionChange} onVaultCreated={(dir) => {
           // Refresh whichever local panel is showing the folder the new vault was
@@ -21122,15 +23715,8 @@ const App: React.FC = () => {
               passwordForm: details.passwordForm,
               saltForm: details.saltForm,
             })}
-            onLocked={() => {
-              setRcloneCryptVaultId(null);
-              setCryptOverlayOwner(null);
-              lockSessionCryptOverlay({ sessionId: activeSessionId ?? undefined });
-              void (async () => {
-                await invoke('provider_clear_crypt_overlay', { full: true }).catch(() => undefined);
-                await loadRemoteFiles(undefined, true);
-              })();
-            }}
+            onLocked={hardLockActiveCryptOverlay}
+            lockBlocked={overlayLockBlocked}
           />
         )}
         {showAeroCryptUnlock && (
@@ -21150,15 +23736,8 @@ const App: React.FC = () => {
               keyfilePath: details.keyfilePath || null,
               useDefaultSalt: details.useDefaultSalt || null,
             })}
-            onLocked={() => {
-              setAeroCryptVaultId(null);
-              setCryptOverlayOwner(null);
-              lockSessionCryptOverlay({ sessionId: activeSessionId ?? undefined });
-              void (async () => {
-                await invoke('provider_clear_crypt_overlay', { full: true }).catch(() => undefined);
-                await loadRemoteFiles(undefined, true);
-              })();
-            }}
+            onLocked={hardLockActiveCryptOverlay}
+            lockBlocked={overlayLockBlocked}
           />
         )}
         {badgeRecoveryKit && (
@@ -21403,9 +23982,25 @@ const App: React.FC = () => {
             onRefreshFiles={() => loadRemoteFiles(undefined, true)}
           />
         )}
+        {showConnectUrlModal && (
+          <ConnectUrlModal onClose={() => setShowConnectUrlModal(false)} />
+        )}
+        {externalUrlConfirm && (
+          <ExternalUrlConfirm
+            request={externalUrlConfirm.request}
+            matchedProfileName={externalUrlConfirm.matchedProfileName}
+            matchedProfileId={externalUrlConfirm.matchedProfileId}
+            matchedProfileStart={externalUrlConfirm.matchedProfileStart}
+            s3SigningRegion={externalUrlConfirm.s3SigningRegion}
+            matchedProfileEndpoint={externalUrlConfirm.matchedProfileEndpoint}
+            onConfirm={(answer) => settleExternalUrlConfirm(answer)}
+            onCancel={() => settleExternalUrlConfirm(null)}
+          />
+        )}
         {shareLinkDialog && (
           <ShareLinkModal
             path={shareLinkDialog.path}
+            isDir={shareLinkDialog.isDir}
             fileName={shareLinkDialog.fileName}
             providerName={shareLinkDialog.providerName}
             providerIcon={shareLinkDialog.providerIcon}
@@ -21439,6 +24034,14 @@ const App: React.FC = () => {
         {showKDriveTrash && (
           <KDriveTrashManager
             onClose={() => setShowKDriveTrash(false)}
+            onRefreshFiles={() => loadRemoteFiles(undefined, true)}
+          />
+        )}
+        {showDosyaTrash && dosyaTrashOwner && dosyaTrashOwner.sessionId === activeSessionId && (
+          <DosyaTrashManager
+            key={dosyaTrashOwner.generation}
+            generation={dosyaTrashOwner.generation}
+            onClose={() => setShowDosyaTrash(false)}
             onRefreshFiles={() => loadRemoteFiles(undefined, true)}
           />
         )}
@@ -21604,10 +24207,13 @@ const App: React.FC = () => {
           {/* IntroHub stays mounted across connect/disconnect so the saved
               servers list is already rendered when the user comes back via
               the Home button or '+' tab. Hidden via CSS when a session is in
-              the foreground: zero remount = zero flash of the empty state. */}
-          <div className={showConnectionScreen ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+              the foreground: zero remount = zero flash of the empty state.
+              Only another account mounts it anew (see `windowMount`). */}
+          <div className={showConnectionScreen ? 'flex-1 min-h-0 flex flex-col' : 'hidden'} {...(formsLocked ? { inert: '' } : {})}>
             <IntroHub
               visible={showConnectionScreen}
+              key={windowMount}
+              formsGuardRef={formsGuardRef}
               vaultReady={vaultBootComplete && !isAppLocked && !showMasterPasswordSetup}
               registerProfileConnector={registerProfileConnector}
               connectionParams={connectionParams}
@@ -21641,6 +24247,7 @@ const App: React.FC = () => {
               isAeroCloudConnected={isCloudActive}
               isAeroCloudPaused={isCloudPaused}
               onAeroFile={handleToggleAeroFile}
+              onConnectToUrl={() => setShowConnectUrlModal(true)}
               onOpenCrossProfile={(opts) => setShowCrossProfilePanel(opts ?? {})}
               onOpenMountManager={() => setShowMountManager({})}
               onSavedServerConnect={asConnectPhase(async (params, initialPath, localInitialPath, signInMark, connectScope = new ConnectScope()) => {
@@ -21651,6 +24258,14 @@ const App: React.FC = () => {
                 // The form should only appear when clicking Edit, not when connecting
 
                 const normalizedParams = normalizeProviderConnectionParams(params);
+                // A saved generic Swift profile must name its auth URL. Without
+                // this check the saved-connect path would park/disconnect the
+                // current session and only then fail on the empty host (the
+                // Blomp preset is unaffected: its default is applied above).
+                if (normalizedParams.protocol === 'swift' && !normalizedParams.server?.trim()) {
+                  notify.error(t('toast.missingFields'), t('toast.fillEndpointCreds'));
+                  return 'failed' as const;
+                }
                 // See connectToFtpImpl: the branches that swallow a failed
                 // listing need the epoch to tell an abort from a soft failure.
                 const connectEpoch = connectAbortEpochRef.current;
@@ -21726,6 +24341,13 @@ const App: React.FC = () => {
                     setCryptOverlayOwner({ savedServerId: savedOverlaySavedId, sessionId: null });
                     markSessionOverlayKind({ savedServerId: savedOverlaySavedId }, savedOverlayHint.kind, savedOverlayHint.anchor);
                     if (savedOverlayHint.opensOutside) {
+                      const closedFolder = savedOverlayHint.anchor;
+                      try {
+                        await connectScope.step(() => closeOverlayFolder(closedFolder, () => connectPhase === remoteConnectPhaseVersionRef.current));
+                      } catch (error) { connectScope.assert();
+                        notify.error(t('connection.connectionFailed'), String(error));
+                        return 'failed' as const;
+                      }
                       const listedPath = (savedOauthResp as (FileListResponse & { display_current_path?: string }) | null)?.display_current_path || savedOauthResp?.current_path || savedOauthInitialPath;
                       overlaySuppressedRef.current = false;
                       setRemoteFiles(savedOauthResp?.files ?? []);
@@ -21778,7 +24400,12 @@ const App: React.FC = () => {
                   // Pass normalizedParams so persistQuotaToProfile picks up
                   // savedServerId from the saved profile (connectionParams state
                   // is intentionally not mutated during onSavedServerConnect).
-                  fetchStorageQuota(normalizedParams.protocol, normalizedParams, { newConnection: true });
+                  fetchStorageQuota(normalizedParams.protocol, normalizedParams, { newConnection: true, tab: {
+                    params: normalizedParams,
+                    savedServerId: normalizedParams.savedServerId || null,
+                    currentPath: savedOauthResp?.current_path || savedOauthInitialPath,
+                    capture: null,
+                  } });
                   // Reset form for next "Add New Server"
                   setConnectionParams({ server: '', username: '', password: '' });
                   setQuickConnectDirs({ remoteDir: '', localDir: '' });
@@ -21804,6 +24431,8 @@ const App: React.FC = () => {
                         ? 'ImageKit'
                       : normalizedParams.protocol === 'uploadcare'
                         ? 'Uploadcare'
+                      : normalizedParams.protocol === 'dosya'
+                        ? `Dosya ${normalizedParams.options?.bucket || ''}`.trim()
                         : normalizedParams.protocol === 'koofr'
                           ? `Koofr ${normalizedParams.username}`
                         : normalizedParams.protocol === 'opendrive'
@@ -21826,6 +24455,9 @@ const App: React.FC = () => {
                     : providerName;
                   const logId = humanLog.logStart('CONNECT', { server: maskedProviderName, protocol: protocolLabel });
 
+                  // The held preparation attempt of this saved connect, ended
+                  // below if no connect took it over.
+                  let savedHeldProbeToken: string | null = null;
                   try {
                     // Refused before any state change or request (connectStartFolder).
                     const savedProviderStartFolder = connectStartFolder(initialPath, normalizedParams.username);
@@ -21850,25 +24482,83 @@ const App: React.FC = () => {
 
                     // Resolve {username} placeholder before any path enters
                     // the connect flow. See resolveUsernameTemplate doc.
-                    // Then strip the literal Nextcloud WebDAV root for
-                    // legacy TAB.DIGITAL / Felicloud / Nextcloud profiles
-                    // saved before basePath was dropped from the preset.
+                    // Then read a hosted Nextcloud WebDAV root saved as the
+                    // start folder as the root, by the rule the overlay
+                    // folder is read with (see startAndScope).
                     const templateResolved = savedProviderStartFolder;
-                    const resolvedSavedInitialPath = stripLegacyNextcloudWebdavRoot(
+                    // Same one-time server probe as the other connect path:
+                    // the attempt is armed first so Escape reaches it, and a
+                    // cancelled probe never reaches `runConnect`.
+                    let savedBound = false;
+                    if (normalizedParams.savedServerId) {
+                      // A newer connect began meanwhile, as on the other
+                      // saved-connect path: this one ends here.
+                      if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+                        humanLog.updateEntry(logId, { status: 'cancelled' });
+                        return 'failed' as const;
+                      }
+                      // Held until `runConnect` takes it over, as on the other
+                      // saved-connect path.
+                      const probeToken = holdConnectAttempt();
+                      savedHeldProbeToken = probeToken;
+                      // The endpoint this connect opens, as on the other path.
+                      const savedEndpoint = connectEndpoint(normalizedParams);
+                      try {
+                        savedBound = await connectScope.step(() => resolveSavedKeepWritten(normalizedParams.savedServerId, {
+                          settle: (savedServerId) => invoke<boolean | null>('settle_saved_jianguoyun_dav_folder', { savedServerId, expectedEndpoint: savedEndpoint, connectToken: probeToken }),
+                          // Strict, as on the other saved connect path above.
+                          loadProfiles: () => loadSavedServerProfilesStrict(),
+                          endpoint: savedEndpoint,
+                          account: { before: connectScope.accountAt, now: accountChangeGeneration },
+                        }));
+                        if (attemptCancelled(probeToken)) throw new Error(CONNECT_CANCELLED_MARKER);
+                      } catch (error) {
+                        releaseHeldAttempt(probeToken);
+                        // The catch below stays silent on a cancel because
+                        // runConnect toasts it; a cancel here never reached
+                        // runConnect, so it is toasted here. Its CONNECT row
+                        // is settled as cancelled, not left running.
+                        if (isConnectCancelledError(error)) {
+                          humanLog.updateEntry(logId, { status: 'cancelled' });
+                          notify.info(t('toast.connectionCancelled'));
+                        }
+                        throw error;
+                      }
+                    }
+                    const resolvedSavedInitialPath = startAndScope(
                         templateResolved,
+                        null,
                         normalizedParams.providerId,
                         normalizedParams.username,
-                    );
-                    const providerPayload = await connectScope.step(() => buildProviderParams(normalizedParams, resolvedSavedInitialPath, connectScope));
+                        normalizedParams.server,
+                        savedBound,
+                    ).start;
+                    const providerPayload = await connectScope.step(() => buildProviderParams({ ...normalizedParams, profileStart: initialPath ?? '' }, resolvedSavedInitialPath, connectScope, savedHeldProbeToken));
                     const connectedParams = providerPayload.effectiveParams;
                     const providerParams = providerPayload.providerParams;
 
                     logger.debug('[onSavedServerConnect] provider protocol:', providerParams.protocol);
-                    const savedConnHost = connectedParams.server || getProviderHostFallback(connectedParams.protocol, connectedParams.username);
-                    const { resolvedIp: savedIp, connectingLogId: savedConnLogId } = await connectScope.step(() => logConnectionSteps(savedConnHost, connectedParams.port || 443, connectedParams.protocol || 'ftp'));
+                    // Armed before the DNS row, as on the Quick Connect path,
+                    // unless a newer connect owns the live attempt.
+                    if (!savedHeldProbeToken) {
+                      if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+                        humanLog.updateEntry(logId, { status: 'cancelled' });
+                        return 'failed' as const;
+                      }
+                      savedHeldProbeToken = holdConnectAttempt();
+                    }
+                    const savedConnHost = connectLogHost(connectedParams.protocol, connectedParams.server, providerParams, () => getProviderHostFallback(connectedParams.protocol, connectedParams.username));
+                    const { resolvedIp: savedIp, hostname: savedConnLogHost, connectingLogId: savedConnLogId } = await connectScope.step(() => logConnectionSteps(savedConnHost, connectedParams.port || 443, connectedParams.protocol || 'ftp', savedHeldProbeToken));
                       const savedProviderReceipt: ConnectReceipt = { phase: connectPhase };
-                      await connectUnderRow(savedConnLogId, () => connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, savedProviderReceipt)));
+                      await connectUnderRow(savedConnLogId, () => connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, savedProviderReceipt, savedHeldProbeToken)));
                       const savedProviderReplacedAt = savedProviderReceipt.mark!;
+                      // The start folder this connection opened, for the
+                      // used-storage scan, as on the other connect path.
+                      // It travels with this connect into its tab (M12).
+                      const savedScanProfileId = connectedParams.savedServerId || normalizedParams.savedServerId;
+                      const savedScanCapture: ScanCapture | null = savedScanProfileId
+                        ? scanCaptureOf(connectedParams, resolvedSavedInitialPath || '/')
+                        : null;
 
                       const isFilenConnect =
                         connectedParams.protocol === 'filen' ||
@@ -21887,7 +24577,7 @@ const App: React.FC = () => {
                           // best-effort badge enrichment only
                         }
                       }
-                    if (savedConnLogId) humanLog.updateEntry(savedConnLogId, { status: 'success', message: t('activity.connected_to', { ip: savedIp || savedConnHost, port: String(connectedParams.port || 443) }) });
+                    if (savedConnLogId) humanLog.updateEntry(savedConnLogId, { status: 'success', message: t('activity.connected_to', { ip: savedIp || (savedConnLogHost ?? ''), port: String(connectedParams.port || 443) }) });
                     logConnectionSuccess(connectedParams.protocol || 'ftp', connectedParams.username, {
                       tlsMode: connectedParams.options?.tlsMode,
                       private_key_path: connectedParams.options?.private_key_path || undefined,
@@ -21896,8 +24586,6 @@ const App: React.FC = () => {
                     setConnectionParams(connectedParams);
 
                     setIsConnected(true); setShowRemotePanel(true); setShowLocalPreview(false);
-                    humanLog.logSuccess('CONNECT', { server: maskedProviderName, protocol: protocolLabel }, logId);
-                    notify.success(t('toast.connected'), t('toast.connectedTo', { server: providerName }));
 
                     // Load files using provider API. Re-use the {username}-resolved
                     // path computed above so a Nextcloud-based saved profile's
@@ -21906,9 +24594,12 @@ const App: React.FC = () => {
                     const overlaySavedId = connectedParams.savedServerId || normalizedParams.savedServerId;
                     const startFolder = await connectScope.step(() => placeStartFolder(resolvedSavedInitialPath));
                     const overlayHint = await connectScope.step(() => getProfileOverlayHint(overlaySavedId, startFolder));
-                    const response = await connectScope.step(() => withRemoteListSpinner(() => invoke<{ files: any[]; current_path: string }>(overlayHint?.opensOutside ? 'provider_change_dir' : 'provider_list_files', {
+                    const response = await connectScope.step(() => withRemoteListSpinner(() => startFolderListing(startFolder, connectedParams.protocol, invoke<{ files: any[]; current_path: string }>(overlayHint?.opensOutside ? 'provider_change_dir' : 'provider_list_files', {
                       path: overlayHint?.opensOutside ? startFolder || '/' : startFolder || null
-                    }), listingReason(startFolder)));
+                    }), savedProviderReplacedAt), listingReason(startFolder)));
+                    // Said once the folder is open: a login alone is not a connection.
+                    humanLog.logSuccess('CONNECT', { server: maskedProviderName, protocol: protocolLabel }, logId);
+                    notify.success(t('toast.connected'), t('toast.connectedTo', { server: providerName }));
 
                     const files = response.files.map(f => ({
                       name: f.name,
@@ -21931,6 +24622,9 @@ const App: React.FC = () => {
                       overlayReloadedVaultRef.current = null;
                       setCryptOverlayOwner({ savedServerId: overlaySavedId, sessionId: null });
                       markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
+                      if (overlayHint.opensOutside) {
+                        await connectScope.step(() => closeOverlayFolder(overlayHint.anchor, () => connectPhase === remoteConnectPhaseVersionRef.current));
+                      }
                     }
                     if (overlayHint && overlaySavedId && !overlayHint.opensOutside) {
                       overlaySuppressedRef.current = true;
@@ -21950,6 +24644,11 @@ const App: React.FC = () => {
                       resolvedLocalPath2 = await connectScope.step(() => safeChangeLocalDirectory(localInitialPath));
                     }
 
+                    // Given no folder, the connect landed in the login folder
+                    // the server picks: the start of a profile that names none.
+                    const savedTabScanCapture: ScanCapture | null = savedScanCapture && !resolvedSavedInitialPath
+                      ? { ...savedScanCapture, start: response.current_path }
+                      : savedScanCapture;
                     if (await connectScope.step(() => createSession(
                       providerName,
                       connectedParams,
@@ -21959,6 +24658,7 @@ const App: React.FC = () => {
                       undefined,
                       overlayHint ? placeUnderLoginFolder(startFolder, overlayHint.loginFolder) || response.current_path || '/' : undefined,
                       savedProviderReplacedAt,
+                      savedTabScanCapture,
                     )) === 'stale') return 'failed' as const;
                     if (overlayHint && overlaySavedId) {
                       markSessionOverlayKind({ savedServerId: overlaySavedId }, overlayHint.kind, overlayHint.anchor);
@@ -21969,7 +24669,12 @@ const App: React.FC = () => {
                     // reload hit "Not connected"; the effect runs once the connection
                     // state has settled, exactly like the manual Refresh that works.
                     if (overlaySavedId && shouldAutoUnlockOverlayOnConnect(overlayHint)) setPendingOverlayUnlock(overlaySavedId);
-                    fetchStorageQuota(connectedParams.protocol, connectedParams, { newConnection: true });
+                    fetchStorageQuota(connectedParams.protocol, connectedParams, { newConnection: true, tab: {
+                      params: connectedParams,
+                      savedServerId: connectedParams.savedServerId || normalizedParams.savedServerId || null,
+                      currentPath: response.current_path,
+                      capture: savedTabScanCapture,
+                    } });
                     // Clear the standalone connect-failure marker (#180 /
                     // 4486730822). Separate signal from health.
                     {
@@ -21980,15 +24685,29 @@ const App: React.FC = () => {
                     setConnectionParams({ server: '', username: '', password: '' });
                     setQuickConnectDirs({ remoteDir: '', localDir: '' });
                     return 'connected' as const;
-                  } catch (error) { connectScope.assert();
+                  } catch (error) {
+                    // A connect the GUI controller stopped (its scope rethrows
+                    // here) settles its CONNECT row first, so the row is not
+                    // left running; the stop still propagates.
+                    try { connectScope.assert(); } catch (stopped) {
+                      humanLog.updateEntry(logId, { status: 'cancelled' });
+                      throw stopped;
+                    }
                     // W3.1: user-cancelled connect, no error toast (runConnect
                     // already toasted). finally re-enables the form. Still
                     // report 'failed': a bare return reaches performConnect as
                     // undefined, which it maps to 'connected', leaving the GUI
                     // controller waiting on a commit that will never happen.
-                    if (isConnectCancelledError(error)) return 'failed' as const;
+                    // Its CONNECT row is settled as cancelled, not left running.
+                    if (isConnectCancelledError(error)) {
+                      humanLog.updateEntry(logId, { status: 'cancelled' });
+                      return 'failed' as const;
+                    }
                     // Nor is a listing aborted from the panel spinner's Cancel.
-                    if (isListingCancelled(error)) return 'failed' as const;
+                    if (isListingCancelled(error)) {
+                      humanLog.updateEntry(logId, { status: 'cancelled' });
+                      return 'failed' as const;
+                    }
                     // Issue #128: surface dedicated 2FA prompt for MEGA / Filen / Internxt.
                     // Check for the 2FA challenge BEFORE emitting the failure log so the
                     // activity panel shows the "enter 2FA hint" line instead of the misleading
@@ -21998,7 +24717,9 @@ const App: React.FC = () => {
                       setLoading(false);
                       return 'pending_human' as const;
                     }
-                    reportConnectFailure(logId, error);
+                    if (error instanceof StartFolderMissing) {
+                      await leaveMissingStartFolder(error, { logId, server: maskedProviderName, phase: connectPhase });
+                    } else reportConnectFailure(logId, error);
                     // #180 / 4486730822: stamp the standalone connect-failure
                     // marker so the My Servers card surfaces a failed login
                     // even when the Activity Log is closed.
@@ -22007,6 +24728,7 @@ const App: React.FC = () => {
                       if (savedId) void recordProfileConnectFailure(savedId, error);
                     }
                   } finally {
+                    if (savedHeldProbeToken) releaseHeldAttempt(savedHeldProbeToken);
                     setLoading(false);
                   }
                   return 'failed' as const;
@@ -22017,6 +24739,8 @@ const App: React.FC = () => {
                 // Navigation Sync is reset by parkActiveSession, which keeps the old tab's.
                 const protocolLabel = connectionViaLabel(params);
                 const logId = humanLog.logStart('CONNECT', { server: params.server, protocol: protocolLabel });
+                // The attempt armed before the DNS row, which the connect takes over.
+                let savedFtpHeldToken: string | null = null;
                 try {
                   // Refused before any state change or request (connectStartFolder).
                   const savedFtpStartFolder = connectStartFolder(initialPath, params.username);
@@ -22026,7 +24750,14 @@ const App: React.FC = () => {
                   try { await connectScope.step(() => invoke('provider_disconnect')); } catch { connectScope.assert(); }
 
                   const savedFtpProto = params.protocol || 'ftp';
-                  const { resolvedIp: savedFtpIp, connectingLogId: savedFtpConnLogId } = await connectScope.step(() => logConnectionSteps(params.server, params.port || 21, savedFtpProto));
+                  // Armed before the DNS row, as on the Quick Connect path,
+                  // unless a newer connect owns the live attempt.
+                  if (connectPhase !== remoteConnectPhaseVersionRef.current) {
+                    humanLog.updateEntry(logId, { status: 'cancelled' });
+                    return 'failed' as const;
+                  }
+                  savedFtpHeldToken = holdConnectAttempt();
+                  const { resolvedIp: savedFtpIp, hostname: savedFtpLogHost, connectingLogId: savedFtpConnLogId } = await connectScope.step(() => logConnectionSteps(params.server, params.port || 21, savedFtpProto, savedFtpHeldToken));
                   const savedFtpReceipt: ConnectReceipt = { phase: connectPhase };
                   await connectUnderRow(savedFtpConnLogId, () => connectScope.step(() => runConnect('connect_ftp', {
                     ...(params as unknown as Record<string, unknown>),
@@ -22034,9 +24765,9 @@ const App: React.FC = () => {
                     portKnockingEnabled: params.options?.portKnockingEnabled === true,
                     portKnockingSequence: params.options?.portKnockingSequence || null,
                     portKnockingProtocol: params.options?.portKnockingProtocol || 'tcp',
-                  }, connectScope, savedFtpReceipt)));
+                  }, connectScope, savedFtpReceipt, savedFtpHeldToken)));
                   const savedFtpReplacedAt = savedFtpReceipt.mark!;
-                  if (savedFtpConnLogId) humanLog.updateEntry(savedFtpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: savedFtpIp || params.server, port: String(params.port || 21) }) });
+                  if (savedFtpConnLogId) humanLog.updateEntry(savedFtpConnLogId, { status: 'success', message: t('activity.connected_to', { ip: savedFtpIp || (savedFtpLogHost ?? ''), port: String(params.port || 21) }) });
                   // Clear standalone connect-failure marker (#180 / 4486730822).
                   if (params.savedServerId) {
                     void clearProfileConnectFailure(params.savedServerId);
@@ -22089,7 +24820,11 @@ const App: React.FC = () => {
                   // report 'failed': a bare return reaches performConnect as
                   // undefined, which it maps to 'connected', leaving the GUI
                   // controller waiting on a commit that will never happen.
-                  if (isConnectCancelledError(error)) return 'failed' as const;
+                  // Its CONNECT row is settled as cancelled, not left running.
+                  if (isConnectCancelledError(error)) {
+                    humanLog.updateEntry(logId, { status: 'cancelled' });
+                    return 'failed' as const;
+                  }
                   // Nor is a listing the user aborted from the panel spinner:
                   // the login worked, so no failure marker on the card (the
                   // marker is recorded below, and these returns skip it).
@@ -22111,6 +24846,7 @@ const App: React.FC = () => {
                     void recordProfileConnectFailure(params.savedServerId, error);
                   }
                 } finally {
+                  if (savedFtpHeldToken) releaseHeldAttempt(savedFtpHeldToken);
                   setLoading(false);
                 }
                 return 'failed' as const;
@@ -22131,7 +24867,7 @@ const App: React.FC = () => {
                   setShowConnectionScreen(false);
                   setActivePanel('local');
                   setShowSidebar(true);
-                  await loadLocalFiles(currentLocalPath || '/');
+                  await showLocalFolder();
                 }
               }}
             />
@@ -22318,12 +25054,12 @@ const App: React.FC = () => {
                       <button
                         data-testid={TID.toolbarCancelAll}
                         onClick={cancelTransfer}
-                        disabled={!syncPreflightPending && !remoteSyncRunningRef.current && !syncCancelling && !isForceStopMode && !hasActiveTransfer && !hasQueueActivity}
+                        disabled={!syncPreflightPending && !remoteSyncRunningRef.current && !syncCancelling && !isForceStopMode && !hasActiveTransfer && !hasOwnQueueActivity}
                         className={`px-3 py-1.5 rounded-lg text-sm flex items-center gap-1.5 transition-all ${syncCancelling
                           ? 'bg-red-500 text-white shadow-sm cursor-wait'
                           : isForceStopMode
                             ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm hover:shadow-md animate-pulse'
-                            : (syncPreflightPending || remoteSyncRunningRef.current || hasActiveTransfer || hasQueueActivity)
+                            : (syncPreflightPending || remoteSyncRunningRef.current || hasActiveTransfer || hasOwnQueueActivity)
                               ? 'bg-red-500 hover:bg-red-600 text-white shadow-sm hover:shadow-md animate-pulse'
                               : 'bg-gray-200 dark:bg-gray-600 text-gray-400 dark:text-gray-500 cursor-not-allowed'
                           }`}
@@ -22367,6 +25103,16 @@ const App: React.FC = () => {
                         <Zap size={16} />
                         {effectiveTransferSpeedLabel}
                       </button>
+                      {canOpenSshShell && (
+                        <button
+                          onClick={openSshShell}
+                          className="px-3 py-1.5 rounded-lg text-sm flex items-center gap-1.5 transition-colors bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500"
+                          title={t('devtools.terminalPanel.sshShellTo', { host: serverHost(liveConnectionParams.server) })}
+                        >
+                          <Terminal size={16} />
+                          SSH
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -22552,51 +25298,15 @@ const App: React.FC = () => {
                         Overlays Path (where names encrypt/decrypt). When the cwd
                         is outside the scope we swap it for an 'Overlays Path' nav
                         button below that jumps back into the encrypted anchor. */}
-                    {overlayBadgeKind && overlayInScope && (() => {
-                      const isAero = overlayBadgeKind === 'aerocrypt';
-                      const label = isAero ? 'AEROCRYPT' : 'RCLONE CRYPT';
-                      const litCls = isAero
-                        ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-500 border-emerald-500/30'
-                        : 'bg-blue-500/20 hover:bg-blue-500/30 text-blue-500 border-blue-500/30';
-                      const greyCls = 'bg-gray-400/15 text-gray-400 border-gray-400/30';
-                      // CWP-20B 'outside': overlay unlocked but the current path is
-                      // outside its bound scope, i.e. this folder is plaintext.
-                      // Amber dim distinguishes it from 'locked' (vault locked).
-                      const outsideCls = 'bg-amber-500/15 text-amber-500 border-amber-500/30';
-                      const stateCls = overlayBadgeState === 'active'
-                        ? `${litCls} cursor-pointer`
-                        : overlayBadgeState === 'decrypting'
-                          ? `${greyCls} animate-pulse cursor-wait`
-                          : overlayBadgeState === 'outside'
-                            ? `${outsideCls} hover:bg-amber-500/25 cursor-pointer`
-                            : `${greyCls} hover:bg-gray-400/25 cursor-pointer`;
-                      const iconCls = overlayBadgeState === 'active'
-                        ? (isAero ? 'text-emerald-400' : 'text-blue-400')
-                        : overlayBadgeState === 'outside'
-                          ? 'text-amber-500'
-                          : 'text-gray-400';
-                      const title = overlayBadgeState === 'active'
-                        ? `${label} · ${t('aerocrypt.lock')}`
-                        : overlayBadgeState === 'decrypting'
-                          ? `${label} · …`
-                          : overlayBadgeState === 'outside'
-                            ? `${label} · ${t('aerocrypt.outsideScope')}`
-                            : `${label} · ${t('aerocrypt.unlock')}`;
-                      return (
-                        <button
-                          type="button"
-                          disabled={overlayBadgeState === 'decrypting'}
-                          onClick={toggleActiveCryptOverlay}
-                          onContextMenu={showCryptBadgeMenu}
-                          className={`flex-shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${stateCls}`}
-                          title={title}
-                          aria-label={title}
-                        >
-                          <Lock size={11} className={iconCls} />
-                          {label}
-                        </button>
-                      );
-                    })()}
+                    {overlayBadgeKind && overlayInScope && (
+                      <CryptOverlayBadge
+                        kind={overlayBadgeKind}
+                        state={overlayBadgeState}
+                        lockBlocked={overlayLockBlocked}
+                        onToggle={toggleActiveCryptOverlay}
+                        onMenu={showCryptBadgeMenu}
+                      />
+                    )}
                     {/* EF-02: overlay armed but the cwd is OUTSIDE the Overlays
                         Path — offer a one-click jump into the encrypted anchor
                         (crypt-aware nav, mirroring the BreadcrumbBar onNavigate
@@ -22694,6 +25404,28 @@ const App: React.FC = () => {
                         opendrive: () => setShowOpenDriveTrash(true),
                         yandexdisk: () => setShowYandexTrash(true),
                         kdrive: () => setShowKDriveTrash(true),
+                        dosya: async () => {
+                          // The backend connection this panel lists from; the
+                          // trash commands refuse once another one holds the slot.
+                          // Read only while the backend serves this tab: during a
+                          // switch back it still holds the other connection.
+                          const notServing = () => notify.error(t('common.failed'), t('toast.remoteTargetChanged'));
+                          if (!backendServesLiveTab()) { notServing(); return; }
+                          const target = snapshotQueuedTarget();
+                          const sessionId = activeSessionId;
+                          const seq = ++dosyaTrashOpenSeqRef.current;
+                          let generation: number;
+                          try {
+                            generation = await invoke<number>('provider_connection_generation');
+                          } catch (e) {
+                            if (seq === dosyaTrashOpenSeqRef.current) notify.error(t('common.failed'), String(e));
+                            return;
+                          }
+                          if (seq !== dosyaTrashOpenSeqRef.current) return;
+                          if (queuedTargetProblem(target)) { notServing(); return; }
+                          setDosyaTrashOwner({ sessionId, generation });
+                          setShowDosyaTrash(true);
+                        },
                         // pcloud: disabled: pCloud refuses its trash endpoints to OAuth
                         // access tokens. Verified live against a real account: listfolder
                         // returns result 0 while trash_list returns result 1000 "Log in
@@ -22707,7 +25439,7 @@ const App: React.FC = () => {
                         s3: () => setShowS3Trash(true),
                       };
                       let handler: (() => void) | undefined = trashMap[proto || ''];
-                      if (proto === 's3' && !s3PresetOffersTrash(activeProviderId)) {
+                      if (proto === 's3' && !providerCaps.versions) {
                         handler = undefined;
                       }
                       // Azure rides on the s3 protocol key: its own trash view wins
@@ -22752,7 +25484,11 @@ const App: React.FC = () => {
                       }
                       return handler ? (
                         <button
-                          onClick={handler}
+                          onClick={() => {
+                            // During a switch the backend still holds the other connection.
+                            if (backendServesLiveTab()) handler();
+                            else notify.error(t('common.failed'), t('toast.remoteTargetChanged'));
+                          }}
                           className="flex-shrink-0 p-1.5 rounded text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
                           title={t('contextMenu.viewTrash')}
                         >
@@ -23770,6 +26506,7 @@ const App: React.FC = () => {
 
         {/* DevTools V2 - Responsive Column Layout (at bottom, below ActivityLog) */}
         <DevToolsV2
+          key={windowMount}
           isOpen={devToolsOpen}
           registerGuiTools={registerGuiTools}
           onGuiToolsState={setGuiToolsState}
@@ -23784,22 +26521,25 @@ const App: React.FC = () => {
           onMaximizeChange={setDevToolsMaximized}
           onClose={() => setDevToolsOpen(false)}
           onClearFile={() => setDevToolsPreviewFile(null)}
+          onDirtyChange={(dirty) => { devToolsDirtyRef.current = dirty; }}
+          appLocked={isAppLocked || !vaultBootComplete || accountLockState !== 'ready'}
+          editingLocked={quitPending}
+          isEditingLocked={() => quitPendingRef.current}
           editorTheme={getMonacoTheme(theme, isDark)}
           appTheme={getEffectiveTheme(theme, isDark)}
           providerType={liveConnectionParams.protocol}
           isConnected={isConnected}
           selectedFiles={Array.from(selectedRemoteFiles)}
+          connectionOwner={connectionOwner}
+          tabOwner={sessionId => sessions.find(session => session.id === sessionId)?.owner}
           serverHost={liveConnectionParams.server}
           serverPort={liveConnectionParams.port}
-          serverUser={liveConnectionParams.username}
+          serverUser={shownConnectionUsername(liveConnectionParams)}
           activeFilePanel={activePanel}
           isCloudConnection={isCloudActive}
-          sshConnection={isConnected && isSshProtocol(liveConnectionParams.protocol) ? {
-            host: serverHost(liveConnectionParams.server),
-            port: liveConnectionParams.port || 22,
-            username: liveConnectionParams.username,
+          sshConnection={sshLogin ? {
+            ...sshLogin,
             password: liveConnectionParams.password || undefined,
-            privateKeyPath: liveConnectionParams.options?.private_key_path,
             keyPassphrase: liveConnectionParams.options?.key_passphrase,
           } : null}
           onCheckHostKey={checkSftpHostKey}
@@ -23809,7 +26549,7 @@ const App: React.FC = () => {
                 if (isConnected) loadRemoteFiles(undefined, true);
               }
               if (target === 'local' || target === 'both') {
-                loadLocalFiles(currentLocalPath);
+                loadLocalFiles(currentLocalPathRef.current);
               }
             }, 300);
           }}
@@ -23820,11 +26560,7 @@ const App: React.FC = () => {
 
         {showStatusBar && (
           <StatusBar
-            onOpenLanguageSettings={() => {
-              setSettingsInitialTab('ui');
-              setSettingsInitialAppearanceSubTab('interface');
-              setShowSettingsPanel(true);
-            }}
+            onOpenLanguageSettings={() => openSettingsOn({ tab: 'ui', appearanceSubTab: 'interface' })}
             isConnected={isConnected}
             gitHubStatus={isConnected && (getActiveProviderProtocol() === 'github' || getActiveProviderProtocol() === 'gitlab') && gitHubRepoInfo && gitHubRepoInfo.writeModeKind !== 'unknown' ? (
               <GitHubWriteModeIndicator
@@ -23835,39 +26571,7 @@ const App: React.FC = () => {
                 protocol={getActiveProviderProtocol()}
               />
             ) : undefined}
-            connectionSecurity={isConnected ? (() => {
-              const protocol = liveConnectionParams.protocol;
-              const opts = liveConnectionParams.options;
-              const verifyCert = loadedCertificateCheck(opts);
-              if (protocol === 'ftp') {
-                const tlsMode = opts?.tlsMode ?? 'explicit';
-                if (tlsMode === 'none') return 'insecure' as const;
-                if (tlsMode === 'explicit_if_available') return 'warning' as const;
-                // explicit or implicit: TLS is enforced
-                return verifyCert ? 'secure' as const : 'warning' as const;
-              }
-              if (protocol === 'ftps') {
-                return verifyCert ? 'secure' as const : 'warning' as const;
-              }
-              // A3-03: WebDAV over HTTP is insecure: credentials sent in plaintext
-              if (protocol === 'webdav') {
-                const server = liveConnectionParams.server || '';
-                if (server.startsWith('http://')) return 'insecure' as const;
-              }
-              return 'secure' as const;
-            })() : undefined}
-            secureProtocol={isConnected ? (() => {
-              const protocol = liveConnectionParams.protocol;
-              if (protocol === 'ftp') {
-                const tlsMode = liveConnectionParams.options?.tlsMode ?? 'explicit';
-                if (tlsMode === 'none') return undefined;
-                return 'TLS';
-              }
-              if (protocol === 'ftps') return 'TLS';
-              if (isSshProtocol(protocol)) return 'SSH';
-              if (protocol === 'filen' || protocol === 'mega') return 'E2EE';
-              return 'HTTPS';
-            })() : undefined}
+            security={isConnected ? connectionSecurity(liveConnectionParams, overlayVaultLit && overlayInScope) : undefined}
             serverInfo={isConnected ? (() => {
               // Protocol of the live connection
               const activeSession = sessions.find(s => s.id === activeSessionId);
@@ -23924,8 +26628,9 @@ const App: React.FC = () => {
             cloudEnabled={isCloudActive}
             cloudPaused={isCloudPaused}
             cloudSyncing={cloudSyncing}
+            cloudStopping={cloudStopping}
             transferQueueActive={transferQueue.hasActiveTransfers}
-            transferQueueCount={transferQueue.items.length}
+            transferQueueCount={transferQueue.visibleItems.length}
             onToggleTransferQueue={transferQueue.toggle}
             transferToastActive={hasActiveTransfer || transferQueue.hasActiveTransfers}
             onReopenTransferToast={toggleTransferToast}
@@ -23956,7 +26661,7 @@ const App: React.FC = () => {
             isConnected={isConnected}
             connectionParams={{
               server: liveConnectionParams.server || '',
-              username: liveConnectionParams.username || '',
+              username: shownConnectionUsername(liveConnectionParams),
               // No default: an unknown protocol shows as unknown ('-').
               protocol: liveConnectionParams.protocol,
             }}

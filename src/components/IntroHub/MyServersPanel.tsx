@@ -3,10 +3,11 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { countedOAuthLogin, oauthLoginKey } from '../../utils/oauthLogins';
+import { savedPasswordStaysInRust } from '../../utils/savedCredentialConnect';
 import { Plus, Server as ServerIcon, Play, Edit2, Copy, Trash2, Activity, Star, PencilLine, ArrowUpRight, ArrowDownLeft, Globe, Cloud, Camera, Code, Gauge, HardDrive, LogOut, Scissors, Folder, FolderPlus, Check, UserPlus, FileKey, Download } from 'lucide-react';
 import { Bucket } from '../connectionMethodIcons';
 import { AeroCryptRecoveryKitModal } from '../AeroCryptRecoveryKitModal';
-import { ServerProfile, ConnectionParams, ProviderType, getE2EBits, getProtocolClass, isOAuthProvider, isFourSharedProvider, isNativeApiProtocol, getServerCryptOverlay, NATIVE_PROVIDER_PROTOCOLS } from '../../types';
+import { ServerProfile, ConnectionParams, isOAuthProvider, isFourSharedProvider, isNativeApiProtocol, getServerCryptOverlay } from '../../types';
 import type { BackendMark, ConnectReceipt } from '../../utils/backendMark';
 import { MyServersViewMode, MyServersFilterBy, FILTER_CHIPS, CatalogCategoryId } from '../../types/catalog';
 import { MyServersToolbar } from './MyServersToolbar';
@@ -19,7 +20,6 @@ import { ContextMenu, useContextMenu } from '../ContextMenu';
 import type { ContextMenuItem } from '../ContextMenu';
 import { loadSavedServerProfiles, readSavedServerProfilesForWrite, storeSavedServerProfiles, savedProfilesGeneration, PROFILES_CHANGED_EVENT, type ProfilesChangedDetail } from '../../utils/serverProfileStore';
 import { useServersImportedReset } from './serversImportedReset';
-import { getStorageDedupKey } from '../../utils/storageDedup';
 import { useActivityLog } from '../../hooks/useActivityLog';
 import { getProviderById } from '../../providers';
 import { deriveProviderId, getServerSearchText, filterServersByQuery } from '../../utils/serverListFilter';
@@ -228,6 +228,8 @@ interface MyServersPanelProps {
      *  selected (context menu "Export..."), skipping the landing page. */
     onExportProfiles?: (serverIds: string[]) => void;
     onServersChange?: (count: number) => void;
+    /** Open the Connect to URL modal from the My Servers toolbar. */
+    onConnectToUrl?: () => void;
     /** Open the Cross-Profile Transfer modal. Pre-fills source/destination when provided. */
     onOpenCrossProfile?: (opts?: { sourceId?: string; sourcePath?: string; destId?: string; destPath?: string }) => void;
     /** Open Mount Manager from the My Servers toolbar. */
@@ -275,6 +277,7 @@ export function MyServersPanel({
     onOpenExportImport,
     onExportProfiles,
     onServersChange,
+    onConnectToUrl,
     onOpenCrossProfile,
     onOpenMountManager,
     activeProfileIds,
@@ -704,7 +707,7 @@ export function MyServersPanel({
     // for the per-card health-radial gating; both readers share state via the
     // global `aeroftp-settings-changed` event.
     const cardLayout = useCardLayout();
-    const tableColumns = useMyServersColumns(cardLayout, lastUpdate);
+    const tableColumns = useMyServersColumns(lastUpdate);
     const { breakdown, setBreakdown } = useMyServersBreakdown(lastUpdate);
 
     // Grid column count derived from the *container* width (not the viewport),
@@ -940,24 +943,29 @@ export function MyServersPanel({
         hasMtpProfiles,
     );
 
-    // Per-server reachability probe: only meaningful in detailed layout, so
-    // we skip the scan otherwise to avoid burning network on a probe nobody
-    // can see. `cardLayout` is read above (toolbar toggle uses it too).
+    // Per-server reachability probe: the follow-up scan runs only while the
+    // health radial is on screen, to avoid burning network on a probe nobody
+    // can see. The compact / detailed layout applies to the cards alone: the
+    // list shows the radial whenever its Health column is visible.
     // Scans are throttled and cached for 5 minutes by the hook.
     const { getStatus: getHealthStatus, scanItems: scanHealth } = useProviderHealth();
 
+    const healthRadialVisible = viewMode === 'list'
+        ? tableColumns.visibility.health
+        : cardLayout === 'detailed';
+
     const healthTargets: HealthTarget[] = useMemo(() => {
-        if (cardLayout !== 'detailed') return [];
+        if (!healthRadialVisible) return [];
         return filteredServers
             .map(buildHealthTarget)
             .filter((target): target is HealthTarget => target !== null);
-    }, [cardLayout, filteredServers]);
+    }, [healthRadialVisible, filteredServers]);
 
-    // Auto-scan when detailed layout is active and the visible list changes,
+    // Auto-scan while the radial is on screen and the visible list changes,
     // but do it in small sequential chunks. That keeps the cards responsive
     // with 50+ saved profiles and avoids one big tab-wide probe wave.
     useEffect(() => {
-        if (cardLayout !== 'detailed' || healthTargets.length === 0) return;
+        if (healthTargets.length === 0) return;
         const runId = ++healthScanRunRef.current;
         let cancelled = false;
         const timer = window.setTimeout(() => {
@@ -976,7 +984,7 @@ export function MyServersPanel({
             healthScanRunRef.current++;
             window.clearTimeout(timer);
         };
-    }, [cardLayout, healthTargets, scanHealth]);
+    }, [healthTargets, scanHealth]);
 
     // Initial batched probe: runs once when the saved-server list first
     // populates, regardless of layout, so the small reachability dot on every
@@ -1159,12 +1167,9 @@ export function MyServersPanel({
             setOauthConnecting(server.id);
             try {
                 const oauthProvider = server.protocol === 'googledrive' ? 'google_drive' : server.protocol;
-                let region: string | undefined;
-                if (server.protocol === 'zohoworkdrive') {
-                    region = server.options?.region;
-                    if (!region) {
-                        try { region = await connectScope.step(() => invoke<string>('get_credential', { account: `oauth_${server.protocol}_region` })); } catch { connectScope.assert(); /* default */ }
-                    }
+                let region: string | undefined = server.options?.region;
+                if (!region && server.protocol === 'zohoworkdrive') {
+                    try { region = await connectScope.step(() => invoke<string>('get_credential', { account: `oauth_${server.protocol}_region` })); } catch { connectScope.assert(); /* default */ }
                 }
                 const baseParams = { provider: oauthProvider, client_id: credentials.clientId, client_secret: credentials.clientSecret, profile_id: server.id, ...(region && { region }) };
 
@@ -1175,14 +1180,14 @@ export function MyServersPanel({
                 // in-flight backend call, matching the credential providers.
                 const doOAuthConnect = async (connectToken?: string) => {
                     const params = connectToken ? { ...baseParams, connect_token: connectToken } : baseParams;
-                    if (!hasTokens) await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('oauth2_full_auth', { params })));
+                    if (!hasTokens) await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('oauth2_full_auth', { params }), connectToken));
                     try {
                         return await connectScope.step(() => invoke<{ display_name: string; account_email: string | null }>('oauth2_connect', { params }));
                     } catch (connectErr) { connectScope.assert();
                         const errMsg = connectErr instanceof Error ? connectErr.message : String(connectErr);
                         const lower = errMsg.toLowerCase();
                         if (lower.includes('token expired') || (lower.includes('token') && lower.includes('refresh')) || lower.includes('authentication failed') || (lower.includes('invalid') && lower.includes('access_token'))) {
-                            await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('oauth2_full_auth', { params })));
+                            await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('oauth2_full_auth', { params }), connectToken));
                             return await connectScope.step(() => invoke<{ display_name: string; account_email: string | null }>('oauth2_connect', { params }));
                         }
                         throw connectErr;
@@ -1259,13 +1264,13 @@ export function MyServersPanel({
                     const params = connectToken
                         ? { consumer_key: consumerKey, consumer_secret: consumerSecret, profile_id: server.id, connect_token: connectToken }
                         : { consumer_key: consumerKey, consumer_secret: consumerSecret, profile_id: server.id };
-                    if (!hasTokens) await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('fourshared_full_auth', { params })));
+                    if (!hasTokens) await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('fourshared_full_auth', { params }), connectToken));
                     try {
                         return await connectScope.step(() => invoke<{ display_name: string; account_email: string | null }>('fourshared_connect', { params }));
                     } catch (error) { connectScope.assert();
                         connectScope.assert();
                         if (isConnectCancelledError(error)) throw error;
-                        await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('fourshared_full_auth', { params })));
+                        await connectScope.step(() => countedOAuthLogin(oauthLoginKey(server.protocol, server.id), () => invoke('fourshared_full_auth', { params }), connectToken));
                         return await connectScope.step(() => invoke<{ display_name: string; account_email: string | null }>('fourshared_connect', { params }));
                     }
                 };
@@ -1308,12 +1313,6 @@ export function MyServersPanel({
                 lastConnected: connectedAt,
             }), true));
 
-            // Load password from credential vault with retry
-            let password = '';
-            try {
-                password = await connectScope.step(() => getCredentialWithRetry(`server_${server.id}`, 3, connectScope));
-            } catch { connectScope.assert(); /* not found */ }
-
             // Build connection params - for provider protocols, use host only (no port append)
             // Legacy-profile migration: when the registry preset for
             // this providerId reports a protocol different from what the
@@ -1329,6 +1328,17 @@ export function MyServersPanel({
                     proto = presetProto;
                 }
             }
+
+            // Load password from credential vault with retry, unless the
+            // connect asks provider_connect for the profile's saved password
+            // (`use_saved_credential`): then the page holds none.
+            const passwordStaysInRust = savedPasswordStaysInRust(proto, server.providerId);
+            let password = '';
+            if (!passwordStaysInRust) {
+                try {
+                    password = await connectScope.step(() => getCredentialWithRetry(`server_${server.id}`, 3, connectScope));
+                } catch { connectScope.assert(); /* not found */ }
+            }
             const serverString = server.host;
 
             const outcome = await connectScope.step(() => onConnect({
@@ -1341,6 +1351,8 @@ export function MyServersPanel({
                 options: server.options,
                 providerId: server.providerId,
                 savedServerId: server.id,
+                useSavedCredential: passwordStaysInRust,
+                hasStoredSessionToken: server.hasStoredSessionToken,
             }, server.initialPath, server.localInitialPath, undefined, connectScope));
 
             // Best-effort Filen auth-version badge enrichment, detached on purpose.
@@ -1470,18 +1482,19 @@ export function MyServersPanel({
             // Log the same two entries as an edit that overlaps an existing profile,
             // so the duplicate action is traceable: a "potential duplicate" warning
             // (the copy shares the source's endpoint+username) then a confirmation.
-            const dedupKey = getStorageDedupKey(copy);
+            // The profile ids, never the storage key: it can carry digits read
+            // from a query of the host, which may be a credential.
             logActivity(
                 'PROFILE_DUPLICATE',
                 `Duplicate profile detected: "${copy.name}" overlaps with "${source.name}"`,
                 'success',
-                `dedupKey=${dedupKey}`,
+                `profileId=${copy.id} duplicateOf=${source.id}`,
             );
             logActivity(
                 'PROFILE_SAVE',
                 `Profile duplicated: "${source.name}" → "${copy.name}"`,
                 'success',
-                `dedupKey=${dedupKey}`,
+                `profileId=${copy.id}`,
             );
         } catch (err) {
             logger.warn('Saved profile operation failed', err);
@@ -1826,6 +1839,7 @@ export function MyServersPanel({
                 onOpenExportImport={onOpenExportImport}
                 onHealthCheck={() => setHealthCheckTarget('all')}
                 onSpeedTest={() => setSpeedTestTarget(undefined)}
+                onConnectToUrl={onConnectToUrl}
                 onOpenCrossProfile={onOpenCrossProfile && servers.length > 1 ? handleOpenCrossProfile : undefined}
                 onOpenMountManager={onOpenMountManager}
                 crossProfileSelectionCount={crossProfileSelection.length}
@@ -2046,7 +2060,6 @@ export function MyServersPanel({
                         onDragEnd={handleDragEnd}
                         crossProfileSelection={crossProfileSelection}
                         onSelect={handleSelectServer}
-                        cardLayout={cardLayout}
                         getHealthStatus={getHealthStatus}
                         onRetryHealth={handleRetryHealth}
                         thresholds={thresholds}

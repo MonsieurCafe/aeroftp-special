@@ -86,11 +86,14 @@ const SHARE_LINK_DETAILS: Record<string, (t: TranslationFunction) => string> = {
   mega: (t) => t('providers.shareLinkDetails.megaPresignedS4'),
   nextcloud: (t) => t('providers.shareLinkDetails.autoPasswordExpiry'),
   felicloud: (t) => t('providers.shareLinkDetails.autoPasswordExpiry'),
+  murena: (t) => t('providers.shareLinkDetails.autoPasswordExpiry'),
   drime: (t) => t('providers.shareLinkDetails.passwordExpiryPermissions'),
+  // Password and expiry; the workspace may cap the expiry.
+  dosya: (t) => t('providers.shareLinkDetails.passwordExpiry'),
   'amazon-s3': (t) => t('providers.shareLinkDetails.presigned'),
 };
 
-type SectionId = 'oauth' | 'media' | 's3' | 'webdav' | 'swift' | 'other';
+type SectionId = 'oauth' | 'media' | 's3' | 'webdav' | 'sftp' | 'swift' | 'other';
 
 // Section headers of the table.
 const SECTION_LABELS: Record<SectionId, (t: TranslationFunction) => string> = {
@@ -98,6 +101,7 @@ const SECTION_LABELS: Record<SectionId, (t: TranslationFunction) => string> = {
   media: (t) => t('providers.sectionMedia'),
   s3: (t) => t('providers.tabS3'),
   webdav: (t) => t('providers.tabWebDAV'),
+  sftp: () => 'SFTP',
   swift: () => 'Swift',
   other: (t) => t('providers.sectionOther'),
 };
@@ -149,6 +153,11 @@ const ALL_PROVIDERS: ProviderFeatures[] = [
   { name: 'FileLu', logoId: 'filelu',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search', 'shareLink', 'trash'],
     advanced: ['filePassword'] },
+  // No checksum tick: Dosya has none for a file uploaded in parts, and this
+  // column has no room to say so.
+  { name: 'Dosya (API)', logoId: 'dosya',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search', 'shareLink', 'trash', 'versioning'],
+    advanced: [] },
   { name: 'Twake Drive', logoId: 'twake',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir'],
     advanced: ['checksum'] },
@@ -222,6 +231,24 @@ const ALL_PROVIDERS: ProviderFeatures[] = [
   { name: 'Coritan Object Storage', logoId: 'coritan',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
     advanced: [] },
+  { name: 'Dosya', logoId: 'dosya',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'STRG', logoId: 'strg',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'Telnyx Cloud Storage', logoId: 'telnyx',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'Edge Storage', logoId: 'edge-storage',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'Altare U3', logoId: 'altare',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'Scaleway Object Storage', logoId: 'scaleway',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
   { name: 'Storj', logoId: 'storj',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
     advanced: [] },
@@ -283,10 +310,29 @@ const ALL_PROVIDERS: ProviderFeatures[] = [
   { name: 'LifetimeCloud', logoId: 'lifetimecloud',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
     advanced: [] },
+  // versioning omitted: Murena answered 404 on the Nextcloud versions
+  // endpoint (measured 2026-11-16).
+  { name: 'Murena Workspace', logoId: 'murena',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search', 'shareLink', 'trash'],
+    advanced: [] },
   { name: 'TAB.DIGITAL', logoId: 'tabdigital',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search', 'shareLink', 'trash', 'versioning'],
     advanced: [] },
-  { name: 'Hetzner Storage Box', logoId: 'hetzner',
+  { name: 'Dosya (WebDAV)', logoId: 'dosya',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'GMX (WebDAV)', logoId: 'gmx',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'mail.com (WebDAV)', logoId: 'mailcom',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+
+  // ── SFTP ──
+  { name: 'Hetzner Storage Box', logoId: 'hetzner', section: 'sftp',
+    base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
+    advanced: [] },
+  { name: 'Dosya (SFTP)', logoId: 'dosya',
     base: ['upload', 'download', 'delete', 'rename', 'move', 'mkdir', 'search'],
     advanced: [] },
 

@@ -66,7 +66,7 @@ pub enum SshHostKeyPolicy {
 /// classic SFTP leg) and russh (the native probe leg) had different default
 /// preferences, so a server exposing both `ssh-ed25519` and `rsa-sha2-512`
 /// would yield two different fingerprints depending on which library opened
-/// the channel — fingerprint pinning rejected the second one. Enforcing the
+/// the channel - fingerprint pinning rejected the second one. Enforcing the
 /// same priority order on both legs makes the selection deterministic and
 /// the fingerprint pinnable across reconnects.
 ///
@@ -203,20 +203,27 @@ pub struct SshTransportConfig {
 }
 
 impl SshTransportConfig {
-    pub fn localhost_test(key_path: PathBuf, max_frame_size: usize) -> Self {
+    /// A login with a private key file, on port 22. `host_key_policy` has no
+    /// default: the caller says which server key it trusts. Every other
+    /// field can be changed on the result.
+    pub fn new(
+        host: impl Into<String>,
+        username: impl Into<String>,
+        private_key_path: impl Into<PathBuf>,
+        host_key_policy: SshHostKeyPolicy,
+    ) -> Self {
         Self {
-            host: "127.0.0.1".to_string(),
-            port: 2222,
-            username: "testuser".to_string(),
-            private_key_path: key_path,
-            connect_timeout_ms: 5_000,
-            io_timeout_ms: 10_000,
+            host: host.into(),
+            port: 22,
+            username: username.into(),
+            private_key_path: private_key_path.into(),
+            connect_timeout_ms: 15_000,
+            io_timeout_ms: 30_000,
             worker_idle_poll_ms: 250,
-            max_frame_size,
-            host_key_policy: SshHostKeyPolicy::AcceptAny,
-            // B.1/B.4: default probe points at stock `rsync --version`;
-            // tests that rely on the dev helper (`live_tests.rs`) override
-            // `probe_request` explicitly.
+            max_frame_size: 1 << 20,
+            host_key_policy,
+            // B.1/B.4: the probe points at stock `rsync --version`; tests
+            // that rely on the dev helper (`live_tests.rs`) override it.
             probe_request: RemoteExecRequest {
                 program: "rsync".to_string(),
                 args: vec!["--version".to_string()],
@@ -226,6 +233,21 @@ impl SshTransportConfig {
             auth_agent: false,
             pinned_private_key: None,
             pinned_password: false,
+        }
+    }
+
+    pub fn localhost_test(key_path: PathBuf, max_frame_size: usize) -> Self {
+        Self {
+            port: 2222,
+            connect_timeout_ms: 5_000,
+            io_timeout_ms: 10_000,
+            max_frame_size,
+            ..Self::new(
+                "127.0.0.1",
+                "testuser",
+                key_path,
+                SshHostKeyPolicy::AcceptAny,
+            )
         }
     }
 
@@ -806,6 +828,34 @@ impl SshRawStream {
     }
 }
 
+/// Classify a zero-byte read on the raw channel from what the channel
+/// reported at close: the `wait_close` failure if any, the exit signal
+/// if any, and the exit status.
+///
+/// Y-RSC.2: the close is clean only when `wait_close` succeeded, no
+/// exit signal was reported and the exit status is 0. The classification
+/// is structural, so the driver never parses the message text. libssh2
+/// also reports status 0 when no exit-status message arrived, so a
+/// failed `wait_close` or an exit signal (a remote process killed by a
+/// signal sends no status) is never clean, whatever the status says.
+fn classify_remote_close(
+    close_error: Option<&str>,
+    signal: Option<&str>,
+    status: i32,
+    stderr: &str,
+) -> RawWorkerError {
+    let message = match (close_error, signal) {
+        (Some(e), _) => format!("read_bytes: remote closed, wait_close failed ({e}): {stderr}"),
+        (None, Some(sig)) => format!("read_bytes: remote closed by signal {sig}: {stderr}"),
+        (None, None) => format!("read_bytes: remote closed (exit {status}): {stderr}"),
+    };
+    if close_error.is_none() && signal.is_none() && status == 0 {
+        RawWorkerError::CleanEof(message)
+    } else {
+        RawWorkerError::Other(message)
+    }
+}
+
 /// Append exact native-rsync channel bytes when the wire-dump diagnostic is
 /// enabled. Called by the blocking worker at the point bytes have actually
 /// crossed the libssh2 channel, so the transcript also localises a stalled
@@ -985,19 +1035,15 @@ fn spawn_raw_worker(
                                 eof = true;
                                 let mut stderr = Vec::new();
                                 let _ = channel.stderr().read_to_end(&mut stderr);
-                                let _ = channel.wait_close();
+                                let close_error = channel.wait_close().err().map(|e| e.to_string());
                                 let status = channel.exit_status().unwrap_or(-1);
-                                let stderr = String::from_utf8_lossy(&stderr);
-                                let message =
-                                    format!("read_bytes: remote closed (exit {status}): {stderr}");
-                                // Y-RSC.2: exit status 0 is a clean close;
-                                // classify structurally instead of leaving
-                                // the driver to parse the message text.
-                                Err(if status == 0 {
-                                    RawWorkerError::CleanEof(message)
-                                } else {
-                                    RawWorkerError::Other(message)
-                                })
+                                let signal = channel.exit_signal().ok().and_then(|s| s.exit_signal);
+                                Err(classify_remote_close(
+                                    close_error.as_deref(),
+                                    signal.as_deref(),
+                                    status,
+                                    &String::from_utf8_lossy(&stderr),
+                                ))
                             } else {
                                 wire_dump_raw_append("raw_server_to_client.bin", &buf);
                                 Ok(buf)
@@ -1073,10 +1119,93 @@ pub(crate) fn parse_probe_protocol(stdout: &str) -> Result<ProtocolVersion, Aero
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_probe_protocol, sha256_hex_of, SshHostKeyPolicy};
+    use super::{
+        classify_remote_close, parse_probe_protocol, sha256_hex_of, RawWorkerError,
+        SshHostKeyPolicy, SshTransportConfig,
+    };
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::thread;
+
+    /// The defaults a crate user gets, field by field.
+    #[test]
+    fn a_new_config_is_a_plain_key_login_on_port_22() {
+        let pinned = SshHostKeyPolicy::PinnedFingerprintSha256 {
+            sha256_hex: "ab".repeat(32),
+        };
+        let config = SshTransportConfig::new("host.example", "user", "/keys/id", pinned);
+        assert_eq!((config.host.as_str(), config.port), ("host.example", 22));
+        assert_eq!(config.username, "user");
+        assert_eq!(config.private_key_path, std::path::Path::new("/keys/id"));
+        assert!(matches!(
+            &config.host_key_policy,
+            SshHostKeyPolicy::PinnedFingerprintSha256 { sha256_hex } if *sha256_hex == "ab".repeat(32)
+        ));
+        assert_eq!(
+            (config.connect_timeout_ms, config.io_timeout_ms),
+            (15_000, 30_000)
+        );
+        assert_eq!(
+            (config.worker_idle_poll_ms, config.max_frame_size),
+            (250, 1 << 20)
+        );
+        assert_eq!(config.probe_request.program, "rsync");
+        assert_eq!(config.probe_request.args, ["--version"]);
+        assert!(config.probe_request.environment.is_empty());
+        assert!(config.auth_password.is_none() && config.pinned_private_key.is_none());
+        assert!(!config.auth_agent && !config.pinned_password);
+    }
+
+    /// The worker's own decision at a zero-byte read, not a result it
+    /// was handed: only a successful close with no signal and status 0
+    /// is a clean EOF.
+    #[test]
+    fn remote_close_is_clean_only_with_ok_close_no_signal_and_status_zero() {
+        match classify_remote_close(None, None, 0, "") {
+            RawWorkerError::CleanEof(message) => {
+                assert!(message.contains("exit 0"), "{message}")
+            }
+            RawWorkerError::Other(message) => panic!("clean close read as failure: {message}"),
+        }
+    }
+
+    #[test]
+    fn remote_close_is_not_clean_when_wait_close_failed_even_with_status_zero() {
+        match classify_remote_close(Some("channel gone"), None, 0, "") {
+            RawWorkerError::Other(message) => {
+                assert!(
+                    message.contains("wait_close failed (channel gone)"),
+                    "{message}"
+                )
+            }
+            RawWorkerError::CleanEof(message) => panic!("failed close read as clean: {message}"),
+        }
+    }
+
+    #[test]
+    fn remote_close_is_not_clean_on_an_exit_signal_even_with_status_zero() {
+        match classify_remote_close(None, Some("KILL"), 0, "") {
+            RawWorkerError::Other(message) => {
+                assert!(message.contains("signal KILL"), "{message}")
+            }
+            RawWorkerError::CleanEof(message) => panic!("signal read as clean: {message}"),
+        }
+    }
+
+    #[test]
+    fn remote_close_is_not_clean_on_a_nonzero_exit_status() {
+        for status in [1, 23, -1] {
+            match classify_remote_close(None, None, status, "rsync error") {
+                RawWorkerError::Other(message) => {
+                    assert!(message.contains(&format!("exit {status}")), "{message}");
+                    assert!(message.contains("rsync error"), "{message}");
+                }
+                RawWorkerError::CleanEof(message) => {
+                    panic!("status {status} read as clean: {message}")
+                }
+            }
+        }
+    }
 
     #[test]
     fn endpoint_keys_the_dialect_by_host_port_and_user() {

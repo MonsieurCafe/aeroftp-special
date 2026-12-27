@@ -47,11 +47,31 @@ pub(super) fn manages_upload_retries_for(provider: super::ProviderType) -> bool 
             | ProviderType::Koofr
             | ProviderType::Internxt
             | ProviderType::Twake
+            | ProviderType::Dosya
             | ProviderType::GitLab
             | ProviderType::Filen
             | ProviderType::ZohoWorkdrive
             | ProviderType::WebDav
     )
+}
+
+tokio::task_local! {
+    static ON_REFUSAL: Box<dyn Fn() + Send + Sync>;
+}
+
+/// Run `send`, calling `refused` each time a retry loop here is about to wait
+/// because the server refused the request (429) or was never reached. Whoever
+/// marks a request as sent when it is built takes the mark back: a Stop during
+/// the wait leaves nothing the server may still act on.
+pub(super) async fn telling_refusals<T>(
+    refused: impl Fn() + Send + Sync + 'static,
+    send: impl std::future::Future<Output = T>,
+) -> T {
+    ON_REFUSAL.scope(Box::new(refused), send).await
+}
+
+fn tell_refusal() {
+    let _ = ON_REFUSAL.try_with(|refused| refused());
 }
 
 /// Configuration for HTTP retry behavior
@@ -252,10 +272,18 @@ where
     F: FnMut() -> reqwest::RequestBuilder,
 {
     let _ = client;
+    // The refusal the next attempt answers, kept only for a server-side copy:
+    // its Stop ends the retries, and the copy gets that refusal back.
+    let mut refused: Option<Result<Response, reqwest::Error>> = None;
     for attempt in 0..=config.max_retries {
         // Retries, including definite connect refusals, pay the same limiter
         // toll. The attempt timer starts only after this proactive wait.
         super::tpslimit::maybe_acquire().await;
+        if let Some(refusal) = refused.take() {
+            if super::copy_stop::stop_requested() {
+                return super::copy_stop::keep_refusal(refusal);
+            }
+        }
         let (attempt_client, request) = build().build_split();
         let request = request?;
         let method = request.method().clone();
@@ -276,6 +304,7 @@ where
                     .unwrap_or_else(|| calculate_delay(attempt, config));
                 tracing::debug!(method = %method, status = %response.status(),
                     retry = attempt + 1, "Retrying a refused or safe HTTP operation");
+                refused = super::copy_stop::in_copy().then_some(Ok(response));
                 delay
             }
             Err(error) => {
@@ -289,10 +318,16 @@ where
                 }
                 tracing::debug!(method = %method, retry = attempt + 1,
                     "Retrying HTTP connection establishment failure before send");
+                refused = super::copy_stop::in_copy().then_some(Err(error));
                 calculate_delay(attempt, config)
             }
         };
-        tokio::time::sleep(delay).await;
+        tell_refusal();
+        if super::copy_stop::stopped_during(delay).await {
+            if let Some(refusal) = refused.take() {
+                return super::copy_stop::keep_refusal(refusal);
+            }
+        }
     }
     unreachable!("the final attempt returns its response or error")
 }
@@ -367,6 +402,8 @@ where
     Fut: std::future::Future<Output = Result<reqwest::RequestBuilder, E>>,
     C: FnMut(reqwest::Error) -> E,
 {
+    // As in `send_with_retry_replayable`: the refusal the next attempt answers.
+    let mut refused: Option<Result<Response, reqwest::Error>> = None;
     loop {
         let attempt = config.max_retries.saturating_sub(*remaining_retries);
         // The same toll as the shared wrapper, including a definite refusal.
@@ -377,6 +414,13 @@ where
             Ok(request) => request,
             Err(error) => return Err(on_transport(error)),
         };
+        // The limiter and `build` wait too: a Stop pressed meanwhile is seen
+        // here, right before the write.
+        if let Some(refusal) = refused.take() {
+            if super::copy_stop::stop_requested() {
+                return super::copy_stop::keep_refusal(refusal).map_err(on_transport);
+            }
+        }
         let method = request.method().clone();
         let attempt_start = std::time::Instant::now();
         match attempt_client.execute(request).await {
@@ -391,6 +435,15 @@ where
                         retry = attempt + 1,
                         "Retrying an upload after HTTP 429"
                     );
+                    tell_refusal();
+                    if super::copy_stop::in_copy() {
+                        if super::copy_stop::stopped_during(delay).await {
+                            return super::copy_stop::keep_refusal(Ok(response))
+                                .map_err(on_transport);
+                        }
+                        refused = Some(Ok(response));
+                        continue;
+                    }
                     drop(response);
                     tokio::time::sleep(delay).await;
                     continue;
@@ -405,7 +458,11 @@ where
                         retry = attempt + 1,
                         "Retrying a connection refusal before the upload was sent"
                     );
-                    tokio::time::sleep(calculate_delay(attempt, config)).await;
+                    tell_refusal();
+                    if super::copy_stop::stopped_during(calculate_delay(attempt, config)).await {
+                        return super::copy_stop::keep_refusal(Err(error)).map_err(on_transport);
+                    }
+                    refused = super::copy_stop::in_copy().then_some(Err(error));
                     continue;
                 }
                 return Err(on_transport(error));
@@ -466,8 +523,12 @@ pub(crate) mod refusal {
 
         pub(crate) fn listen(mut self) -> std::net::TcpListener {
             #[cfg(unix)]
+            // SAFETY: self.fd is our owned bound socket from open_socket and
+            // bind_loopback, not yet listening; 128 is a plain backlog value.
             let rc = unsafe { libc::listen(self.fd, 128) };
             #[cfg(windows)]
+            // SAFETY: self.fd is our owned bound socket from open_socket and
+            // bind_loopback, not yet listening; 128 is a plain backlog value.
             let rc = unsafe { libc::listen(self.fd, 128) };
             if rc != 0 {
                 panic!("listen: {}", socket_last_error());
@@ -489,6 +550,8 @@ pub(crate) mod refusal {
                     std::net::TcpListener::from_raw_socket(fd as u64)
                 }
                 #[cfg(target_pointer_width = "32")]
+                // SAFETY: fd is our owned listening socket on this 32-bit target,
+                // and ownership passes to the returned TcpListener.
                 unsafe {
                     std::net::TcpListener::from_raw_socket(fd as u32)
                 }
@@ -498,6 +561,8 @@ pub(crate) mod refusal {
         pub(crate) fn addr(&self) -> std::net::SocketAddr {
             #[cfg(unix)]
             {
+                // SAFETY: libc::sockaddr_in is a plain C struct with no references,
+                // so an all-zero value is valid before getsockname fills it.
                 let mut storage: libc::sockaddr_in = unsafe { std::mem::zeroed() };
                 let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
                 // SAFETY: storage is a writable sockaddr_in and len is its size.
@@ -517,6 +582,8 @@ pub(crate) mod refusal {
             }
             #[cfg(windows)]
             {
+                // SAFETY: libc::sockaddr is a plain C struct with no references or
+                // validity invariants, so an all-zero value is valid.
                 let mut storage: libc::sockaddr = unsafe { std::mem::zeroed() };
                 let mut len = std::mem::size_of::<libc::sockaddr>() as libc::c_int;
                 // SAFETY: storage is a writable sockaddr and len is its size.
@@ -525,6 +592,8 @@ pub(crate) mod refusal {
                     panic!("getsockname: {}", windows_socket_error());
                 }
                 // sockaddr_in is family, then port in network order, then IPv4.
+                // SAFETY: storage is the live sockaddr filled by getsockname
+                // above, and the length is exactly size_of::<libc::sockaddr>().
                 let bytes = unsafe {
                     std::slice::from_raw_parts(
                         &storage as *const libc::sockaddr as *const u8,
@@ -584,6 +653,8 @@ pub(crate) mod refusal {
     fn bind_loopback(fd: RawSock) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         {
+            // SAFETY: libc::sockaddr_in is a plain C struct with no references,
+            // so an all-zero value is valid before its fields are filled below.
             let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             #[cfg(any(
                 target_os = "macos",
@@ -619,6 +690,8 @@ pub(crate) mod refusal {
             // 127.0.0.1. 127.0.0.0 is not a bindable loopback on Windows.
             bytes[4] = 127;
             bytes[7] = 1;
+            // SAFETY: libc::sockaddr is a plain C struct with no references or
+            // validity invariants, so an all-zero value is valid.
             let mut addr: libc::sockaddr = unsafe { std::mem::zeroed() };
             // SAFETY: sockaddr is 16 bytes. The copy writes family, port 0, 127.0.0.1.
             unsafe {
@@ -628,6 +701,8 @@ pub(crate) mod refusal {
                     bytes.len(),
                 );
             }
+            // SAFETY: fd is our owned socket and addr is a live 16-byte sockaddr
+            // holding 127.0.0.1:0, passed with its exact size.
             let rc = unsafe {
                 libc::bind(
                     fd,
@@ -644,10 +719,14 @@ pub(crate) mod refusal {
 
     fn close_socket(fd: RawSock) {
         #[cfg(unix)]
+        // SAFETY: fd is the owned socket from open_socket; BoundRefusal closes
+        // it only here or in Drop while owned is set.
         unsafe {
             libc::close(fd);
         }
         #[cfg(windows)]
+        // SAFETY: fd is the owned socket from open_socket; BoundRefusal closes
+        // it only here or in Drop while owned is set.
         unsafe {
             closesocket(fd);
         }

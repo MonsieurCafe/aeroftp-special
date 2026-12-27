@@ -103,6 +103,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
     googlephotos: 'from-amber-500 to-amber-400',
     immich: 'from-indigo-500 to-purple-400',
     twake: 'from-sky-500 to-indigo-400',
+    dosya: 'from-green-600 to-emerald-400',
 };
 
 const MountProfileIcon: React.FC<{ profile: ServerProfile }> = ({ profile }) => {
@@ -233,6 +234,13 @@ const MountProfileCarousel: React.FC<MountProfileCarouselProps> = ({ title, prof
     );
 };
 
+/**
+ * Whether the login entry of a mount is there, by mount, where the saved
+ * setting says otherwise: neither the entry nor the way back could be written.
+ * Kept past the dialog, so that the next Save still puts the two together.
+ */
+const loginEntryAtOdds = new Map<string, boolean>();
+
 export function MountManagerDialog({ onClose, initialProfileId, initialRemotePath }: MountManagerDialogProps) {
     const t = useTranslation();
     const modalDrag = useDraggableModal();
@@ -243,6 +251,9 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState<string | null>(null); // mount id of in-flight action
     const [draft, setDraft] = useState<MountConfig | null>(null);
+    // The draft's server was picked in this edit: another account can have one
+    // of the same name, so the name alone does not say it.
+    const serverChosen = React.useRef(false);
     const [draftSaving, setDraftSaving] = useState(false);
     const [autostartBlocked, setAutostartBlocked] = useState<string | null>(null);
     const initialDraftAppliedRef = React.useRef(false);
@@ -342,15 +353,19 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
         if (!confirm(t('mountManager.confirmDelete', { name }))) return;
         setBusy(id);
         try {
-            // Best-effort autostart cleanup; do not block deletion if the OS
-            // entry is missing or the helper command fails.
+            await invoke('mount_delete_config', { id });
+            // Autostart cleanup only after deletion succeeds so a refused
+            // teardown preserves login autostart (7AWzYE). The backend also
+            // checks ownership before uninstalling a colliding slot (7Aa1Qo).
+            let autostartError: string | null = null;
             try {
                 await invoke('mount_uninstall_autostart', { id });
-            } catch {
-                // ignore
+            } catch (e) {
+                autostartError = String(e);
             }
-            await invoke('mount_delete_config', { id });
             await refresh();
+            // After the refresh, which clears the message on screen.
+            if (autostartError) setError(autostartError);
         } catch (e) {
             setError(String(e));
         } finally {
@@ -363,6 +378,7 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
     };
 
     const startEditDraft = (cfg: MountConfig) => {
+        serverChosen.current = false;
         setDraft({ ...cfg });
     };
 
@@ -370,27 +386,43 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
         if (!draft) return;
         setDraftSaving(true);
         try {
-            const saved = await invoke<MountConfig>('mount_save_config', { config: draft });
-            // Sync autostart with the persisted state. If the user toggled it,
-            // install or uninstall the OS-level entry. Errors here are
-            // surfaced but do not block the save.
-            const previous = rows.find(r => r.config.id === saved.id)?.config;
-            const wasAutostart = !!previous?.auto_start;
-            if (saved.auto_start && !wasAutostart) {
+            const saved = await invoke<MountConfig>('mount_save_config', { config: draft, serverChosen: serverChosen.current });
+            // The login entry follows the saved mount. It is written again at
+            // every save, because it holds the profile, the folder and the
+            // drive, and an earlier attempt may have failed; only turning it
+            // on starts the mount now. An error does not block the save.
+            let autostartError: string | null = null;
+            const wasAutostart = loginEntryAtOdds.get(saved.id)
+                ?? !!rows.find(r => r.config.id === saved.id)?.config.auto_start;
+            if (saved.auto_start ? !autostartBlocked : wasAutostart) {
                 try {
-                    await invoke('mount_install_autostart', { id: saved.id });
+                    if (saved.auto_start) await invoke('mount_install_autostart', { id: saved.id, startNow: !wasAutostart });
+                    else await invoke('mount_uninstall_autostart', { id: saved.id });
+                    loginEntryAtOdds.delete(saved.id);
                 } catch (e) {
-                    setError(String(e));
-                }
-            } else if (!saved.auto_start && wasAutostart) {
-                try {
-                    await invoke('mount_uninstall_autostart', { id: saved.id });
-                } catch (e) {
-                    setError(String(e));
+                    autostartError = String(e);
+                    // The switch goes back to what is true of the system, so
+                    // that it can be tried again.
+                    if (saved.auto_start !== wasAutostart) {
+                        try {
+                            await invoke('mount_save_config', { config: { ...saved, auto_start: wasAutostart }, serverChosen: false });
+                            loginEntryAtOdds.delete(saved.id);
+                        } catch {
+                            loginEntryAtOdds.set(saved.id, wasAutostart);
+                            // The mount is saved: the form stays open on it, so
+                            // that Save tries again instead of making another.
+                            await refresh();
+                            setDraft(saved);
+                            setError(autostartError);
+                            return;
+                        }
+                    }
                 }
             }
             setDraft(null);
             await refresh();
+            // After the refresh, which clears the message on screen.
+            if (autostartError) setError(autostartError);
         } catch (e) {
             setError(String(e));
         } finally {
@@ -405,6 +437,7 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
 
     const onProfileChange = async (profileName: string) => {
         if (!draft) return;
+        serverChosen.current = true;
         const selectedProfile = profiles.find(profile => profile.name === profileName);
         const updates: Partial<MountConfig> = {
             profile: profileName,
@@ -543,6 +576,7 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
                     ) : (
                         rows.map(({ config, status }) => {
                             const running = status.state === 'running';
+                            const unmounting = status.state === 'unmounting';
                             return (
                                 <div
                                     key={config.id}
@@ -550,7 +584,11 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
                                 >
                                     <div
                                         className={`w-2 h-2 rounded-full shrink-0 ${
-                                            running ? 'bg-emerald-500' : 'bg-gray-400 dark:bg-gray-600'
+                                            running
+                                                ? 'bg-emerald-500'
+                                                : unmounting
+                                                    ? 'bg-amber-500'
+                                                    : 'bg-gray-400 dark:bg-gray-600'
                                         }`}
                                     />
                                     <div className="flex-1 min-w-0">
@@ -565,6 +603,11 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
                                                 </span>
                                             )}
                                         </div>
+                                        {status.error && (
+                                            <div className="text-[11px] text-amber-600 dark:text-amber-400 truncate">
+                                                {status.error}
+                                            </div>
+                                        )}
                                     </div>
                                     <div className="flex items-center gap-1">
                                         {running ? (
@@ -590,6 +633,19 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
                                                     )}
                                                 </button>
                                             </>
+                                        ) : unmounting ? (
+                                            <button
+                                                onClick={() => handleStop(config.id)}
+                                                disabled={busy === config.id}
+                                                className="rounded-lg p-1.5 text-amber-600 transition hover:bg-amber-100 disabled:opacity-50 dark:text-amber-400 dark:hover:bg-amber-900/30"
+                                                title={t('mountManager.stop')}
+                                            >
+                                                {busy === config.id ? (
+                                                    <Loader2 size={14} className="animate-spin" />
+                                                ) : (
+                                                    <StopIcon size={14} />
+                                                )}
+                                            </button>
                                         ) : (
                                             <button
                                                 onClick={() => handleStart(config.id)}
@@ -606,7 +662,7 @@ export function MountManagerDialog({ onClose, initialProfileId, initialRemotePat
                                         )}
                                         <button
                                             onClick={() => startEditDraft(config)}
-                                            disabled={running || !!draft}
+                                            disabled={running || unmounting || !!draft}
                                             className="rounded-lg p-1.5 transition hover:bg-gray-200 disabled:opacity-30 dark:hover:bg-gray-700"
                                             title={t('common.edit')}
                                         >

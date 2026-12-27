@@ -3,7 +3,6 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Check, X, ChevronDown, ChevronRight, Loader2, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
 import { AgentToolCall, AITool, getToolByName, getToolByNameFromAll, DangerLevel, requestsNonAtomicReplace } from '../../types/tools';
 import { DiffPreview } from './DiffPreview';
 import { CodingPatchReview } from './CodingPatchReview';
@@ -13,6 +12,7 @@ import { CodingChecksApprovalPreview, CodingVerifyApprovalPreview } from './Codi
 import { ToolProgressIndicator } from './ToolProgressIndicator';
 import { useI18n } from '../../i18n';
 import { getToolLabel } from './aiChatToolLabels';
+import type { PreviewEdit } from './aiChatTurnTarget';
 
 interface BatchToolApprovalProps {
     toolCalls: AgentToolCall[];
@@ -20,7 +20,8 @@ interface BatchToolApprovalProps {
     onApproveSingle: (id: string) => void;
     onRejectAll: () => void;
     allTools?: AITool[];
-    sessionId?: string;
+    /** Asks for the preview of an edit as a call of the turn, which Stop ends. */
+    previewEdit?: PreviewEdit;
 }
 
 const dangerConfig: Record<DangerLevel, { accent: string; icon: typeof Shield }> = {
@@ -47,11 +48,14 @@ const BatchToolItem: React.FC<{
     tc: AgentToolCall;
     allTools?: AITool[];
     onApproveSingle: (id: string) => void;
+    /** Another call of the group runs: this one is asked again when it ends. */
+    waits: boolean;
     expandedId: string | null;
     setExpandedId: (id: string | null) => void;
     t: (key: string, params?: Record<string, string | number>) => string;
-    sessionId?: string;
-}> = ({ tc, allTools, onApproveSingle, expandedId, setExpandedId, t, sessionId }) => {
+    /** Asks for the preview of an edit as a call of the turn, which Stop ends. */
+    previewEdit?: PreviewEdit;
+}> = ({ tc, allTools, onApproveSingle, waits, expandedId, setExpandedId, t, previewEdit }) => {
     const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
     const [diffLoading, setDiffLoading] = useState(false);
     const [diffError, setDiffError] = useState<string | null>(null);
@@ -95,18 +99,14 @@ const BatchToolItem: React.FC<{
     const isError = tc.status === 'error';
 
     useEffect(() => {
-        if (!isEditTool || tc.status !== 'pending') return;
+        if (!previewEdit || !isEditTool || tc.status !== 'pending') return;
         setDiffLoading(true);
-        invoke('execute_ai_tool', {
-            toolName: 'preview_edit',
-            args: {
-                path: tc.args.path,
-                find: tc.args.find,
-                replace: tc.args.replace,
-                replace_all: tc.args.replace_all ?? true,
-                remote: tc.toolName === 'remote_edit',
-            },
-            sessionId,
+        void previewEdit({
+            path: tc.args.path,
+            find: tc.args.find,
+            replace: tc.args.replace,
+            replace_all: tc.args.replace_all ?? true,
+            remote: tc.toolName === 'remote_edit',
         })
         .then((result: unknown) => {
             const r = result as Record<string, unknown>;
@@ -114,24 +114,24 @@ const BatchToolItem: React.FC<{
         })
         .catch((err: unknown) => setDiffError(String(err)))
         .finally(() => setDiffLoading(false));
-    }, [isEditTool, sessionId, tc.args.find, tc.args.path, tc.args.replace, tc.args.replace_all, tc.id, tc.status, tc.toolName]);
+    }, [previewEdit, isEditTool, tc.args.find, tc.args.path, tc.args.replace, tc.args.replace_all, tc.id, tc.status, tc.toolName]);
 
     return (
         <div className={`border-l-2 ${config.accent} text-xs`} role="listitem">
             <div className="flex items-center gap-1.5 px-2 py-1.5">
                 <DangerIcon size={12} className={
-                    dangerLevel === 'high' ? 'text-red-400' :
-                    dangerLevel === 'medium' ? 'text-yellow-400' : 'text-blue-400'
+                    dangerLevel === 'high' ? 'text-red-600 dark:text-red-400' :
+                    dangerLevel === 'medium' ? 'text-yellow-700 dark:text-yellow-400' : 'text-blue-600 dark:text-blue-400'
                 } />
-                <span className="font-mono text-gray-200 font-medium">{label}</span>
+                <span className="font-mono text-gray-800 dark:text-gray-200 font-medium">{label}</span>
                 {mainArg && (
                     <>
-                        <span className="text-gray-600">{'\u2039'}</span>
-                        <span className="text-purple-300 font-mono truncate max-w-[160px]">{mainArg}</span>
+                        <span className="text-gray-600 dark:text-gray-400">{'\u2039'}</span>
+                        <span className="text-purple-700 dark:text-purple-300 font-mono truncate max-w-[160px]">{mainArg}</span>
                     </>
                 )}
                 {nonAtomicReplace && (
-                    <span className="text-yellow-400 text-[11px]">
+                    <span className="text-yellow-800 dark:text-yellow-400 text-[11px]">
                         {'\u26A0'} {t('ai.toolApproval.nonAtomicReplace') || 'Non-atomic replace: the file is briefly missing'}
                     </span>
                 )}
@@ -140,7 +140,7 @@ const BatchToolItem: React.FC<{
                 {Object.keys(tc.args).length > 1 && tc.status === 'pending' && (
                     <button
                         onClick={() => setExpandedId(isExpanded ? null : tc.id)}
-                        className="text-gray-500 hover:text-gray-300 p-0.5"
+                        className="text-gray-600 hover:text-gray-800 dark:text-gray-500 dark:hover:text-gray-300 p-0.5"
                         aria-expanded={isExpanded}
                         aria-label={t('ai.toolApproval.toggleDetails') || 'Toggle details'}
                     >
@@ -150,30 +150,30 @@ const BatchToolItem: React.FC<{
 
                 {/* Status */}
                 {isExecuting && (
-                    <span className="ml-auto flex items-center gap-1 text-yellow-400">
+                    <span className="ml-auto flex items-center gap-1 text-yellow-800 dark:text-yellow-400">
                         <Loader2 size={11} className="animate-spin" /> {t('ai.batch.running') || 'Running...'}
                     </span>
                 )}
                 {isCompleted && (
-                    <span className="ml-auto flex items-center gap-1 text-green-400">
+                    <span className="ml-auto flex items-center gap-1 text-green-800 dark:text-green-400">
                         <Check size={11} /> {t('ai.batch.done') || 'Done'}
                     </span>
                 )}
                 {isError && (
-                    <span className="ml-auto text-red-400 truncate max-w-[200px]">
+                    <span className="ml-auto text-red-700 dark:text-red-400 truncate max-w-[200px]">
                         {t('ai.batch.failed') || 'Failed'}{tc.error ? `: ${tc.error}` : ''}
                     </span>
                 )}
 
                 {/* Per-item approve button */}
-                {tc.status === 'pending' && (
+                {tc.status === 'pending' && !waits && (
                     <button
                         onClick={() => onApproveSingle(tc.id)}
                         disabled={tc.validation && !tc.validation.valid}
                         className={`ml-auto p-1 rounded ${
                             tc.validation && !tc.validation.valid
                                 ? 'opacity-50 cursor-not-allowed text-gray-500'
-                                : 'hover:bg-gray-700 text-green-400 hover:text-green-300'
+                                : 'hover:bg-gray-200 text-green-800 dark:hover:bg-gray-700 dark:text-green-400 dark:hover:text-green-300'
                         }`}
                         title={tc.validation && !tc.validation.valid ? (t('ai.tool.validationBlocked') || 'Blocked: validation failed') : (t('ai.batch.allowThis') || 'Allow this tool')}
                         aria-label={t('ai.toolApproval.approveThis') || 'Approve this tool call'}
@@ -188,29 +188,31 @@ const BatchToolItem: React.FC<{
                 <ToolProgressIndicator toolName={tc.toolName} />
             )}
 
-            {/* Diff preview for edit tools */}
+            {/* The previews are made for a dark ground: they keep one in the light themes. */}
             {isEditTool && diffLoading && (
-                <div className="px-3 py-1.5 text-[11px] text-gray-500 flex items-center gap-1">
+                <div className="px-3 py-1.5 text-[11px] text-gray-600 dark:text-gray-400 flex items-center gap-1">
                     <Loader2 size={10} className="animate-spin" />
                     {t('ai.tool.loadingDiff') || 'Loading diff preview...'}
                 </div>
             )}
             {isEditTool && diffData && tc.status === 'pending' && (
-                <DiffPreview
-                    originalContent={diffData.original}
-                    modifiedContent={diffData.modified}
-                    fileName={String(tc.args.path || '')}
-                    showActions={false}
-                />
+                <div className="rounded-lg bg-gray-900 dark:bg-transparent">
+                    <DiffPreview
+                        originalContent={diffData.original}
+                        modifiedContent={diffData.modified}
+                        fileName={String(tc.args.path || '')}
+                        showActions={false}
+                    />
+                </div>
             )}
             {isEditTool && diffError && (
-                <div className="px-3 py-1 text-[11px] text-yellow-400">
+                <div className="px-3 py-1 text-[11px] text-yellow-800 dark:text-yellow-400">
                     {t('ai.tool.previewUnavailable') || 'Preview unavailable:'} {diffError}
                 </div>
             )}
 
             {isPatchTool && tc.status === 'pending' && (
-                <div className="px-3 pb-2">
+                <div className="mx-3 mb-2 rounded-lg bg-gray-900 dark:bg-transparent">
                     <CodingPatchReview
                         patchText={patchText}
                         workspaceRoot={workspaceRoot}
@@ -221,7 +223,7 @@ const BatchToolItem: React.FC<{
             )}
 
             {isCheckpointRestoreTool && tc.status === 'pending' && (
-                <div className="px-3 pb-2">
+                <div className="mx-3 mb-2 rounded-lg bg-gray-900 dark:bg-transparent">
                     <CodingCheckpointRestoreReview
                         checkpointId={restoreCheckpointId}
                         paths={restorePaths}
@@ -232,7 +234,7 @@ const BatchToolItem: React.FC<{
             )}
 
             {isGitMutationTool && tc.status === 'pending' && (
-                <div className="px-3 pb-2">
+                <div className="mx-3 mb-2 rounded-lg bg-gray-900 dark:bg-transparent">
                     <CodingGitApprovalPreview
                         toolName={tc.toolName}
                         workspaceRoot={workspaceRoot}
@@ -244,7 +246,7 @@ const BatchToolItem: React.FC<{
             )}
 
             {isRunCheckTool && tc.status === 'pending' && (
-                <div className="px-3 pb-2">
+                <div className="mx-3 mb-2 rounded-lg bg-gray-900 dark:bg-transparent">
                     <CodingChecksApprovalPreview
                         workspaceRoot={workspaceRoot}
                         check={runCheckName}
@@ -255,7 +257,7 @@ const BatchToolItem: React.FC<{
             )}
 
             {isVerifyTool && tc.status === 'pending' && (
-                <div className="px-3 pb-2">
+                <div className="mx-3 mb-2 rounded-lg bg-gray-900 dark:bg-transparent">
                     <CodingVerifyApprovalPreview
                         workspaceRoot={workspaceRoot}
                         checks={verifyChecks}
@@ -268,7 +270,7 @@ const BatchToolItem: React.FC<{
             {tc.validation && !tc.validation.valid && (
                 <div className="px-3 py-1 text-[11px]">
                     {tc.validation.errors.map((err, i) => (
-                        <div key={`err-${i}`} className="text-red-400 flex items-center gap-1">
+                        <div key={`err-${i}`} className="text-red-700 dark:text-red-400 flex items-center gap-1">
                             <span>{'\u2715'}</span> {err}
                         </div>
                     ))}
@@ -277,7 +279,7 @@ const BatchToolItem: React.FC<{
             {tc.validation && tc.validation.warnings.length > 0 && (
                 <div className="px-3 py-1 text-[11px]">
                     {tc.validation.warnings.map((warn, i) => (
-                        <div key={`warn-${i}`} className="text-yellow-400 flex items-center gap-1">
+                        <div key={`warn-${i}`} className="text-yellow-800 dark:text-yellow-400 flex items-center gap-1">
                             <span>{'\u26A0'}</span> {warn}
                         </div>
                     ))}
@@ -289,8 +291,8 @@ const BatchToolItem: React.FC<{
                 <div className="px-3 pb-1.5 font-mono text-[11px] border-t border-gray-700/30">
                     {Object.entries(tc.args).map(([key, value]) => (
                         <div key={key} className="flex gap-1 py-0.5">
-                            <span className="text-gray-500">{key}:</span>
-                            <span className="text-gray-300 break-all">{String(value as string)}</span>
+                            <span className="text-gray-600 dark:text-gray-400">{key}:</span>
+                            <span className="text-gray-800 dark:text-gray-300 break-all">{String(value as string)}</span>
                         </div>
                     ))}
                 </div>
@@ -298,7 +300,7 @@ const BatchToolItem: React.FC<{
 
             {/* Result display */}
             {tc.result != null && (
-                <div className="px-3 pb-1.5 text-[11px] text-gray-400 max-h-20 overflow-auto border-t border-gray-700/30">
+                <div className="px-3 pb-1.5 text-[11px] text-gray-700 dark:text-gray-400 max-h-20 overflow-auto border-t border-gray-700/30">
                     <pre className="whitespace-pre-wrap">
                         {typeof tc.result === 'string' ? tc.result : JSON.stringify(tc.result as Record<string, unknown>, null, 2)}
                     </pre>
@@ -314,7 +316,7 @@ export const BatchToolApproval: React.FC<BatchToolApprovalProps> = ({
     onApproveSingle,
     onRejectAll,
     allTools,
-    sessionId,
+    previewEdit,
 }) => {
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [justApproved, setJustApproved] = useState(false);
@@ -336,13 +338,15 @@ export const BatchToolApproval: React.FC<BatchToolApprovalProps> = ({
         return tool?.dangerLevel === 'high';
     });
 
+    // "Reject all" would say that the call that runs was refused too.
+    const running = toolCalls.some(tc => tc.status === 'executing');
     const hasInvalidPending = toolCalls.some(tc => tc.status === 'pending' && tc.validation && !tc.validation.valid);
 
     return (
-        <div className="my-2 border border-gray-700/50 rounded-lg overflow-hidden bg-gray-800/30" role="region" aria-label={t('ai.toolApproval.panelAria')}>
+        <div className="my-2 border border-gray-700/50 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-800/30" role="region" aria-label={t('ai.toolApproval.panelAria')}>
             {/* Header */}
-            <div className="px-3 py-1.5 bg-gray-800/60 flex items-center gap-2 text-xs text-gray-300 border-b border-gray-700/50">
-                <Shield size={12} className="text-yellow-400" />
+            <div className="px-3 py-1.5 bg-gray-200 dark:bg-gray-800/60 flex items-center gap-2 text-xs text-gray-800 dark:text-gray-300 border-b border-gray-700/50">
+                <Shield size={12} className="text-yellow-700 dark:text-yellow-400" />
                 <span className="font-medium">
                     {t('ai.batch.pendingApprovalCount', { count: toolCalls.length })}
                 </span>
@@ -356,17 +360,18 @@ export const BatchToolApproval: React.FC<BatchToolApprovalProps> = ({
                         tc={tc}
                         allTools={allTools}
                         onApproveSingle={onApproveSingle}
+                        waits={running}
                         expandedId={expandedId}
                         setExpandedId={setExpandedId}
                         t={t}
-                        sessionId={sessionId}
+                        previewEdit={previewEdit}
                     />
                 ))}
             </div>
 
             {/* Footer actions */}
-            {toolCalls.some(tc => tc.status === 'pending') && (
-                <div className="flex items-center gap-2 px-3 py-2 border-t border-gray-700/50 bg-gray-800/40">
+            {!running && toolCalls.some(tc => tc.status === 'pending') && (
+                <div className="flex items-center gap-2 px-3 py-2 border-t border-gray-700/50 bg-gray-200 dark:bg-gray-800/40">
                     <button
                         onClick={handleApproveAll}
                         disabled={justApproved || hasInvalidPending}
@@ -374,8 +379,8 @@ export const BatchToolApproval: React.FC<BatchToolApprovalProps> = ({
                             justApproved || hasInvalidPending
                                 ? 'opacity-50 cursor-not-allowed bg-gray-600 text-gray-400'
                                 : hasHigh
-                                    ? 'bg-red-600/80 hover:bg-red-500 text-white'
-                                    : 'bg-green-600/80 hover:bg-green-500 text-white'
+                                    ? 'bg-red-600 hover:bg-red-700 dark:bg-red-600/80 dark:hover:bg-red-500 text-white'
+                                    : 'bg-green-700 hover:bg-green-800 dark:bg-green-600/80 dark:hover:bg-green-500 text-white'
                         }`}
                         aria-label={t('ai.toolApproval.allowAllCalls') || 'Allow all tool calls'}
                     >
@@ -384,7 +389,7 @@ export const BatchToolApproval: React.FC<BatchToolApprovalProps> = ({
                     </button>
                     <button
                         onClick={onRejectAll}
-                        className="flex items-center gap-1 px-3 py-1 rounded text-[11px] font-medium bg-gray-700/80 hover:bg-gray-600 text-gray-300 transition-colors"
+                        className="flex items-center gap-1 px-3 py-1 rounded text-[11px] font-medium bg-gray-300 hover:bg-gray-400 text-gray-800 dark:bg-gray-700/80 dark:hover:bg-gray-600 dark:text-gray-200 transition-colors"
                         aria-label={t('ai.toolApproval.rejectAllCalls') || 'Reject all tool calls'}
                     >
                         <X size={10} />

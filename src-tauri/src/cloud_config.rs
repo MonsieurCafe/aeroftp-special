@@ -5,6 +5,10 @@
 // Persistent cloud sync configuration storage
 #![allow(dead_code)]
 
+use crate::cloud_filter_policy::{
+    exclusion_verdict, heal_entry_action, keep_volume_guid, retain_after_api, DirIdentity,
+    ExclusionVerdict, HealAction,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -125,6 +129,11 @@ pub struct CloudConfig {
     /// Paused by user. Config is retained but background sync is stopped until resumed.
     #[serde(default)]
     pub paused: bool,
+    /// Which pause that is: a new value every time the user pauses
+    /// ([`CloudConfig::start_pause`]). Resume leaves it, so a Resume that fails
+    /// puts the same pause back. None for one saved before pauses had an id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_id: Option<String>,
     /// Custom display name for this cloud connection
     #[serde(default)]
     pub cloud_name: String,
@@ -139,6 +148,16 @@ pub struct CloudConfig {
     /// the id was stored, which keeps resolving by exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_profile_id: Option<String>,
+    /// The account of this computer whose profile that is, as
+    /// `cloud_account` records it: the config syncs only while it is the
+    /// active one. None without accounts, and for a config saved before it was
+    /// recorded, until its account is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Set where the app reads the config, never saved: `paused` is true
+    /// because the config waits for its account, not because the user paused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_account: bool,
     /// The id of the saved profile this config selects, as the connect
     /// selects it: set where a config is read to sync (the background worker)
     /// and by the connect from the profile it used. The scheduler keys a
@@ -148,6 +167,20 @@ pub struct CloudConfig {
     /// identity.
     #[serde(skip)]
     pub resolved_profile_id: Option<String>,
+    /// Which setup of these folders this is: a new value every time the user
+    /// sets AeroCloud up, or moves it to other folders or another profile
+    /// ([`new_setup_id`]). A sync index of another setup is history, never
+    /// authority for a deletion ([`crate::sync::bind_index_to_setup`]): what
+    /// happened to the files while AeroCloud was off is not a change this
+    /// setup was asked to propagate. None for a config saved before setups
+    /// were recorded, which keeps the authority of the index it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_id: Option<String>,
+    /// The folder pair a cycle runs this for
+    /// ([`crate::cloud_pairs::CloudPathPair::id`]); None for the main
+    /// configuration. Never saved.
+    #[serde(skip)]
+    pub pair_id: Option<String>,
     /// Sync interval in seconds (0 = disabled)
     pub sync_interval_secs: u64,
     /// Enable real-time sync on file changes
@@ -170,7 +203,8 @@ pub struct CloudConfig {
     pub sync_direction: crate::sync::CompareDirection,
     /// For send-only / receive-only: when true (default), do not propagate
     /// deletes toward the read side (additive backup semantics). When false
-    /// the folder acts as a mirror and will delete on the target side.
+    /// the folder acts as a mirror and will delete on the target side, except
+    /// a copy edited there since the last sync, which stays.
     #[serde(default = "default_preserve_remote_deletes")]
     pub preserve_remote_deletes: bool,
     /// One-way Update keeps newer destinations; deletion requires a proven Cloud
@@ -272,12 +306,17 @@ impl Default for CloudConfig {
         Self {
             enabled: false,
             paused: false,
+            pause_id: None,
             cloud_name: String::new(),
             local_folder,
             remote_folder: "/cloud/".to_string(),
             server_profile: String::new(),
             server_profile_id: None,
+            account: None,
+            waits_for_account: false,
             resolved_profile_id: None,
+            setup_id: None,
+            pair_id: None,
             sync_interval_secs: 86400, // 24 hours (watcher handles real-time, this is safety net)
             sync_on_change: true,
             sync_on_startup: false,
@@ -315,9 +354,24 @@ impl Default for CloudConfig {
     }
 }
 
+impl CloudConfig {
+    /// The user pauses AeroCloud, again if it was paused already.
+    pub fn start_pause(&mut self) {
+        self.paused = true;
+        self.pause_id = Some(uuid::Uuid::new_v4().to_string());
+    }
+
+    /// The pause AeroCloud is in, by its id: empty for one without. None when
+    /// it is not paused.
+    pub fn pause(&self) -> Option<String> {
+        self.paused
+            .then(|| self.pause_id.clone().unwrap_or_default())
+    }
+}
+
 /// Current cloud sync status
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum CloudSyncStatus {
     /// Not configured
     #[default]
@@ -359,6 +413,371 @@ pub(crate) fn get_config_path() -> PathBuf {
     crate::portable::aeroftp_data_root()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
         .join("cloud_config.json")
+}
+
+/// Path of the sidecar listing the Windows Cloud Filter sync roots this
+/// install registered (tracker #237 heal).
+fn sync_roots_path() -> PathBuf {
+    get_config_path().with_file_name("cloud_sync_roots.json")
+}
+
+/// One persisted sync-root candidate: the path plus the volume GUID path
+/// (`\\?\Volume{...}\`) of the volume the root was registered on, when known.
+/// The GUID is independent of the drive letter, so a letter reused by another
+/// volume is detected as a different volume. Old sidecars hold plain path
+/// strings: those read back with `volume_guid: None` (volume unknown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRootEntry {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_guid: Option<String>,
+}
+
+/// Sidecar read compatibility: the new object form, or a legacy plain path.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SyncRootEntryCompat {
+    Full(SyncRootEntry),
+    Legacy(PathBuf),
+}
+
+impl From<SyncRootEntryCompat> for SyncRootEntry {
+    fn from(compat: SyncRootEntryCompat) -> Self {
+        match compat {
+            SyncRootEntryCompat::Full(entry) => entry,
+            SyncRootEntryCompat::Legacy(path) => SyncRootEntry {
+                path,
+                volume_guid: None,
+            },
+        }
+    }
+}
+
+/// Strict read for the write path: only NotFound means an empty list; any
+/// other read error or an unparseable file must not be clobbered.
+fn read_sync_roots_strict(path: &Path) -> Result<Vec<SyncRootEntry>, String> {
+    match fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str::<Vec<SyncRootEntryCompat>>(&content)
+            .map(|entries| entries.into_iter().map(SyncRootEntry::from).collect())
+            .map_err(|e| format!("parse {}: {}", path.display(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("read {}: {}", path.display(), e)),
+    }
+}
+
+fn write_sync_roots_at(path: &Path, roots: &[SyncRootEntry]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(roots).map_err(|e| e.to_string())?;
+    crate::sync::atomic_write(path, json.as_bytes())
+}
+
+/// Merge the sidecar content after a heal: the roots that failed (retry
+/// later) plus the roots the caller wants to keep (e.g. the live root),
+/// deduplicated by the full entry (path + volume).
+pub fn merge_sidecar_roots(failed: &[SyncRootEntry], keep: &[SyncRootEntry]) -> Vec<SyncRootEntry> {
+    let mut out: Vec<SyncRootEntry> = Vec::new();
+    for entry in failed.iter().chain(keep.iter()) {
+        if !out.contains(entry) {
+            out.push(entry.clone());
+        }
+    }
+    out
+}
+
+/// Strict read of the sidecar (only NotFound is an empty list). The caller
+/// must hold the Cloud Filter ops lock, so the read and the later rewrite
+/// stay in one serialized boundary.
+pub(crate) fn read_registered_sync_roots_locked() -> Result<Vec<SyncRootEntry>, String> {
+    read_sync_roots_strict(&sync_roots_path())
+}
+
+/// Record a candidate root before it is registered with the Cloud Filter API,
+/// together with the volume GUID of the volume it sits on when resolvable.
+/// The caller must hold the Cloud Filter ops lock: load/merge/write runs in
+/// the same serialized boundary as the API mutation, so a startup heal cannot
+/// overwrite a just-persisted candidate. A re-registration of the same path
+/// on a different volume is kept as a separate record; the previous record is
+/// never overwritten. Only NotFound is an empty list; any other read error
+/// aborts without writing.
+pub(crate) fn note_registered_sync_root_locked(
+    path: &Path,
+    volume_guid: Option<String>,
+) -> Result<(), String> {
+    let sidecar = sync_roots_path();
+    let mut roots = read_sync_roots_strict(&sidecar)?;
+    let entry = SyncRootEntry {
+        path: path.to_path_buf(),
+        volume_guid,
+    };
+    if !roots.contains(&entry) {
+        roots.push(entry);
+        write_sync_roots_at(&sidecar, &roots)?;
+    }
+    Ok(())
+}
+
+/// Compute the sidecar entries for the explicit keep list (e.g. the live
+/// root) after a heal pass. For each keep path `p`:
+/// - `current_guid(p)`, the volume mounted right now, is authoritative;
+/// - else the GUID resolved for `p` during the heal pass (`pass_guid`, which
+///   also carries the excluded-spelling aliases recorded in the Excluded arm);
+/// - else the recorded GUID, only when every record of that path agrees:
+///   the persisted records with `e.path == p` union the `excluded_records`
+///   with `ex == p`.
+///
+/// A known GUID is never overwritten with `None` by a failed lookup, and a
+/// GUID from another volume's record of the same path is never copied over.
+pub fn keep_entries_for(
+    keep: &[PathBuf],
+    persisted: &[SyncRootEntry],
+    excluded_records: &[(PathBuf, Option<String>)],
+    pass_guid: &[(PathBuf, String)],
+    mut current_guid: impl FnMut(&Path) -> Option<String>,
+) -> Vec<SyncRootEntry> {
+    keep.iter()
+        .map(|p| {
+            let current = current_guid(p);
+            let resolved_in_pass = pass_guid
+                .iter()
+                .find(|(path, _)| path == p)
+                .map(|(_, g)| g.as_str());
+            let mut recorded_for_path: Vec<Option<&str>> = persisted
+                .iter()
+                .filter(|e| &e.path == p)
+                .map(|e| e.volume_guid.as_deref())
+                .collect();
+            recorded_for_path.extend(
+                excluded_records
+                    .iter()
+                    .filter(|(ex, _)| ex == p)
+                    .map(|(_, g)| g.as_deref()),
+            );
+            SyncRootEntry {
+                path: p.clone(),
+                volume_guid: keep_volume_guid(
+                    current.as_deref(),
+                    resolved_in_pass,
+                    &recorded_for_path,
+                ),
+            }
+        })
+        .collect()
+}
+
+/// One heal pass over the persisted sync roots plus `extra`, with every OS
+/// touch injected: `facts` (absence_facts), `volume` (volume_guid_of_dir),
+/// `identity` (path_dir_identity), `unregister` (unregister_if_owned_inner)
+/// and `save_roots` (save_registered_sync_roots_locked). The Windows
+/// `heal_orphan_roots` wrapper calls this with the real Win32 functions; the
+/// unit tests drive it end to end with scripted lookups, so the production
+/// exclusion-to-sidecar rewrite is covered on every CI runner. The sidecar is
+/// read strictly at the start, in the same serialized boundary as the rewrite
+/// at the end (the caller holds the ops lock). Returns the failed paths; a
+/// save error is propagated without overwriting the file.
+#[allow(clippy::too_many_arguments)]
+pub fn run_heal_pass_with(
+    extra: &[PathBuf],
+    keep: &[PathBuf],
+    exclude: &[PathBuf],
+    persisted: Vec<SyncRootEntry>,
+    facts: &mut dyn FnMut(&Path) -> Option<(bool, bool)>,
+    volume: &mut dyn FnMut(&Path) -> Option<String>,
+    identity: &mut dyn FnMut(&Path) -> Option<DirIdentity>,
+    unregister: &mut dyn FnMut(&Path) -> Result<bool, String>,
+    save_roots: &mut dyn FnMut(&[SyncRootEntry]) -> Result<(), String>,
+) -> Result<Vec<PathBuf>, String> {
+    // Persisted entries carry the volume GUID recorded at registration;
+    // `extra` candidates are not persisted (current config folder or the
+    // synthetic default): a persisted entry with the same path wins.
+    let mut all: Vec<(SyncRootEntry, bool)> = persisted.iter().map(|e| (e.clone(), true)).collect();
+    for p in extra.iter() {
+        if !persisted.iter().any(|e| &e.path == p) {
+            all.push((
+                SyncRootEntry {
+                    path: p.clone(),
+                    volume_guid: None,
+                },
+                false,
+            ));
+        }
+    }
+    let mut candidates: Vec<(SyncRootEntry, bool)> = Vec::new();
+    // Candidates that may be the live root under a different path spelling,
+    // on a reused drive letter, or on an unverifiable/absent volume: never
+    // deregistered here, kept in the sidecar for a retry.
+    let mut retry: Vec<SyncRootEntry> = Vec::new();
+    // Dedup by the full entry: two records of the same path on different
+    // volumes are separate candidates and must both survive the heal.
+    let mut seen: Vec<SyncRootEntry> = Vec::new();
+    // Volume GUID resolved in this pass per path, for entries that went to
+    // the API path with a resolvable volume (used as keep fallback). The
+    // Excluded arm also aliases the candidate's volume under each excluded
+    // spelling, so a keep path with different casing still finds it.
+    let mut pass_guid: Vec<(PathBuf, String)> = Vec::new();
+    // (excluded spelling, candidate volume GUID) pairs learned in the
+    // Excluded arm, used as keep fallback records for the excluded path.
+    let mut excluded_records: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for (entry, is_persisted) in all {
+        if seen.contains(&entry) {
+            continue;
+        }
+        seen.push(entry.clone());
+        let p = entry.path.clone();
+        // NotFound confirmed (no reparse follow) -> absent; anything else
+        // (exists or an uncertain metadata error) counts as exists, so the
+        // candidate still reaches the Cloud Filter API by path.
+        let (exists, parent_ok) = match facts(&p) {
+            Some((_not_found, parent_ok)) => (false, parent_ok),
+            None => (true, true),
+        };
+        let current = if exists {
+            volume(&p)
+        } else {
+            match p.parent() {
+                Some(par) => volume(par),
+                None => None,
+            }
+        };
+        match heal_entry_action(
+            exists,
+            parent_ok,
+            entry.volume_guid.as_deref(),
+            current.as_deref(),
+            is_persisted,
+        ) {
+            HealAction::Drop => {
+                tracing::info!(
+                    "Heal candidate {:?} is absent on its recorded volume (or never persisted): dropped from the sidecar",
+                    p
+                );
+                continue;
+            }
+            HealAction::Keep => {
+                tracing::warn!(
+                    "Heal candidate {:?} is on a reused or unverifiable volume: kept for retry, no cleanup on the mounted volume",
+                    p
+                );
+                retry.push(entry);
+                continue;
+            }
+            HealAction::Api => {
+                if let Some(g) = &current {
+                    pass_guid.push((p.clone(), g.clone()));
+                }
+            }
+        }
+        let candidate_id = identity(&p);
+        let mut verdict = ExclusionVerdict::Distinct;
+        let mut excluded_by: Vec<PathBuf> = Vec::new();
+        for ex in exclude.iter() {
+            match exclusion_verdict(ex == &p, candidate_id, identity(ex)) {
+                ExclusionVerdict::Excluded => {
+                    verdict = ExclusionVerdict::Excluded;
+                    excluded_by.push(ex.clone());
+                }
+                ExclusionVerdict::Inconclusive => {
+                    if verdict != ExclusionVerdict::Excluded {
+                        verdict = ExclusionVerdict::Inconclusive;
+                    }
+                }
+                ExclusionVerdict::Distinct => {}
+            }
+        }
+        match verdict {
+            ExclusionVerdict::Excluded => {
+                // Carry what exclusion learned into the keep fallback first:
+                // alias the candidate's volume under each excluded spelling,
+                // before `entry` is possibly moved into `retry` below.
+                for ex in &excluded_by {
+                    excluded_records.push((ex.clone(), entry.volume_guid.clone()));
+                    if let Some(g) = &current {
+                        pass_guid.push((ex.clone(), g.clone()));
+                    }
+                }
+                // A persisted entry with an unknown volume is retained here:
+                // exclusion says nothing about the original volume.
+                if retain_after_api(entry.volume_guid.as_deref(), is_persisted) {
+                    tracing::info!(
+                        "Heal candidate {:?} is excluded but has no recorded volume: kept for retry",
+                        p
+                    );
+                    retry.push(entry);
+                }
+            }
+            ExclusionVerdict::Inconclusive => {
+                tracing::warn!(
+                    "Heal candidate {:?} may be the live root under a different spelling: kept for retry",
+                    p
+                );
+                retry.push(entry);
+            }
+            ExclusionVerdict::Distinct => candidates.push((entry, is_persisted)),
+        }
+    }
+
+    let mut removed = 0usize;
+    let mut failed: Vec<SyncRootEntry> = Vec::new();
+    for (entry, is_persisted) in &candidates {
+        match unregister(&entry.path) {
+            Ok(true) => {
+                removed += 1;
+                // A persisted entry with an unknown volume is never dropped:
+                // a removal on the volume mounted now says nothing about the
+                // original volume.
+                if retain_after_api(entry.volume_guid.as_deref(), *is_persisted) {
+                    tracing::info!(
+                        "Heal candidate {:?}: removed the owned root on the mounted volume, but no recorded volume: kept for retry",
+                        entry.path
+                    );
+                    retry.push(entry.clone());
+                }
+            }
+            Ok(false) => {
+                // A persisted entry with an unknown volume is retained on an
+                // API miss: a miss on the volume mounted now says nothing
+                // about the original volume. Info level: this repeats at
+                // every startup.
+                if retain_after_api(entry.volume_guid.as_deref(), *is_persisted) {
+                    tracing::info!(
+                        "Heal candidate {:?} has no recorded volume and no owned root here: kept for retry",
+                        entry.path
+                    );
+                    retry.push(entry.clone());
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Failed to heal sync root {:?}: {}", entry.path, e);
+                failed.push(entry.clone());
+            }
+        }
+    }
+    tracing::info!(
+        "Cloud Filter heal: {} owned orphan root(s) removed",
+        removed
+    );
+    // Failed and inconclusive candidates stay persisted for a retry, together
+    // with the explicit keep list.
+    // Keep paths (e.g. the live root) are re-tagged with the volume GUID
+    // mounted right now; on resolution failure the GUID resolved in this
+    // pass is used (including the excluded-spelling aliases), and only when
+    // all records of the path agree on one GUID is that recorded GUID kept.
+    // A known GUID is never overwritten with None, and a GUID from another
+    // volume's record is never copied.
+    let keep_entries: Vec<SyncRootEntry> =
+        keep_entries_for(keep, &persisted, &excluded_records, &pass_guid, |p| {
+            volume(p)
+        });
+    let sidecar = merge_sidecar_roots(&failed, &keep_entries);
+    let sidecar = merge_sidecar_roots(&sidecar, &retry);
+    // Propagate a writer error: Disable must not lose the only persisted copy
+    // of a root whose deregistration failed when the retry was not saved.
+    save_roots(&sidecar)?;
+    Ok(failed.into_iter().map(|e| e.path).collect())
+}
+
+/// Overwrite the persisted roots atomically (heal results). The caller must
+/// hold the Cloud Filter ops lock.
+pub(crate) fn save_registered_sync_roots_locked(roots: &[SyncRootEntry]) -> Result<(), String> {
+    write_sync_roots_at(&sync_roots_path(), roots)
 }
 
 /// Load cloud configuration from disk
@@ -453,11 +872,11 @@ where
 /// edit stays as stored: the remote folder a sync placed under the login
 /// folder, the time of the last sync, the pause. The placed folder and the
 /// last sync belong to the target they were written for: a draft that moves
-/// to another target (profile, local folder, protocol or connection
+/// to another target (profile, account, local folder, protocol or connection
 /// parameters) inherits neither. When the setup itself moved
 /// (AeroCloud enabled or disabled, another profile, local folder, protocol
-/// or connection parameters), the draft belongs to a configuration that was
-/// replaced, and the save is refused.
+/// or connection parameters, or a setup started again on the same ones), the
+/// draft belongs to a configuration that was replaced, and the save is refused.
 pub fn settings_save(
     stored: &CloudConfig,
     read_as: &CloudConfig,
@@ -473,7 +892,7 @@ pub fn settings_save(
             config.connection_params.clone(),
         )
     };
-    if setup(stored) != setup(read_as) {
+    if setup(stored) != setup(read_as) || stored.setup_id != read_as.setup_id {
         return Err(
             "The AeroCloud configuration changed since these settings were opened: open them \
              again to edit it as it is now"
@@ -482,7 +901,8 @@ pub fn settings_save(
     }
     let target = |config: &CloudConfig| {
         let (_, profile_id, profile, local, protocol, params) = setup(config);
-        (profile_id, profile, local, protocol, params)
+        let account = config.account.clone();
+        (profile_id, profile, local, protocol, params, account)
     };
     if target(&draft) == target(read_as) {
         if draft.remote_folder == read_as.remote_folder {
@@ -493,36 +913,147 @@ pub fn settings_save(
         draft.last_sync = None;
     }
     draft.paused = stored.paused;
+    draft.pause_id = stored.pause_id.clone();
+    draft.waits_for_account = false;
+    // The account recorded since the read stays; one the edit chose, with
+    // the profile, replaces it.
+    if draft.account == read_as.account && same_profile(read_as, &draft) {
+        draft.account = stored.account.clone();
+    }
+    draft.setup_id = if draft.enabled && !stored.enabled {
+        // Turned on again: what happened meanwhile is not this setup's.
+        Some(new_setup_id())
+    } else {
+        setup_id_after_edit(stored, &draft)
+    };
     Ok(draft)
+}
+
+/// A value no earlier setup had, for [`CloudConfig::setup_id`].
+pub fn new_setup_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The connection parameters that say where a config connects. An unknown one
+/// counts: taking a move for the same setup could delete, the reverse copies.
+fn destination_params(
+    config: &CloudConfig,
+) -> std::collections::BTreeMap<&str, &serde_json::Value> {
+    let how_not_where = |key: &str| {
+        let key = key.to_ascii_lowercase();
+        crate::cloud_provider_factory::is_secret_option(&key)
+            || ["tls", "ssl", "cert", "timeout"]
+                .iter()
+                .any(|word| key.contains(word))
+    };
+    config
+        .connection_params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !how_not_where(key))
+        .map(|(key, value)| (key.as_str(), value))
+        .collect()
+}
+
+/// Whether two configs name the same profile: by id where both carry one,
+/// else by name.
+pub(crate) fn same_profile(one: &CloudConfig, other: &CloudConfig) -> bool {
+    match (&one.server_profile_id, &other.server_profile_id) {
+        (Some(one), Some(other)) => one == other,
+        _ => one.server_profile == other.server_profile,
+    }
+}
+
+/// The [`CloudConfig::setup_id`] of `edited`, saved over `stored`: the same
+/// setup while it syncs the same folders with the same profile, a new one
+/// when the edit moved it. Folders it returns to later may hold an index from
+/// the first time, which knows nothing of what happened since. A profile
+/// renamed, or whose id is recorded for the first time, is the same profile,
+/// and what does not change the destination (a password, TLS, a timeout) is
+/// the same setup: a new one brings back the files deleted since the last
+/// cycle, so a harmless edit must not make it. Another account is another
+/// setup, whatever the profile is called: the index of the first account's
+/// server decides no deletion on the second's. An entry that only gets its
+/// own account recorded is not edited, and does not come here
+/// (`cloud_account::record_known_accounts`).
+pub(crate) fn setup_id_after_edit(stored: &CloudConfig, edited: &CloudConfig) -> Option<String> {
+    let same_profile = same_profile(stored, edited) && stored.account == edited.account;
+    // The protocol of a config that names a profile is a copy of the
+    // profile's, corrected when the vault opens: not a move.
+    let same_protocol =
+        !edited.server_profile.is_empty() || stored.protocol_type == edited.protocol_type;
+    let same_setup = same_profile
+        && same_protocol
+        && stored.local_folder == edited.local_folder
+        && stored.remote_folder == edited.remote_folder
+        && destination_params(stored) == destination_params(edited);
+    if same_setup {
+        stored.setup_id.clone()
+    } else {
+        Some(new_setup_id())
+    }
 }
 
 /// Saves `config`, the settings edited from `read_as` (the configuration
 /// read before the edit), and returns the configuration saved: the file is
 /// read, merged by [`settings_save`] and written under its locks, so what
 /// another writer (the app, the CLI, a placement) saved meanwhile is never
-/// lost. The settings view and the CLI save through it.
+/// lost. The settings view and the CLI save through it. An edit that starts a
+/// new setup makes each pair a new one first
+/// ([`crate::cloud_pairs::start_new_setups_at`]); if it cannot, nothing is
+/// saved, and if the config then cannot be saved the pairs get theirs back.
 pub fn save_settings_edit(
     config: CloudConfig,
     read_as: &CloudConfig,
 ) -> Result<CloudConfig, String> {
-    save_settings_edit_at(&get_config_path(), config, read_as)
+    save_settings_edit_at(
+        &get_config_path(),
+        &crate::cloud_pairs::get_pairs_path(),
+        config,
+        read_as,
+    )
 }
 
 fn save_settings_edit_at(
     path: &Path,
+    pairs_path: &Path,
     config: CloudConfig,
     read_as: &CloudConfig,
 ) -> Result<CloudConfig, String> {
-    with_cloud_config_mut_at(path, |stored| {
-        let saved = settings_save(stored, read_as, config)?;
-        // A folder kept as saved (another setting edited) follows the saved rule.
-        refuse_an_unusable_remote_folder(
-            &saved.remote_folder,
-            Some(stored.remote_folder.as_str()),
-        )?;
-        *stored = saved.clone();
-        Ok(saved)
-    })
+    let mut renewed = None;
+    loop {
+        let saved = with_cloud_config_mut_at(path, |stored| {
+            let saved = settings_save(stored, read_as, config.clone())?;
+            // A folder kept as saved (another setting edited) follows the saved rule.
+            refuse_an_unusable_remote_folder(
+                &saved.remote_folder,
+                Some(stored.remote_folder.as_str()),
+            )?;
+            if saved.setup_id != stored.setup_id && renewed.is_none() {
+                return Ok(None);
+            }
+            *stored = saved.clone();
+            Ok(Some(saved))
+        });
+        // The pairs are written outside the lock of the config, which admits
+        // no second one.
+        match saved {
+            Ok(Some(saved)) => {
+                if let Some(changes) = &renewed {
+                    crate::cloud_pairs::commit_setups(changes);
+                }
+                return Ok(saved);
+            }
+            Ok(None) => renewed = Some(crate::cloud_pairs::start_new_setups_at(pairs_path)?),
+            Err(e) => {
+                if let Some(renewed) = &renewed {
+                    crate::cloud_pairs::restore_setups_at(pairs_path, renewed);
+                }
+                return Err(e);
+            }
+        }
+    }
 }
 
 pub fn with_cloud_config_mut<F, T>(f: F) -> Result<T, String>
@@ -537,8 +1068,7 @@ where
 /// put back what another writer saved since, so every other save merges
 /// ([`with_cloud_config_mut`], [`save_settings_edit`]) or resets
 /// ([`save_cloud_config_unchecked`]).
-// Only the Linux save tests in `lib.rs` call it.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) fn save_cloud_config(config: &CloudConfig) -> Result<(), String> {
     let _lock = SettingsFileLock::acquire_with(&CONFIG_WRITE_LOCK, &get_config_path())?;
     save_cloud_config_unlocked(config)
@@ -554,8 +1084,7 @@ pub fn save_cloud_config_unchecked(config: &CloudConfig) -> Result<(), String> {
     save_cloud_config_unlocked_at_force(config, &path)
 }
 
-// Only the Linux save tests in `lib.rs` call it.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 fn save_cloud_config_unlocked(config: &CloudConfig) -> Result<(), String> {
     save_cloud_config_unlocked_at(config, &get_config_path())
 }
@@ -714,6 +1243,313 @@ pub fn validate_config(config: &CloudConfig) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The sync-root sidecar round-trips and reads back empty on NotFound
+    /// (tracker #237 heal persistence).
+    #[test]
+    fn sync_roots_sidecar_round_trips_and_defaults_to_empty() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("cloud_sync_roots.json");
+        assert!(read_sync_roots_strict(&path).unwrap().is_empty());
+        let a = SyncRootEntry {
+            path: PathBuf::from("C:\\AeroCloud"),
+            volume_guid: Some("\\\\?\\Volume{aaaaaaaa-0000-0000-0000-000000000000}\\".to_string()),
+        };
+        let b = SyncRootEntry {
+            path: PathBuf::from("D:\\Other"),
+            volume_guid: None,
+        };
+        write_sync_roots_at(&path, std::slice::from_ref(&a)).unwrap();
+        write_sync_roots_at(&path, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(read_sync_roots_strict(&path).unwrap(), vec![a, b]);
+    }
+
+    /// wLUR: the sidecar holds `E:\Cloud` with GUID G, the configured keep
+    /// path is `E:\cloud` (different casing), the candidate was Excluded (the
+    /// alias was recorded in `excluded_records`), and the current-volume
+    /// lookup fails: the sidecar rewrite must keep G, not None.
+    #[test]
+    fn keep_entries_for_uses_the_excluded_spelling_alias() {
+        let g = "\\\\?\\Volume{G}\\";
+        let persisted = vec![SyncRootEntry {
+            path: PathBuf::from("E:\\Cloud"),
+            volume_guid: Some(g.to_string()),
+        }];
+        let keep = vec![PathBuf::from("E:\\cloud")];
+        let excluded_records = vec![(PathBuf::from("E:\\cloud"), Some(g.to_string()))];
+        let out = keep_entries_for(&keep, &persisted, &excluded_records, &[], |_| None);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, PathBuf::from("E:\\cloud"));
+        assert_eq!(out[0].volume_guid.as_deref(), Some(g));
+    }
+
+    /// Two excluded records for the same keep path carry different GUIDs:
+    /// the agreement rule yields None (each record keeps its own retry path),
+    /// never a GUID copied from another volume's record.
+    #[test]
+    fn keep_entries_for_conflicting_guid_records_yield_none() {
+        let keep = vec![PathBuf::from("E:\\cloud")];
+        let excluded_records = vec![
+            (
+                PathBuf::from("E:\\cloud"),
+                Some("\\\\?\\Volume{G1}\\".to_string()),
+            ),
+            (
+                PathBuf::from("E:\\cloud"),
+                Some("\\\\?\\Volume{G2}\\".to_string()),
+            ),
+        ];
+        let out = keep_entries_for(&keep, &[], &excluded_records, &[], |_| None);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].volume_guid, None);
+    }
+
+    /// The pass-resolved alias is the other keep fallback: the Excluded arm
+    /// pushed `(E:\cloud, G)` into `pass_guid`, the current-volume lookup
+    /// fails, and no record exists: the rewrite must still keep G.
+    #[test]
+    fn keep_entries_for_uses_the_pass_guid_alias() {
+        let g = "\\\\?\\Volume{G}\\";
+        let keep = vec![PathBuf::from("E:\\cloud")];
+        let pass_guid = vec![(PathBuf::from("E:\\cloud"), g.to_string())];
+        let out = keep_entries_for(&keep, &[], &[], &pass_guid, |_| None);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].volume_guid.as_deref(), Some(g));
+    }
+
+    /// The volume mounted right now is authoritative for the live root: it
+    /// wins over any recorded or pass-resolved GUID.
+    #[test]
+    fn keep_entries_for_current_volume_wins() {
+        let keep = vec![PathBuf::from("E:\\cloud")];
+        let excluded_records = vec![(
+            PathBuf::from("E:\\cloud"),
+            Some("\\\\?\\Volume{G}\\".to_string()),
+        )];
+        let out = keep_entries_for(&keep, &[], &excluded_records, &[], |_| {
+            Some("\\\\?\\Volume{H}\\".to_string())
+        });
+        assert_eq!(out[0].volume_guid.as_deref(), Some("\\\\?\\Volume{H}\\"));
+    }
+
+    /// wLUR end to end (CodeRabbit 7442076530): persisted `E:\Cloud` with an
+    /// unknown volume, keep and exclude spelled `E:\cloud`. The volume
+    /// lookup returns A on the first call (candidate evaluation) and None
+    /// on the keep lookup: the saved sidecar must hold `E:\cloud` with A,
+    /// never None. Drives the production pass via `run_heal_pass_with`, no
+    /// hand-built aliases.
+    #[test]
+    fn run_heal_pass_with_keeps_excluded_alias_volume_across_casing() {
+        let vol_a = "\\\\?\\Volume{A}\\";
+        let persisted = vec![SyncRootEntry {
+            path: PathBuf::from("E:\\Cloud"),
+            volume_guid: None,
+        }];
+        let keep = vec![PathBuf::from("E:\\cloud")];
+        let exclude = vec![PathBuf::from("E:\\cloud")];
+        let id: DirIdentity = (7, 42);
+        let mut calls = 0usize;
+        let mut volume = |_p: &Path| {
+            calls += 1;
+            if calls == 1 {
+                Some(vol_a.to_string())
+            } else {
+                None
+            }
+        };
+        let mut saved: Option<Vec<SyncRootEntry>> = None;
+        let failed = run_heal_pass_with(
+            &[],
+            &keep,
+            &exclude,
+            persisted,
+            &mut |_p: &Path| None, // the path exists
+            &mut volume,
+            &mut |_p: &Path| Some(id),  // same directory for both spellings
+            &mut |_p: &Path| Ok(false), // API miss
+            &mut |roots: &[SyncRootEntry]| {
+                saved = Some(roots.to_vec());
+                Ok(())
+            },
+        );
+        assert!(failed.unwrap().is_empty());
+        let saved = saved.unwrap();
+        let keep_entry = saved
+            .iter()
+            .find(|e| e.path == Path::new("E:\\cloud"))
+            .expect("keep entry in the sidecar");
+        assert_eq!(keep_entry.volume_guid.as_deref(), Some(vol_a));
+        assert!(!saved
+            .iter()
+            .any(|e| e.path == Path::new("E:\\cloud") && e.volume_guid.is_none()));
+    }
+
+    /// Second wLUR axis: with every volume lookup failing, the keep entry's
+    /// GUID comes from the persisted records only when all of them agree on
+    /// it (never copied from another volume's record).
+    #[test]
+    fn run_heal_pass_with_recorded_guid_when_all_records_agree() {
+        let vol_a = "\\\\?\\Volume{A}\\";
+        let persisted = vec![SyncRootEntry {
+            path: PathBuf::from("E:\\Cloud"),
+            volume_guid: Some(vol_a.to_string()),
+        }];
+        let keep = vec![PathBuf::from("E:\\Cloud")];
+        let exclude = vec![PathBuf::from("E:\\Cloud")];
+        let id: DirIdentity = (7, 42);
+        let mut saved: Option<Vec<SyncRootEntry>> = None;
+        let failed = run_heal_pass_with(
+            &[],
+            &keep,
+            &exclude,
+            persisted,
+            &mut |_p: &Path| None,
+            &mut |_p: &Path| None, // the volume never resolves
+            &mut |_p: &Path| Some(id),
+            &mut |_p: &Path| Ok(false),
+            &mut |roots: &[SyncRootEntry]| {
+                saved = Some(roots.to_vec());
+                Ok(())
+            },
+        );
+        assert!(failed.unwrap().is_empty());
+        let saved = saved.unwrap();
+        let keep_entry = saved
+            .iter()
+            .find(|e| e.path == Path::new("E:\\Cloud"))
+            .expect("keep entry in the sidecar");
+        assert_eq!(keep_entry.volume_guid.as_deref(), Some(vol_a));
+    }
+
+    /// Conflicting persisted records for the same path: the keep entry is
+    /// saved with None (nothing is copied from another volume's record) and
+    /// both records survive in the sidecar as retries.
+    #[test]
+    fn run_heal_pass_with_conflicting_records_keep_none_and_both_retries() {
+        let vol_a = "\\\\?\\Volume{A}\\";
+        let vol_b = "\\\\?\\Volume{B}\\";
+        let persisted = vec![
+            SyncRootEntry {
+                path: PathBuf::from("E:\\Cloud"),
+                volume_guid: Some(vol_a.to_string()),
+            },
+            SyncRootEntry {
+                path: PathBuf::from("E:\\Cloud"),
+                volume_guid: Some(vol_b.to_string()),
+            },
+        ];
+        let keep = vec![PathBuf::from("E:\\Cloud")];
+        let exclude = vec![PathBuf::from("E:\\Cloud")];
+        let id: DirIdentity = (7, 42);
+        let mut saved: Option<Vec<SyncRootEntry>> = None;
+        let failed = run_heal_pass_with(
+            &[],
+            &keep,
+            &exclude,
+            persisted,
+            &mut |_p: &Path| None,
+            &mut |_p: &Path| None, // the volume never resolves
+            &mut |_p: &Path| Some(id),
+            &mut |_p: &Path| Ok(false),
+            &mut |roots: &[SyncRootEntry]| {
+                saved = Some(roots.to_vec());
+                Ok(())
+            },
+        );
+        assert!(failed.unwrap().is_empty());
+        let saved = saved.unwrap();
+        let keep_entry = saved
+            .iter()
+            .find(|e| e.path == Path::new("E:\\Cloud") && e.volume_guid.is_none())
+            .expect("keep entry with None in the sidecar");
+        assert_eq!(keep_entry.volume_guid, None);
+        assert!(saved
+            .iter()
+            .any(|e| e.path == Path::new("E:\\Cloud") && e.volume_guid.as_deref() == Some(vol_a)));
+        assert!(saved
+            .iter()
+            .any(|e| e.path == Path::new("E:\\Cloud") && e.volume_guid.as_deref() == Some(vol_b)));
+    }
+
+    /// A legacy sidecar holding plain path strings reads back with an unknown
+    /// volume, so those entries are never dropped on absence alone.
+    #[test]
+    fn sync_roots_sidecar_reads_legacy_plain_paths_as_unknown_volume() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("cloud_sync_roots.json");
+        std::fs::write(&path, r#"["C:\\AeroCloud","D:\\Other"]"#).unwrap();
+        assert_eq!(
+            read_sync_roots_strict(&path).unwrap(),
+            vec![
+                SyncRootEntry {
+                    path: PathBuf::from("C:\\AeroCloud"),
+                    volume_guid: None,
+                },
+                SyncRootEntry {
+                    path: PathBuf::from("D:\\Other"),
+                    volume_guid: None,
+                },
+            ]
+        );
+    }
+
+    /// After a heal the sidecar keeps the failed roots (retry) and the live
+    /// root, deduplicated; a root whose verify/read failed is never dropped.
+    #[test]
+    fn merge_sidecar_keeps_failed_and_active_roots() {
+        let failed = vec![SyncRootEntry {
+            path: PathBuf::from("C:\\Failed"),
+            volume_guid: None,
+        }];
+        let keep = vec![
+            SyncRootEntry {
+                path: PathBuf::from("C:\\Live"),
+                volume_guid: None,
+            },
+            SyncRootEntry {
+                path: PathBuf::from("C:\\Failed"),
+                volume_guid: None,
+            },
+        ];
+        assert_eq!(
+            merge_sidecar_roots(&failed, &keep),
+            vec![
+                SyncRootEntry {
+                    path: PathBuf::from("C:\\Failed"),
+                    volume_guid: None,
+                },
+                SyncRootEntry {
+                    path: PathBuf::from("C:\\Live"),
+                    volume_guid: None,
+                },
+            ]
+        );
+        assert!(merge_sidecar_roots(&[], &[]).is_empty());
+    }
+
+    /// Two records of the same path on different volumes (a re-registration on
+    /// another volume must not overwrite the previous record) plus the live
+    /// root carrying its own current GUID all survive a heal merge.
+    #[test]
+    fn merge_sidecar_keeps_same_path_records_on_different_volumes() {
+        let vol_a = "\\\\?\\Volume{aaaaaaaa-0000-0000-0000-000000000000}\\";
+        let vol_b = "\\\\?\\Volume{bbbbbbbb-0000-0000-0000-000000000000}\\";
+        let vol_c = "\\\\?\\Volume{cccccccc-0000-0000-0000-000000000000}\\";
+        let on_a = SyncRootEntry {
+            path: PathBuf::from("E:\\Cloud"),
+            volume_guid: Some(vol_a.to_string()),
+        };
+        let on_b = SyncRootEntry {
+            path: PathBuf::from("E:\\Cloud"),
+            volume_guid: Some(vol_b.to_string()),
+        };
+        let live = SyncRootEntry {
+            path: PathBuf::from("C:\\Live"),
+            volume_guid: Some(vol_c.to_string()),
+        };
+        let out = merge_sidecar_roots(&[on_a.clone(), on_b.clone()], std::slice::from_ref(&live));
+        assert_eq!(out, vec![on_a, on_b, live]);
+    }
+
     /// A `cloud_config.json` that exists but does not parse is an error on
     /// the write path: the mutator reports it and the file bytes stay
     /// untouched, never overwritten by an empty config.
@@ -780,7 +1616,7 @@ mod tests {
 
     /// Only the two explicit resets may bypass the guard: every caller of
     /// `save_cloud_config_unchecked` in the crate sits inside
-    /// `setup_aerocloud` or `disable_aerocloud`. A new caller elsewhere
+    /// `save_new_setup` or `end_setup`, the setup and Disable. A new caller elsewhere
     /// would silently reopen the overwrite-an-unreadable-file path.
     #[test]
     fn only_the_explicit_resets_call_the_unchecked_save() {
@@ -813,7 +1649,7 @@ mod tests {
                 callers.insert(name);
             }
         }
-        let expected: std::collections::BTreeSet<String> = ["disable_aerocloud", "setup_aerocloud"]
+        let expected: std::collections::BTreeSet<String> = ["end_setup", "save_new_setup"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -843,6 +1679,7 @@ mod tests {
     #[test]
     fn a_save_refuses_when_the_config_file_is_unreadable() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the write, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the write, skipping");
             return;
@@ -897,6 +1734,7 @@ mod tests {
     #[test]
     fn an_unreadable_config_dir_is_an_error_not_a_default() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: libc::geteuid() has no arguments or preconditions; as root chmod cannot block the read, so the test skips itself here.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("running as root: chmod cannot block the read, skipping");
             return;
@@ -1131,6 +1969,7 @@ mod tests {
             remote_folder: "~/docs".to_string(),
             local_folder: "/sync".into(),
             last_sync: Some(synced - chrono::Duration::hours(1)),
+            account: Some("the first account".to_string()),
             ..Default::default()
         };
         let stored = CloudConfig {
@@ -1138,8 +1977,9 @@ mod tests {
             last_sync: Some(synced),
             ..read_as.clone()
         };
-        let moves: [fn(&mut CloudConfig); 5] = [
+        let moves: [fn(&mut CloudConfig); 6] = [
             |c| c.server_profile_id = Some("srv_b".to_string()),
+            |c| c.account = Some("the second account".to_string()),
             |c| c.server_profile = "other".to_string(),
             |c| c.local_folder = "/elsewhere".into(),
             |c| c.protocol_type = "ftp".to_string(),
@@ -1157,6 +1997,42 @@ mod tests {
         let saved = settings_save(&stored, &read_as, same).unwrap();
         assert_eq!(saved.remote_folder, "/home/a/docs");
         assert_eq!(saved.last_sync, Some(synced));
+    }
+
+    /// Every pause is another one, also over a pause, and Resume keeps the id:
+    /// one that fails puts the same pause back. A settings window opened before
+    /// a Resume and a new pause saves the pause AeroCloud is in now, and its id.
+    #[test]
+    fn a_settings_save_keeps_the_pause_aerocloud_is_in() {
+        let mut stored = CloudConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(stored.pause(), None);
+        stored.start_pause();
+        let read_as = stored.clone();
+        let first = stored.pause().unwrap();
+        assert!(!first.is_empty());
+
+        stored.paused = false;
+        assert_eq!(stored.pause(), None);
+        stored.paused = true;
+        assert_eq!(stored.pause().as_deref(), Some(first.as_str()));
+
+        stored.start_pause();
+        assert_ne!(stored.pause(), Some(first), "another pause");
+        let mut draft = read_as.clone();
+        draft.sync_interval_secs += 60;
+        let saved = settings_save(&stored, &read_as, draft).unwrap();
+        assert_eq!(saved.sync_interval_secs, read_as.sync_interval_secs + 60);
+        assert_eq!(saved.pause(), stored.pause());
+
+        let older: CloudConfig = {
+            let mut json = serde_json::to_value(&stored).unwrap();
+            json.as_object_mut().unwrap().remove("pause_id").unwrap();
+            serde_json::from_value(json).unwrap()
+        };
+        assert_eq!(older.pause().as_deref(), Some(""), "a pause without an id");
     }
 
     /// Another process holding the lock of a settings file (here a second
@@ -1206,7 +2082,7 @@ mod tests {
                         enabled: true,
                         ..read_as.clone()
                     };
-                    save_settings_edit_at(&config, edit, &read_as).map(|_| ())
+                    save_settings_edit_at(&config, &pairs, edit, &read_as).map(|_| ())
                 }),
             ),
             (
@@ -1247,6 +2123,7 @@ mod tests {
     fn a_command_edit_keeps_what_another_writer_saved_after_its_read() {
         let data = tempfile::tempdir().unwrap();
         let config = data.path().join("cloud_config.json");
+        let pairs = data.path().join("cloud_pairs.json");
         crate::user_partitions::NO_FILE_LOCKS_IN_TEST.set(true);
         let read_as = CloudConfig {
             server_profile: "nas".to_string(),
@@ -1266,7 +2143,7 @@ mod tests {
             enabled: true,
             ..read_as.clone()
         };
-        let saved = save_settings_edit_at(&config, edit, &read_as);
+        let saved = save_settings_edit_at(&config, &pairs, edit, &read_as);
         crate::user_partitions::NO_FILE_LOCKS_IN_TEST.set(false);
         let saved = saved.unwrap();
         let stored = load_cloud_config_strict_at(&config).unwrap();
@@ -1344,9 +2221,159 @@ mod tests {
         other.try_lock().unwrap();
     }
 
+    /// The panel and the settings read `type`. Without it every status fell
+    /// into their default, so a paused AeroCloud was shown as synced.
+    #[test]
+    fn a_cloud_status_names_its_type() {
+        let types = [
+            (CloudSyncStatus::NotConfigured, "not_configured"),
+            (
+                CloudSyncStatus::Idle {
+                    last_sync: None,
+                    next_sync: None,
+                },
+                "idle",
+            ),
+            (
+                CloudSyncStatus::Syncing {
+                    current_file: "a".into(),
+                    progress: 1.0,
+                    files_done: 1,
+                    files_total: 2,
+                },
+                "syncing",
+            ),
+            (CloudSyncStatus::Paused, "paused"),
+            (CloudSyncStatus::HasConflicts { count: 3 }, "has_conflicts"),
+            (
+                CloudSyncStatus::Error {
+                    message: "m".into(),
+                },
+                "error",
+            ),
+        ];
+        for (status, name) in types {
+            assert_eq!(serde_json::to_value(&status).unwrap()["type"], name);
+        }
+        let conflicts = serde_json::to_value(CloudSyncStatus::HasConflicts { count: 3 }).unwrap();
+        assert_eq!(conflicts["count"], 3);
+    }
+
+    /// A settings edit keeps the setup unless it moves it. A config saved
+    /// before setups were recorded stays without one, so an app update alone
+    /// changes nothing, and the page cannot set or clear the value.
+    #[test]
+    fn a_settings_edit_is_a_new_setup_only_when_it_moves_the_sync() {
+        let stored = CloudConfig {
+            enabled: true,
+            server_profile: "nas".into(),
+            server_profile_id: Some("srv_1".into()),
+            local_folder: "/l".into(),
+            remote_folder: "/r".into(),
+            setup_id: Some("first".into()),
+            ..Default::default()
+        };
+        let save = |stored: &CloudConfig, edit: &dyn Fn(&mut CloudConfig)| {
+            let mut draft = stored.clone();
+            draft.setup_id = None;
+            edit(&mut draft);
+            settings_save(stored, stored, draft).unwrap().setup_id
+        };
+        let first = Some("first".to_string());
+        assert_eq!(save(&stored, &|c| c.sync_interval_secs = 60), first);
+        assert_eq!(save(&stored, &|c| c.enabled = false), first);
+        assert_eq!(
+            save(&stored, &|c| c.server_profile = "renamed".into()),
+            first
+        );
+        for moved in [
+            save(&stored, &|c| c.remote_folder = "/other".into()),
+            save(&stored, &|c| c.local_folder = "/other".into()),
+            save(&stored, &|c| c.server_profile_id = Some("srv_2".into())),
+            save(&stored, &|c| {
+                c.connection_params = serde_json::json!({"bucket": "b"})
+            }),
+        ] {
+            assert!(moved.is_some());
+            assert_ne!(moved, first);
+        }
+        for how in [
+            "password",
+            "filen_api_key",
+            "tls_mode",
+            "verify_cert",
+            "timeout_secs",
+        ] {
+            assert_eq!(
+                save(&stored, &|c| c.connection_params =
+                    serde_json::json!({how: "x"})),
+                first,
+                "{how} does not move the sync"
+            );
+        }
+        // Turned on again: what was deleted while it was off is not its own.
+        let off = CloudConfig {
+            enabled: false,
+            ..stored.clone()
+        };
+        let on_again = save(&off, &|c| c.enabled = true);
+        assert!(on_again.is_some());
+        assert_ne!(on_again, first);
+        let older = CloudConfig {
+            setup_id: None,
+            server_profile_id: None,
+            ..stored
+        };
+        assert_eq!(save(&older, &|c| c.sync_interval_secs = 60), None);
+        assert_eq!(
+            save(&older, &|c| c.server_profile_id = Some("srv_1".into())),
+            None
+        );
+    }
+
+    /// A view that saves twice edits, the second time, the configuration the
+    /// first save returned, the new setup of a moved folder included. One that
+    /// still holds the read of before that setup is refused.
+    #[test]
+    fn a_save_goes_on_from_the_one_before_and_not_from_an_older_setup() {
+        let data = tempfile::tempdir().unwrap();
+        let config = data.path().join("cloud_config.json");
+        let pairs = data.path().join("cloud_pairs.json");
+        let first = CloudConfig {
+            enabled: true,
+            server_profile: "nas".into(),
+            local_folder: "/l".into(),
+            remote_folder: "/r".into(),
+            ..Default::default()
+        };
+        save_cloud_config_unlocked_at(&first, &config).unwrap();
+        assert!(first.setup_id.is_none(), "saved before setups had an id");
+        let save = |read_as: &CloudConfig, edit: &dyn Fn(&mut CloudConfig)| {
+            let mut draft = read_as.clone();
+            edit(&mut draft);
+            save_settings_edit_at(&config, &pairs, draft, read_as)
+        };
+        let same = save(&first, &|c| c.sync_interval_secs = 60).unwrap();
+        assert!(same.setup_id.is_none());
+        let moved = save(&same, &|c| c.remote_folder = "/other".into()).unwrap();
+        assert!(moved.setup_id.is_some());
+        let again = save(&moved, &|c| c.sync_interval_secs = 90).unwrap();
+        assert_eq!(again.setup_id, moved.setup_id);
+        assert_eq!(again.sync_interval_secs, 90);
+        let off = save(&again, &|c| c.enabled = false).unwrap();
+        let on = save(&off, &|c| c.enabled = true).unwrap();
+        assert_ne!(on.setup_id, off.setup_id);
+        save(&on, &|c| c.sync_interval_secs = 120).unwrap();
+
+        let err = save(&again, &|c| c.sync_interval_secs = 30).unwrap_err();
+        assert!(err.contains("changed since these settings were opened"));
+        let stored = load_cloud_config_strict_at(&config).unwrap();
+        assert_eq!(stored.sync_interval_secs, 120);
+    }
+
     /// The order every process follows, checked on the source: no mutation
-    /// of a settings file (the closure given to `with_cloud_config_mut` or
-    /// `with_cloud_pairs_mut`, anywhere in the crate, tests included) takes
+    /// of a settings file (the closure given to `with_cloud_config_mut`,
+    /// `with_cloud_pairs_mut` or `edit_cloud_pairs`, anywhere in the crate, tests included) takes
     /// the profile-list lock, writes a settings file, or awaits. The
     /// profile-list lock is therefore always taken before a settings lock,
     /// and a settings lock never waits on anything but its own file.
@@ -1370,12 +2397,16 @@ mod tests {
             "with_cloud_config_mut_at(",
             "with_cloud_pairs_mut(",
             "with_cloud_pairs_mut_at(",
+            "mutate_pairs_at(",
+            "edit_cloud_pairs(",
         ];
         let forbidden = [
             "ProfileListLock",
             "SettingsFileLock",
             "with_cloud_config_mut",
             "with_cloud_pairs_mut",
+            "mutate_pairs_at",
+            "edit_cloud_pairs",
             "save_cloud_config",
             "save_cloud_pairs_config",
             "save_settings_edit",

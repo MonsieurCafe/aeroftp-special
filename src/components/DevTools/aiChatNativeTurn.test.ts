@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 axpnet: AI-assisted (see AI-TRANSPARENCY.md)
 
 import { describe, it, expect } from 'vitest';
-import { appendAssistantTurn, appendToolResult, assertToolResultsComplete, nativeTurnMatches, requiresNativeTurn, type NativeTurn } from './aiChatNativeTurn';
+import { acceptsTextToolCalls, appendAssistantTurn, appendToolResult, assertToolResultsComplete, nativeTurnMatches, requiresNativeTurn, type NativeTurn } from './aiChatNativeTurn';
 
 const turn: NativeTurn = { provider: 'kimi', model: 'kimi-k3', endpoint: 'https://api.moonshot.ai/v1', scope: 'turn-a', transport: 'chat', payload: { reasoning_content: 'opaque' } };
 const request = { provider_type: turn.provider, model: turn.model, base_url: `${turn.endpoint}/`, turn_scope: turn.scope };
@@ -47,6 +47,12 @@ describe('native foreground continuation', () => {
         for (const changed of [{ turn_scope: 'branch-b' }, { model: 'other' }, { provider_type: 'custom' }, { base_url: 'https://another.test/v1' }, { use_responses_api: true }]) {
             expect(nativeTurnMatches(turn, { ...request, ...changed })).toBe(false);
         }
+        // A bare Neon host is asked on its /v1; elsewhere the two are different addresses.
+        const neon = { ...turn, provider: 'neon', endpoint: 'https://br-one.test/v1' };
+        const bare = { ...request, provider_type: 'neon', base_url: 'https://br-one.test/' };
+        expect(nativeTurnMatches(neon, bare)).toBe(true);
+        expect(nativeTurnMatches(neon, { ...bare, base_url: 'https://br-two.test' })).toBe(false);
+        expect(nativeTurnMatches({ ...neon, provider: 'custom' }, { ...bare, provider_type: 'custom' })).toBe(false);
     });
 
     it('requires native completion before running modern-provider tools', () => {
@@ -55,6 +61,19 @@ describe('native foreground continuation', () => {
         expect(requiresNativeTurn({ provider_type: 'anthropic', model: 'claude-opus-5-5' })).toBe(true);
         expect(requiresNativeTurn({ provider_type: 'custom', model: 'custom' })).toBe(false);
     });
+
+    it('stops reading tool calls from the text once a turn is structured', () => {
+        const google = { provider_type: 'google', model: 'gemini' };
+        const history: Array<Record<string, unknown>> = [{ role: 'user', content: 'q' }];
+        expect(acceptsTextToolCalls(google, history)).toBe(true);
+        expect(acceptsTextToolCalls(request, history)).toBe(false);
+        appendAssistantTurn(history, '', [{ id: 'call', name: 'read', arguments: {} }], { ...turn, provider: 'google' });
+        appendToolResult(history, 'call', 'contents');
+        // What running it would lead to: its result answers no call.
+        expect(() => appendToolResult(history, 'from-text', 'contents')).toThrow();
+        expect(acceptsTextToolCalls(google, history)).toBe(false);
+    });
+
     it('echoes a zero-argument call with an empty JSON object, never an empty string', () => {
         const history: Array<Record<string, unknown>> = [];
         appendAssistantTurn(history, '', [

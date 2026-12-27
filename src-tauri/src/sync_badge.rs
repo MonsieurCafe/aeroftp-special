@@ -58,14 +58,276 @@ impl SyncBadgeState {
     }
 }
 
+/// Complete packaged badge publication tuple kept together across publication,
+/// post-register replay, and lock-scoped application (Contract D).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct PackagedBadgePublication {
+    pub canonical_root: String,
+    pub epoch: Option<u64>,
+    pub seq: u64,
+    pub state: SyncBadgeState,
+    pub scope: Option<crate::cloud_filter_packaged_policy::PackagedSyncScopeSnapshot>,
+}
+
+/// Outcome of applying a packaged badge publication to Windows Cloud Filter.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackagedBadgeCommitOutcome {
+    Applied,
+    SkippedStale,
+    /// At least one verified candidate failed handle/USN validation at commit
+    /// time; root was kept NOT_IN_SYNC and needs follow-up verification.
+    NeedsReconciliation,
+}
+
+/// Leaf-lock ordering gate for packaged badge updates (per canonical root).
+/// Innermost of the global lock order at `PACKAGED_BADGE_COMMIT_LOCK`: no other
+/// lock is taken while `PACKAGED_BADGE_GATE` is held.
+#[derive(Debug, Default, Clone)]
+struct PackagedRootBadgeGateState {
+    active_epoch: Option<u64>,
+    min_valid_epoch: u64,
+    latest_published_seq: u64,
+    last_applied_seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct PackagedBadgeGateRegistry {
+    stop_epoch_barrier: u64,
+    roots: HashMap<String, PackagedRootBadgeGateState>,
+}
+
+/// The newest stop epoch asked for, set before the stop waits for the lock.
+static STOP_REQUESTED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a stop newer than `epoch` was asked for: a commit of that epoch
+/// ends at its next file instead of keeping the stop, and the quit, waiting.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn packaged_commit_is_stopped(epoch: Option<u64>) -> bool {
+    let stop = STOP_REQUESTED_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+    epoch.is_some_and(|epoch| epoch < stop)
+}
+
+/// Serialization lock shared by `invalidate_packaged_badge_state_for_stop`
+/// and packaged CFAPI badge commits (`run_serialized_packaged_badge_commit`),
+/// preventing a Stop invalidation from completing between gate admission and
+/// the CFAPI `IN_SYNC` write.
+///
+/// Global lock order (strict DAG, never invert):
+/// `BACKGROUND_SYNC_HANDLE -> PACKAGED_OPS_LOCK -> PACKAGED_BADGE_COMMIT_LOCK -> BADGE_TRACKER -> PACKAGED_BADGE_GATE`.
+static PACKAGED_BADGE_COMMIT_LOCK: LazyLock<std::sync::Mutex<()>> =
+    LazyLock::new(|| std::sync::Mutex::new(()));
+
+/// Result of running a packaged badge commit serialized against Stop
+/// invalidation.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackagedBadgeSerializedCommit<T> {
+    Committed(T),
+    Skipped(crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision),
+}
+
+/// Execute a packaged badge write serialized with
+/// [`invalidate_packaged_badge_state_for_stop`] under
+/// `PACKAGED_BADGE_COMMIT_LOCK`:
+/// 1. Acquires `PACKAGED_BADGE_COMMIT_LOCK`.
+/// 2. Evaluates `check_packaged_badge_gate`; if not `Apply`, returns
+///    `Ok(Skipped(decision))` without running `write_fn`.
+/// 3. Runs `write_fn()` while still holding `PACKAGED_BADGE_COMMIT_LOCK`, so
+///    any concurrent Stop invalidation waits until the commit finishes and
+///    cannot complete mid-write.
+/// 4. On `Ok(value)`, calls `mark_packaged_badge_applied` when `should_mark`
+///    returns `true` before releasing the lock.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn run_serialized_packaged_badge_commit<T, E>(
+    canonical_root: &str,
+    published_seq: u64,
+    published_epoch: Option<u64>,
+    active_connection_epoch: Option<u64>,
+    should_mark: impl FnOnce(&T) -> bool,
+    write_fn: impl FnOnce() -> Result<T, E>,
+) -> Result<PackagedBadgeSerializedCommit<T>, E> {
+    let _commit_guard = PACKAGED_BADGE_COMMIT_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let decision = check_packaged_badge_gate(
+        canonical_root,
+        published_seq,
+        published_epoch,
+        active_connection_epoch,
+    );
+    if decision != crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision::Apply {
+        return Ok(PackagedBadgeSerializedCommit::Skipped(decision));
+    }
+    let value = write_fn()?;
+    if should_mark(&value) {
+        mark_packaged_badge_applied(canonical_root, published_seq, published_epoch);
+    }
+    Ok(PackagedBadgeSerializedCommit::Committed(value))
+}
+
+static PACKAGED_BADGE_GATE: LazyLock<std::sync::Mutex<PackagedBadgeGateRegistry>> =
+    LazyLock::new(|| std::sync::Mutex::new(PackagedBadgeGateRegistry::default()));
+
+/// Current monotonic stop-epoch barrier (test helper so isolated unit tests
+/// choose epochs above any prior test's stop barrier).
+#[cfg(test)]
+pub(crate) fn current_packaged_stop_epoch_barrier() -> u64 {
+    PACKAGED_BADGE_GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .stop_epoch_barrier
+}
+
+/// Register a newly published packaged badge event for `(canonical_root, epoch)`
+/// and return its monotonic sequence number (`0` if `epoch` is older than a
+/// newer active epoch or the monotonic stop-epoch barrier).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn record_packaged_badge_publication_seq(
+    canonical_root: &str,
+    epoch: Option<u64>,
+) -> u64 {
+    let mut reg = PACKAGED_BADGE_GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let global_barrier = reg.stop_epoch_barrier;
+    if global_barrier > 0 && epoch.is_none_or(|ep| ep < global_barrier) {
+        return 0;
+    }
+    let entry = reg.roots.entry(canonical_root.to_string()).or_default();
+    if entry.min_valid_epoch > 0 && epoch.is_none_or(|ep| ep < entry.min_valid_epoch) {
+        return 0;
+    }
+    match (entry.active_epoch, epoch) {
+        (Some(cur), Some(new)) if new < cur => return 0,
+        (cur, Some(new)) if cur != Some(new) => {
+            entry.active_epoch = Some(new);
+            entry.latest_published_seq = 0;
+            entry.last_applied_seq = 0;
+        }
+        (Some(_), None) => return 0,
+        _ => {}
+    }
+    entry.latest_published_seq = entry.latest_published_seq.saturating_add(1);
+    entry.latest_published_seq
+}
+
+/// Check under `PACKAGED_OPS_LOCK` whether `(canonical_root, seq, epoch)` may
+/// mutate CFAPI state given the live connection's `active_connection_epoch`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn check_packaged_badge_gate(
+    canonical_root: &str,
+    published_seq: u64,
+    published_epoch: Option<u64>,
+    active_connection_epoch: Option<u64>,
+) -> crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision {
+    let reg = PACKAGED_BADGE_GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if reg.stop_epoch_barrier > 0
+        && (published_epoch.is_none_or(|ep| ep < reg.stop_epoch_barrier)
+            || active_connection_epoch.is_none_or(|ep| ep < reg.stop_epoch_barrier))
+    {
+        return crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision::StaleEpoch;
+    }
+    let Some(entry) = reg.roots.get(canonical_root) else {
+        return crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision::StaleEpoch;
+    };
+    if entry.min_valid_epoch > 0
+        && (published_epoch.is_none_or(|ep| ep < entry.min_valid_epoch)
+            || active_connection_epoch.is_none_or(|ep| ep < entry.min_valid_epoch))
+    {
+        return crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision::StaleEpoch;
+    }
+    if entry.active_epoch != active_connection_epoch {
+        return crate::cloud_filter_packaged_policy::PackagedBadgeUpdateDecision::StaleEpoch;
+    }
+    crate::cloud_filter_packaged_policy::decide_packaged_badge_update(
+        published_seq,
+        published_epoch,
+        active_connection_epoch,
+        entry.latest_published_seq,
+        entry.last_applied_seq,
+    )
+}
+
+/// Record that `(canonical_root, seq, epoch)` succeeded so duplicate replays
+/// of this completed sequence are skipped while failed events remain retryable.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn mark_packaged_badge_applied(
+    canonical_root: &str,
+    published_seq: u64,
+    published_epoch: Option<u64>,
+) {
+    let mut reg = PACKAGED_BADGE_GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = reg.roots.get_mut(canonical_root) {
+        if entry.active_epoch == published_epoch && published_seq > entry.last_applied_seq {
+            entry.last_applied_seq = published_seq;
+        }
+    }
+}
+
+/// Invalidate packaged badge publications and gate state belonging to stopped
+/// epochs (`epoch < stop_epoch` or untagged), retaining a monotonic stop-epoch
+/// barrier so a draining worker publishing an older epoch immediately after
+/// Stop (before disconnect or any new worker publication) is rejected.
+///
+/// Serializes with in-flight packaged badge commits via
+/// `PACKAGED_BADGE_COMMIT_LOCK` so Stop invalidation can never complete while
+/// a previously admitted commit is still writing `IN_SYNC`.
+pub fn invalidate_packaged_badge_state_for_stop(stop_epoch: u64) {
+    // Seen by a commit in progress, which holds the lock this waits for and
+    // can have a mark to write for every file of the pair.
+    STOP_REQUESTED_EPOCH.fetch_max(stop_epoch, std::sync::atomic::Ordering::SeqCst);
+    let _commit_guard = PACKAGED_BADGE_COMMIT_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    {
+        let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+        tracker
+            .packaged_publications
+            .retain(|_, pub_entry| pub_entry.epoch.is_some_and(|ep| ep >= stop_epoch));
+    }
+    let mut reg = PACKAGED_BADGE_GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    reg.stop_epoch_barrier = reg.stop_epoch_barrier.max(stop_epoch);
+    for entry in reg.roots.values_mut() {
+        entry.min_valid_epoch = entry.min_valid_epoch.max(stop_epoch);
+        if entry.active_epoch.is_none_or(|ep| ep < stop_epoch) {
+            entry.active_epoch = None;
+            entry.latest_published_seq = 0;
+            entry.last_applied_seq = 0;
+        }
+    }
+}
+
+/// What was left out of the folder `root` of a pair, as absolute paths. True
+/// for a link on this computer.
+struct LeftOut {
+    root: PathBuf,
+    paths: HashMap<PathBuf, bool>,
+}
+
 /// File sync state tracker with LRU eviction
 struct SyncStateTracker {
     /// Per-file sync states
     states: HashMap<PathBuf, SyncBadgeState>,
+    /// Last packaged publication tuple per canonical root (keeps root, epoch,
+    /// seq, state, and proofs together for post-register replay).
+    packaged_publications: HashMap<String, PackagedBadgePublication>,
     /// LRU access order (front = most recent)
     access_order: VecDeque<PathBuf>,
     /// Registered sync root directories
     sync_roots: Vec<PathBuf>,
+    /// What the last full scan of each folder pair (by its id, None for the
+    /// main configuration) left out, and the incremental passes since: links,
+    /// unreadable paths, names the server holds twice. Two pairs may share a
+    /// folder. Outside `states`, whose every entry a cycle marks as synced.
+    left_out: HashMap<Option<String>, LeftOut>,
     /// Max tracked files before LRU eviction
     max_entries: usize,
 }
@@ -74,8 +336,10 @@ impl SyncStateTracker {
     fn new() -> Self {
         Self {
             states: HashMap::new(),
+            packaged_publications: HashMap::new(),
             access_order: VecDeque::new(),
             sync_roots: Vec::new(),
+            left_out: HashMap::new(),
             max_entries: 100_000,
         }
     }
@@ -118,9 +382,78 @@ impl SyncStateTracker {
         }
     }
 
+    /// The status a file manager shows. A path left out is `IGNORE`, and a
+    /// folder that holds one has no emblem where it would have the green one.
+    fn status_of(&mut self, path: &Path) -> &'static str {
+        let status = match self.get_state(path) {
+            Some(state) => state.to_status_str(),
+            None if self.is_in_sync_root(path) => "OK",
+            None => return "NOP",
+        };
+        if status != SyncBadgeState::Synced.to_status_str() {
+            return status;
+        }
+        let left_out = || self.left_out.values().flat_map(|left| left.paths.keys());
+        if left_out().any(|left| path.starts_with(left)) {
+            SyncBadgeState::Ignored.to_status_str()
+        } else if left_out().any(|left| left.starts_with(path)) {
+            "NOP"
+        } else {
+            status
+        }
+    }
+
+    /// Replace what the last full scan of `pair`, on its folder `root`, left out.
+    fn set_left_out(&mut self, pair: Option<&str>, root: &Path, paths: HashMap<PathBuf, bool>) {
+        let pair = pair.map(str::to_owned);
+        if paths.is_empty() {
+            self.left_out.remove(&pair);
+        } else {
+            let root = root.to_path_buf();
+            self.left_out.insert(pair, LeftOut { root, paths });
+        }
+    }
+
+    /// Add what an incremental pass of `pair` left out: it saw only the paths
+    /// that changed, so what the last full scan left out stays.
+    fn add_left_out(&mut self, pair: Option<&str>, root: &Path, paths: HashMap<PathBuf, bool>) {
+        if paths.is_empty() {
+            return;
+        }
+        match self.left_out.get_mut(&pair.map(str::to_owned)) {
+            Some(left) if left.root == root => left.paths.extend(paths),
+            _ => self.set_left_out(pair, root, paths),
+        }
+    }
+
+    /// Forget what was left out for a pair that is gone from `pairs`, or that
+    /// has another local folder there: no scan of its own replaces it any
+    /// more. The main configuration syncs only while there are no pairs.
+    fn keep_left_out_of(&mut self, pairs: &[crate::cloud_pairs::CloudPathPair]) {
+        self.left_out.retain(|of, left| match of {
+            Some(id) => pairs
+                .iter()
+                .any(|pair| pair.id == *id && pair.local_path == left.root),
+            None => pairs.is_empty(),
+        });
+    }
+
+    /// What the last full scans left out, links on this computer aside: those
+    /// are excluded, not waiting to be synced.
+    #[cfg(any(windows, test))]
+    fn left_out_but_links(&self) -> Vec<PathBuf> {
+        let left_out = self.left_out.values().flat_map(|left| &left.paths);
+        left_out
+            .filter(|(path, was_link)| !**was_link || !is_link(path))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
     /// Clear all tracked states
     fn clear_all(&mut self) {
+        self.left_out.clear();
         self.states.clear();
+        self.packaged_publications.clear();
         self.access_order.clear();
     }
 }
@@ -279,13 +612,7 @@ where
 
         let status = {
             let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
-            if let Some(state) = tracker.get_state(&path) {
-                state.to_status_str().to_string()
-            } else if tracker.is_in_sync_root(&path) {
-                "OK".to_string()
-            } else {
-                "NOP".to_string()
-            }
+            tracker.status_of(&path).to_string()
         };
 
         let safe_path = path_str.replace(['\n', '\r'], "");
@@ -635,7 +962,110 @@ pub async fn stop_badge_server() {
 
 /// Update state for all files in a directory (recursive)
 pub async fn update_directory_state(dir: &Path, state: SyncBadgeState) {
+    update_directory_state_with_scope(dir, state, None).await;
+}
+
+/// Record a packaged badge publication in `BADGE_TRACKER.packaged_publications`
+/// so both immediate commits and post-registration replay read the exact same
+/// `(canonical_root, epoch, seq, state, scope)` tuple. Returns `None` when the
+/// publication is `Unchanged` or rejected by the stop-epoch barrier.
+#[cfg(any(windows, test))]
+pub(crate) fn store_packaged_publication(
+    dir_buf: &Path,
+    state: SyncBadgeState,
+    worker_epoch: Option<u64>,
+    cycle_scope: Option<crate::cloud_filter_packaged_policy::PackagedSyncScopeSnapshot>,
+) -> Option<PackagedBadgePublication> {
+    if cycle_scope.as_ref().is_some_and(|scope| {
+        scope.root_outcome == crate::cloud_filter_packaged_policy::RootBadgeOutcome::Unchanged
+    }) {
+        return None;
+    }
+    let canonical_root = crate::cloud_filter_packaged_policy::canonical_packaged_root_key(dir_buf);
+    // The number is given and the tuple stored under one lock: between the two,
+    // a later publication could be stored and then replaced by this older one,
+    // which the gate refuses at the replay.
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    let seq = record_packaged_badge_publication_seq(&canonical_root, worker_epoch);
+    if seq == 0 {
+        return None;
+    }
+    let publication = PackagedBadgePublication {
+        canonical_root: canonical_root.clone(),
+        epoch: worker_epoch,
+        seq,
+        state,
+        scope: cycle_scope,
+    };
+    let paths_to_update: Vec<PathBuf> = tracker
+        .states
+        .keys()
+        .filter(|p| p.starts_with(dir_buf))
+        .cloned()
+        .collect();
+    for path in paths_to_update {
+        tracker.set_state(path, state);
+    }
+    // Track the root directory itself so its badge state is known.
+    tracker.set_state(dir_buf.to_path_buf(), state);
+    tracker
+        .packaged_publications
+        .insert(canonical_root, publication.clone());
+    Some(publication)
+}
+
+#[cfg(test)]
+pub(crate) fn latest_packaged_publication_for_test(dir: &Path) -> Option<PackagedBadgePublication> {
+    let canonical = crate::cloud_filter_packaged_policy::canonical_packaged_root_key(dir);
+    let tracker = BADGE_TRACKER.read().unwrap_or_else(|p| p.into_inner());
+    tracker.packaged_publications.get(&canonical).cloned()
+}
+
+/// Update state for all files in a directory (recursive), forwarding an
+/// optional pre-cycle exclusion snapshot and worker epoch on packaged (MSIX)
+/// Windows builds.
+pub async fn update_directory_state_with_scope_for_epoch(
+    dir: &Path,
+    state: SyncBadgeState,
+    worker_epoch: Option<u64>,
+    cycle_scope: Option<crate::cloud_filter_packaged_policy::PackagedSyncScopeSnapshot>,
+) -> PackagedBadgeCommitOutcome {
     let dir_buf = dir.to_path_buf();
+
+    #[cfg(windows)]
+    if crate::windows_packaging::is_packaged() {
+        let Some(publication) =
+            store_packaged_publication(&dir_buf, state, worker_epoch, cycle_scope)
+        else {
+            return PackagedBadgeCommitOutcome::SkippedStale;
+        };
+
+        let dir_clone = dir_buf.clone();
+        return match tokio::task::spawn_blocking(move || {
+            crate::cloud_filter_packaged::update_packaged_directory_state_for_publication(
+                &dir_clone,
+                &publication,
+            )
+        })
+        .await
+        {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => {
+                warn!(
+                    "Packaged Cloud Filter directory state failed for {:?}: {}",
+                    dir, e
+                );
+                PackagedBadgeCommitOutcome::NeedsReconciliation
+            }
+            Err(e) => {
+                warn!("Packaged Cloud Filter directory state task failed: {}", e);
+                PackagedBadgeCommitOutcome::NeedsReconciliation
+            }
+        };
+    }
+
+    #[cfg(not(windows))]
+    let _ = (worker_epoch, cycle_scope);
 
     {
         let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
@@ -653,6 +1083,181 @@ pub async fn update_directory_state(dir: &Path, state: SyncBadgeState) {
     }
 
     notify_update(dir).await;
+    PackagedBadgeCommitOutcome::Applied
+}
+
+pub async fn update_directory_state_with_scope(
+    dir: &Path,
+    state: SyncBadgeState,
+    cycle_scope: Option<crate::cloud_filter_packaged_policy::PackagedSyncScopeSnapshot>,
+) {
+    let _ = update_directory_state_with_scope_for_epoch(dir, state, None, cycle_scope).await;
+}
+
+/// Register a sync root directory with an epoch guard for packaged (MSIX) builds.
+///
+/// The guard is re-checked under the packaged provider lock before connecting
+/// and again before post-registration badge reconciliation, so a Start racing
+/// with Stop/Pause cannot leave an orphaned connection behind. Returns the
+/// post-registration replay commit outcome so callers can arm reconciliation
+/// with backoff if any verified candidate diverged during replay.
+pub async fn register_sync_root_for_epoch(
+    path: PathBuf,
+    admitted_epoch: u64,
+    should_proceed: impl Fn() -> bool + Send + Sync + 'static,
+) -> PackagedBadgeCommitOutcome {
+    #[cfg(windows)]
+    {
+        if crate::windows_packaging::is_packaged() {
+            let should_proceed = std::sync::Arc::new(should_proceed);
+            if !should_proceed() {
+                return PackagedBadgeCommitOutcome::SkippedStale;
+            }
+            {
+                let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+                tracker.add_sync_root(path.clone());
+            }
+            let config = crate::cloud_config::load_cloud_config();
+            let path_clone = path.clone();
+            let proceed_for_register = std::sync::Arc::clone(&should_proceed);
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::register_and_connect_root_for_epoch(
+                    &path_clone,
+                    config.server_profile_id.as_deref(),
+                    &config.server_profile,
+                    Some(admitted_epoch),
+                    move || proceed_for_register(),
+                )
+            })
+            .await
+            {
+                Ok(Ok(())) => {
+                    if !should_proceed() {
+                        return PackagedBadgeCommitOutcome::SkippedStale;
+                    }
+                    // Reconcile if the SAME worker epoch already recorded a
+                    // publication while registration was running, reusing the
+                    // original `(canonical_root, epoch, seq, state, scope)`
+                    // tuple without re-stamping a newer epoch.
+                    let canonical_root =
+                        crate::cloud_filter_packaged_policy::canonical_packaged_root_key(&path);
+                    let pending_pub = {
+                        let tracker = BADGE_TRACKER.read().unwrap_or_else(|p| p.into_inner());
+                        tracker
+                            .packaged_publications
+                            .get(&canonical_root)
+                            .filter(|pub_entry| pub_entry.epoch == Some(admitted_epoch))
+                            .cloned()
+                    };
+                    if let Some(publication) = pending_pub {
+                        let dir_clone = path.clone();
+                        return match tokio::task::spawn_blocking(move || {
+                            crate::cloud_filter_packaged::update_packaged_directory_state_for_publication(
+                                &dir_clone,
+                                &publication,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(Ok(outcome)) => outcome,
+                            Ok(Err(e)) => {
+                                warn!(
+                                    "Packaged Cloud Filter post-register reconcile failed for {:?}: {}",
+                                    path, e
+                                );
+                                PackagedBadgeCommitOutcome::NeedsReconciliation
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Packaged Cloud Filter post-register reconcile task failed: {}",
+                                    e
+                                );
+                                PackagedBadgeCommitOutcome::NeedsReconciliation
+                            }
+                        };
+                    }
+                    return PackagedBadgeCommitOutcome::Applied;
+                }
+                Ok(Err(e)) => {
+                    warn!(
+                        "Packaged Cloud Filter registration failed for {:?}: {}",
+                        path, e
+                    );
+                    return PackagedBadgeCommitOutcome::NeedsReconciliation;
+                }
+                Err(e) => {
+                    warn!("Packaged Cloud Filter registration task failed: {}", e);
+                    return PackagedBadgeCommitOutcome::NeedsReconciliation;
+                }
+            }
+        }
+    }
+    let _ = (admitted_epoch, should_proceed);
+    register_sync_root(path).await;
+    PackagedBadgeCommitOutcome::Applied
+}
+
+/// Whether `path` itself is a link on this computer.
+pub(crate) fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Paths relative to `root` as the tracker holds them ([`LeftOut`]).
+fn left_out_paths<'a>(root: &Path, paths: impl Iterator<Item = &'a str>) -> HashMap<PathBuf, bool> {
+    paths
+        .map(|path| root.join(path))
+        .map(|path| (path.clone(), is_link(&path)))
+        .collect()
+}
+
+/// Replace what the last full scan of a folder pair (None: the main
+/// configuration) left out, as paths relative to its folder `root`.
+pub fn set_left_out<'a>(pair: Option<&str>, root: &Path, paths: impl Iterator<Item = &'a str>) {
+    let paths = left_out_paths(root, paths);
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    tracker.set_left_out(pair, root, paths);
+}
+
+/// Add what an incremental pass of a folder pair left out
+/// ([`SyncStateTracker::add_left_out`]).
+pub(crate) fn add_left_out<'a>(
+    pair: Option<&str>,
+    root: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) {
+    let paths = left_out_paths(root, paths);
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    tracker.add_left_out(pair, root, paths);
+}
+
+/// The part of [`register_sync_root`] that stays in this process. On Windows
+/// the rest registers a real cloud folder for the user, which no ordinary test
+/// may do: the disk stays under the cloud filter until Windows restarts.
+#[cfg(test)]
+pub(crate) fn track_sync_root_for_test(root: &Path) {
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    tracker.add_sync_root(root.to_path_buf());
+}
+
+/// What a file manager is told of `path`.
+#[cfg(test)]
+pub(crate) fn status_for_test(path: &Path) -> &'static str {
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    tracker.status_of(path)
+}
+
+/// See [`SyncStateTracker::left_out_but_links`].
+#[cfg(windows)]
+pub(crate) fn left_out_but_links() -> Vec<PathBuf> {
+    let tracker = BADGE_TRACKER.read().unwrap_or_else(|p| p.into_inner());
+    tracker.left_out_but_links()
+}
+
+/// The folder pairs were saved as `pairs`: see
+/// [`SyncStateTracker::keep_left_out_of`].
+pub(crate) fn keep_left_out_of(pairs: &[crate::cloud_pairs::CloudPathPair]) {
+    let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+    tracker.keep_left_out_of(pairs);
 }
 
 /// Register a sync root directory
@@ -662,11 +1267,131 @@ pub async fn register_sync_root(path: PathBuf) {
         tracker.add_sync_root(path.clone());
     }
 
-    // On Windows, also register with Cloud Filter API for native Explorer badges
+    // On Windows, also register with Cloud Filter API for native Explorer badges.
     #[cfg(windows)]
     {
-        if let Err(e) = crate::cloud_filter_badge::register_cloud_sync_root(&path, "AeroCloud") {
-            warn!("Cloud Filter registration failed for {:?}: {}", path, e);
+        if crate::windows_packaging::is_packaged() {
+            let config = crate::cloud_config::load_cloud_config();
+            let path_clone = path.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::register_and_connect_root(
+                    &path_clone,
+                    config.server_profile_id.as_deref(),
+                    &config.server_profile,
+                )
+            })
+            .await
+            {
+                Ok(Ok(())) => {
+                    // Reconcile only an untagged legacy publication if one
+                    // exists; epoch-tagged worker publications are replayed
+                    // exclusively by `register_sync_root_for_epoch`.
+                    let canonical_root =
+                        crate::cloud_filter_packaged_policy::canonical_packaged_root_key(&path);
+                    let pending_pub = {
+                        let tracker = BADGE_TRACKER.read().unwrap_or_else(|p| p.into_inner());
+                        tracker
+                            .packaged_publications
+                            .get(&canonical_root)
+                            .filter(|pub_entry| pub_entry.epoch.is_none())
+                            .cloned()
+                    };
+                    if let Some(publication) = pending_pub {
+                        let dir_clone = path.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::cloud_filter_packaged::update_packaged_directory_state_for_publication(
+                                &dir_clone,
+                                &publication,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(e)) => warn!(
+                                "Packaged Cloud Filter post-register reconcile failed for {:?}: {}",
+                                path, e
+                            ),
+                            Err(e) => warn!(
+                                "Packaged Cloud Filter post-register reconcile task failed: {}",
+                                e
+                            ),
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    warn!(
+                        "Packaged Cloud Filter registration failed for {:?}: {}",
+                        path, e
+                    )
+                }
+                Err(e) => warn!("Packaged Cloud Filter registration task failed: {}", e),
+            }
+        } else {
+            // The candidate is persisted inside the registration call, in the
+            // same serialized boundary as the API mutation: if the sidecar
+            // write fails, the root is not registered.
+            if let Err(e) = crate::cloud_filter_badge::register_cloud_sync_root(
+                &path,
+                crate::cloud_filter_policy::PROVIDER_NAME,
+            ) {
+                warn!("Cloud Filter registration failed for {:?}: {}", path, e);
+            }
+        }
+    }
+}
+
+/// Heal Cloud Filter sync roots owned by AeroFTP at startup (tracker #237).
+///
+/// Removes only roots whose stored identity (or legacy provider name+version)
+/// marks them as ours and whose path is the root itself; foreign or ambiguous
+/// roots are never touched. Runs in every build, including the Store package,
+/// so a root left behind by an unpackaged 4.2.x install is cleaned up.
+pub async fn heal_cloud_roots_on_startup() {
+    #[cfg(windows)]
+    {
+        let config = crate::cloud_config::load_cloud_config();
+        let packaged = crate::windows_packaging::is_packaged();
+        let extra = vec![config.local_folder.clone()];
+        // When AeroCloud is enabled on an unpackaged build the live root is
+        // re-registered by start_background_sync: exclude it from the heal
+        // candidates and keep it in the sidecar, all inside the heal call's
+        // serialized boundary (sidecar read + rewrite under the ops lock).
+        let (keep, exclude): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) =
+            if config.enabled && !packaged {
+                (
+                    vec![config.local_folder.clone()],
+                    vec![config.local_folder.clone()],
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        match crate::cloud_filter_badge::heal_orphan_roots(&extra, &keep, &exclude) {
+            Ok(_failed) => {}
+            Err(e) => warn!("Cloud Filter heal on startup: {}", e),
+        }
+        if packaged {
+            // Strict load for packaged startup heal: a transient read/parse
+            // failure must NEVER look like `enabled = false` and unregister an
+            // active MSIX sync root.
+            let strict_cfg = match crate::cloud_config::load_cloud_config_strict() {
+                Ok(cfg) => Some(cfg),
+                Err(e) => {
+                    warn!(
+                        "Packaged Cloud Filter startup heal keeping existing roots because cloud config could not be read: {}",
+                        e
+                    );
+                    None
+                }
+            };
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::heal_and_check_crash_on_startup(strict_cfg.as_ref())
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("Packaged Cloud Filter startup check failed: {}", e),
+                Err(e) => warn!("Packaged Cloud Filter startup task failed: {}", e),
+            }
         }
     }
 }
@@ -675,6 +1400,67 @@ pub async fn register_sync_root(path: PathBuf) {
 pub async fn clear_all_states() {
     let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
     tracker.clear_all();
+}
+
+/// Disconnect only packaged (MSIX) Cloud Filter sync roots registered by
+/// `stale_epoch`, re-checking worker state under the packaged ops lock so a
+/// superseded Start cannot disconnect a connection owned by a newer worker.
+pub async fn disconnect_packaged_sync_roots_for_stale_epoch(
+    stale_epoch: u64,
+    read_worker_state: impl FnOnce() -> (u64, bool) + Send + 'static,
+) {
+    #[cfg(windows)]
+    {
+        if crate::windows_packaging::is_packaged() {
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::disconnect_packaged_roots_for_stale_epoch(
+                    stale_epoch,
+                    read_worker_state,
+                )
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("Packaged Cloud Filter stale-epoch disconnect failed: {}", e),
+                Err(e) => warn!(
+                    "Packaged Cloud Filter stale-epoch disconnect task failed: {}",
+                    e
+                ),
+            }
+            return;
+        }
+    }
+    let _ = (stale_epoch, read_worker_state);
+}
+
+/// Disconnect packaged (MSIX) Cloud Filter sync roots belonging to epochs
+/// strictly older than `stop_epoch` (or untagged connections for that exact
+/// stop epoch), re-checking worker state under the packaged ops lock so an
+/// ordinary Stop racing with a newer Start cannot disconnect the new worker.
+pub async fn disconnect_packaged_sync_roots_for_stop(
+    stop_epoch: u64,
+    read_worker_state: impl FnOnce() -> (u64, bool) + Send + 'static,
+) {
+    invalidate_packaged_badge_state_for_stop(stop_epoch);
+    #[cfg(windows)]
+    {
+        if crate::windows_packaging::is_packaged() {
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::disconnect_packaged_roots_for_stop(
+                    stop_epoch,
+                    read_worker_state,
+                )
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("Packaged Cloud Filter stop disconnect failed: {}", e),
+                Err(e) => warn!("Packaged Cloud Filter stop disconnect task failed: {}", e),
+            }
+            return;
+        }
+    }
+    let _ = (stop_epoch, read_worker_state);
 }
 
 // ============================================================================
@@ -690,6 +1476,7 @@ fn get_socket_path() -> Result<PathBuf, String> {
         Ok(socket_dir.join("socket"))
     } else {
         // Fallback: use real UID (audit fix GB-004: was using PID)
+        // SAFETY: libc::getuid() takes no arguments and has no preconditions; it only returns the real user id used in the fallback socket path.
         let uid = unsafe { libc::getuid() };
         let socket_dir = PathBuf::from(format!("/tmp/aerocloud-{}", uid));
         Ok(socket_dir.join("socket"))
@@ -716,7 +1503,30 @@ async fn notify_update(path: &Path) {
 
 #[cfg(windows)]
 async fn notify_update(path: &Path) {
-    // Update Windows Cloud Filter sync state for Explorer badges
+    // Update Windows Cloud Filter sync state for Explorer badges.
+    if crate::windows_packaging::is_packaged() {
+        let path_buf = path.to_path_buf();
+        if let Some(state) = {
+            let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
+            tracker.get_state(path)
+        } {
+            match tokio::task::spawn_blocking(move || {
+                crate::cloud_filter_packaged::set_packaged_file_state(&path_buf, state)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    warn!(
+                        "Packaged Cloud Filter badge update failed for {:?}: {}",
+                        path, e
+                    )
+                }
+                Err(e) => warn!("Packaged Cloud Filter badge update task failed: {}", e),
+            }
+        }
+        return;
+    }
     if let Some(state) = {
         let mut tracker = BADGE_TRACKER.write().unwrap_or_else(|p| p.into_inner());
         tracker.get_state(path)
@@ -839,7 +1649,11 @@ pub fn uninstall_shell_extension() -> Result<String, String> {
 
 #[cfg(windows)]
 pub fn uninstall_shell_extension() -> Result<String, String> {
-    crate::cloud_filter_badge::cleanup_all_roots()?;
+    if crate::windows_packaging::is_packaged() {
+        crate::cloud_filter_packaged::unregister_all_packaged_roots()?;
+    } else {
+        crate::cloud_filter_badge::cleanup_all_roots()?;
+    }
     Ok("Cloud Filter sync roots deregistered. Explorer badges removed.".to_string())
 }
 
@@ -1030,6 +1844,7 @@ pub async fn restart_file_manager_cmd() -> Result<String, String> {
     use windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED;
     use windows::Win32::UI::Shell::SHCNF_IDLIST;
 
+    // SAFETY: SHCNE_ASSOCCHANGED accepts null item pointers with SHCNF_IDLIST; None/None refreshes associations without reading any item.
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
@@ -1041,4 +1856,178 @@ pub async fn restart_file_manager_cmd() -> Result<String, String> {
 #[tauri::command]
 pub async fn restart_file_manager_cmd() -> Result<String, String> {
     Err("File manager restart not supported on this platform".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Requested 275: every path of a sync folder without a state of its own
+    /// read `OK`, a link that was never copied and the folder around it too.
+    #[test]
+    fn no_green_emblem_on_what_was_left_out_nor_on_the_folder_around_it() {
+        let root = PathBuf::from("/cloud");
+        let mut tracker = SyncStateTracker::new();
+        tracker.add_sync_root(root.clone());
+        assert_eq!(tracker.status_of(&root), "OK", "setup: nothing left out");
+        tracker.set_left_out(
+            None,
+            &root,
+            HashMap::from([(root.join("album/link"), true)]),
+        );
+        for (path, status) in [
+            ("", "NOP"),
+            ("album", "NOP"),
+            ("album/link", "IGNORE"),
+            ("album/link/inside.txt", "IGNORE"),
+            ("album/photo.jpg", "OK"),
+            ("album/link-2", "OK"),
+        ] {
+            assert_eq!(tracker.status_of(&root.join(path)), status, "{path:?}");
+        }
+        // A state that is not the green one says more: it stays.
+        tracker.set_state(root.clone(), SyncBadgeState::Error);
+        assert_eq!(tracker.status_of(&root), "ERROR");
+        assert_eq!(tracker.status_of(Path::new("/elsewhere")), "NOP");
+    }
+
+    /// Two pairs may sync one folder: a scan of one that left nothing out does
+    /// not make green what the other left out, and a pair that is gone does
+    /// not hold the green back.
+    #[test]
+    fn what_a_pair_left_out_outlasts_the_scan_of_another_pair_of_the_folder() {
+        let root = PathBuf::from("/cloud");
+        let mut tracker = SyncStateTracker::new();
+        tracker.add_sync_root(root.clone());
+        let twice = root.join("album/twice.txt");
+        let left = || HashMap::from([(twice.clone(), false)]);
+        let pair = |id: &str| crate::cloud_pairs::CloudPathPair {
+            id: id.to_string(),
+            local_path: root.clone(),
+            ..crate::cloud_pairs::CloudPathPair::from_legacy(&Default::default())
+        };
+        let album = root.join("album");
+        tracker.set_left_out(Some("one"), &root, left());
+        tracker.set_left_out(Some("two"), &root, HashMap::new());
+        assert_eq!(tracker.status_of(&album), "NOP", "the scan of the other");
+        tracker.keep_left_out_of(&[pair("one"), pair("two")]);
+        assert_eq!(tracker.status_of(&twice), "IGNORE", "both are still there");
+        tracker.set_left_out(Some("one"), &root, HashMap::new());
+        assert_eq!(
+            tracker.status_of(&album),
+            "OK",
+            "its own scan found it whole"
+        );
+
+        tracker.set_left_out(Some("one"), &root, left());
+        tracker.keep_left_out_of(&[pair("two")]);
+        assert_eq!(tracker.status_of(&album), "OK", "its pair is gone");
+
+        tracker.set_left_out(None, &root, left());
+        tracker.keep_left_out_of(&[]);
+        assert_eq!(tracker.status_of(&album), "NOP", "no pairs: the main one");
+        tracker.keep_left_out_of(&[pair("one")]);
+        assert_eq!(tracker.status_of(&album), "OK", "pairs sync in its place");
+    }
+
+    /// An old link flag cannot exclude the file now at that path.
+    #[test]
+    fn a_regular_replacement_of_a_link_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("item");
+        let mut tracker = SyncStateTracker::new();
+        tracker.set_left_out(None, root.path(), HashMap::from([(file.clone(), true)]));
+        std::fs::write(&file, b"new").unwrap();
+        assert_eq!(tracker.left_out_but_links(), [file]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_among_what_is_left_to_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let link = root.join("album/link");
+        std::fs::create_dir(root.join("album")).unwrap();
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        let mut tracker = SyncStateTracker::new();
+        tracker.set_left_out(
+            None,
+            &root,
+            HashMap::from([
+                (root.join("album/link"), true),
+                (root.join("papers/twice.txt"), false),
+            ]),
+        );
+        assert_eq!(
+            tracker.left_out_but_links(),
+            [root.join("papers/twice.txt")]
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, b"file").unwrap();
+        assert!(tracker.left_out_but_links().contains(&link));
+    }
+
+    /// A pair that is off, and moved to another folder, never scans the old
+    /// one again: what it left out there does not keep the emblem of the pair
+    /// that still syncs it.
+    #[test]
+    fn a_pair_moved_to_another_folder_takes_what_it_left_out_with_it() {
+        let root = PathBuf::from("/cloud");
+        let mut tracker = SyncStateTracker::new();
+        tracker.add_sync_root(root.clone());
+        let twice = root.join("twice.txt");
+        let left = || HashMap::from([(twice.clone(), false)]);
+        let pair = |id: &str, folder: &str| crate::cloud_pairs::CloudPathPair {
+            id: id.to_string(),
+            local_path: folder.into(),
+            enabled: false,
+            ..crate::cloud_pairs::CloudPathPair::from_legacy(&Default::default())
+        };
+        tracker.set_left_out(Some("one"), &root, left());
+        tracker.keep_left_out_of(&[pair("one", "/cloud"), pair("two", "/cloud")]);
+        assert_eq!(tracker.status_of(&twice), "IGNORE", "not moved: it stays");
+        tracker.keep_left_out_of(&[pair("one", "/elsewhere"), pair("two", "/cloud")]);
+        assert_eq!(tracker.status_of(&twice), "OK");
+        assert_eq!(tracker.status_of(&root), "OK");
+
+        // A pass on the new folder does not bring the old one's back.
+        tracker.set_left_out(Some("one"), &root, left());
+        let new = PathBuf::from("/elsewhere");
+        let link = HashMap::from([(new.join("link"), true)]);
+        tracker.add_left_out(Some("one"), &new, link);
+        assert_eq!(tracker.status_of(&twice), "OK");
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    /// A stop waits for the commit in progress, and that commit is told of the
+    /// stop while it still holds the lock, so it can end at its next file.
+    #[test]
+    fn a_commit_in_progress_learns_of_a_stop() {
+        // The stops of the tests are counted in one place, and they take turns.
+        let _serial = crate::background_sync_quit_guard_tests::TEST_SERIALIZE.blocking_lock();
+        let epoch = crate::note_background_sync_stop();
+        assert!(
+            !packaged_commit_is_stopped(Some(epoch)),
+            "setup: no stop yet"
+        );
+        let guard = PACKAGED_BADGE_COMMIT_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let stop = std::thread::spawn(crate::note_background_sync_stop);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !packaged_commit_is_stopped(Some(epoch)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the commit never learns of the stop"
+            );
+            std::thread::yield_now();
+        }
+        assert!(!stop.is_finished(), "the stop still waits for the commit");
+        drop(guard);
+        stop.join().unwrap();
+    }
 }
