@@ -453,6 +453,19 @@ impl FtpProvider {
         }
     }
 
+    /// Re-dial a session whose control stream was dropped by an idle server
+    /// disconnect or failed reconnect attempt (leaving `owed_folder` set),
+    /// executing configured port knocking before opening the fresh socket.
+    /// Sessions that were never connected, explicitly disconnected, or lost
+    /// their folder have `owed_folder == None` or `folder_lost == true` and
+    /// stay unconnected so `NotConnected` contracts remain intact.
+    async fn ensure_connected_if_owed(&mut self) -> Result<(), ProviderError> {
+        if self.stream.is_none() && self.owed_folder.is_some() && !self.folder_lost {
+            self.ensure_connected().await?;
+        }
+        Ok(())
+    }
+
     /// The path that the primary session and a freshly dialled worker both
     /// resolve to the same file.
     ///
@@ -587,6 +600,7 @@ impl FtpProvider {
             streams
         );
 
+        let port_knocking = self.port_knocking.clone();
         let write_one_range = move |start: u64,
                                     end: u64,
                                     temp_path: PathBuf,
@@ -594,10 +608,12 @@ impl FtpProvider {
                                     cancel: CancellationToken,
                                     mark: RangeMark| {
             let spec = spec.clone();
+            let port_knocking = port_knocking.clone();
             let remote_path = remote_path_owned.clone();
             async move {
                 ftp_download_one_range(
                     spec,
+                    port_knocking,
                     remote_path,
                     FTP_RANGE_READ_CHUNK,
                     start,
@@ -838,6 +854,8 @@ impl FtpProvider {
         if !self.session_ended(&err).await {
             return err;
         }
+        let previous = self.folder_to_restore();
+        self.owed_folder = Some(previous);
         self.stream = None;
         ProviderError::ConnectionLost(format!("the server ended the session: {err}"))
     }
@@ -876,16 +894,19 @@ impl FtpProvider {
     /// server refusals (including 550) must not pass the broader data predicate.
     async fn closed_control_failure(&self, err: &FtpError) -> bool {
         match err {
-            FtpError::ConnectionError(io) => matches!(
-                io.kind(),
-                std::io::ErrorKind::BrokenPipe
-                    | std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::ConnectionAborted
-                    | std::io::ErrorKind::NotConnected
-                    | std::io::ErrorKind::UnexpectedEof
-            ),
+            FtpError::ConnectionError(io) => {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::NotConnected
+                        | std::io::ErrorKind::UnexpectedEof
+                ) || crate::providers::types::os_error_kind(&io.to_string())
+                    .is_some_and(crate::providers::types::os_error_kind_closes_the_session)
+            }
             FtpError::UnexpectedResponse(reply) => reply.status == Status::NotAvailable,
-            FtpError::BadResponse => self.control_at_eof().await,
+            FtpError::BadResponse | FtpError::SecureError(_) => self.control_at_eof().await,
             _ => false,
         }
     }
@@ -1912,11 +1933,13 @@ impl FtpProvider {
     /// The body of `list`: the listing, redialed once on a stale data connection.
     async fn list_command(&mut self, path: &str) -> Result<Vec<RemoteEntry>, ProviderError> {
         Self::refuse_line_breaks("listing", path)?;
+        self.ensure_connected_if_owed().await?;
         self.redial_if_a_reply_is_pending().await?;
         match self.list_inner(path).await {
             Ok(entries) => Ok(entries),
             Err(err)
                 if Self::read_may_redial(&err)
+                    || self.session_ended(&err).await
                     || Self::closed_listing_failure(
                         &err,
                         self.after_final_reply(std::time::Duration::ZERO).await,
@@ -1931,6 +1954,7 @@ impl FtpProvider {
 
     /// The body of `pwd`: the working directory, redialed once on a closed control connection.
     async fn pwd_command(&mut self) -> Result<String, ProviderError> {
+        self.ensure_connected_if_owed().await?;
         self.redial_if_a_reply_is_pending().await?;
         let mut outcome = self.stream_mut()?.pwd().await;
         if let Err(err) = &outcome {
@@ -1960,6 +1984,7 @@ impl FtpProvider {
             }
             return self.enter_from_a_lost_folder(path).await;
         }
+        self.ensure_connected_if_owed().await?;
         self.redial_if_a_reply_is_pending().await?;
         let mut outcome = self.stream_mut()?.cwd(path).await;
         if let Err(err) = &outcome {
@@ -2011,11 +2036,24 @@ impl FtpProvider {
             };
             return self.enter_from_a_lost_folder(&parent).await;
         }
+        self.ensure_connected_if_owed().await?;
         self.redial_if_a_reply_is_pending().await?;
-        let stream = self.stream_mut()?;
-        stream.cdup().await.map_err(|e| ftp_failure(&e))?;
+        let mut outcome = self.stream_mut()?.cdup().await;
+        if let Err(err) = &outcome {
+            if self.closed_control_failure(err).await {
+                let failure = ftp_failure(err);
+                self.reconnect_after_data_error("CDUP", "..", &failure)
+                    .await?;
+                outcome = self.stream_mut()?.cdup().await;
+            }
+        }
+        outcome.map_err(|e| ftp_failure(&e))?;
 
-        let reported = stream.pwd().await.map_err(|e| ftp_error_text(&e));
+        let reported = self
+            .stream_mut()?
+            .pwd()
+            .await
+            .map_err(|e| ftp_error_text(&e));
         match folder_entered(reported, None) {
             Ok(folder) => {
                 self.owed_folder = None;
@@ -2987,7 +3025,7 @@ impl StorageProvider for FtpProvider {
             self.ensure_connected().await?;
             match self.stat_inner(path).await {
                 Ok(entry) => Ok(entry),
-                Err(err) if Self::read_may_redial(&err) => {
+                Err(err) if Self::read_may_redial(&err) || self.session_ended(&err).await => {
                     self.reconnect_after_data_error("STAT", path, &err).await?;
                     self.stat_inner(path).await
                 }
@@ -3054,9 +3092,19 @@ impl StorageProvider for FtpProvider {
         // one's late reply as its own (M3).
         let guard = AbandonGuard::arm(&self.abandoned_command);
         let outcome: Result<(), ProviderError> = async {
+            self.ensure_connected_if_owed().await?;
             self.redial_if_a_reply_is_pending().await?;
-            let stream = self.stream_mut()?;
-            stream.noop().await.map_err(|e| ftp_failure(&e))?;
+            let mut outcome = self.stream_mut()?.noop().await;
+            if let Err(err) = &outcome {
+                if self.closed_control_failure(err).await {
+                    let failure = ftp_failure(err);
+                    let saved = self.current_path.clone();
+                    self.reconnect_after_data_error("NOOP", &saved, &failure)
+                        .await?;
+                    outcome = self.stream_mut()?.noop().await;
+                }
+            }
+            outcome.map_err(|e| ftp_failure(&e))?;
             Ok(())
         }
         .await;
@@ -3673,6 +3721,7 @@ impl StorageProvider for FtpProvider {
         worker.connection_spec = Some(spec);
         worker.multi_thread_streams = self.multi_thread_streams;
         worker.multi_thread_cutoff = self.multi_thread_cutoff;
+        worker.port_knocking = self.port_knocking.clone();
         // Same server, same answer: a worker need not pay one refused REST
         // to learn what this session already knows.
         worker.restart_unsupported = self.restart_unsupported;
@@ -5924,6 +5973,7 @@ const EARLY_STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(5)
 #[allow(clippy::too_many_arguments)]
 async fn ftp_download_one_range(
     spec: FtpConfig,
+    port_knocking: Option<crate::port_knock::PortKnockConfig>,
     remote_path: String,
     chunk_size: usize,
     start: u64,
@@ -5939,6 +5989,7 @@ async fn ftp_download_one_range(
 
     // Independent worker: its own control + data connection.
     let mut worker = FtpProvider::new(spec);
+    worker.set_port_knocking(port_knocking);
     // connect() puts the session in binary mode; no per-range TYPE I (the
     // same invariant upload_single relies on).
     worker.connect().await?;
@@ -6413,6 +6464,7 @@ mod restart_contract_tests {
                     if parallel_window {
                         ftp_download_one_range(
                             config,
+                            None,
                             "/f.bin".to_string(),
                             64 * 1024,
                             4,
@@ -12356,6 +12408,7 @@ mod transfer_verdict_tests {
             Duration::from_secs(20),
             ftp_download_one_range(
                 spec,
+                None,
                 "/f.bin".to_string(),
                 64 * 1024,
                 0,
@@ -14074,5 +14127,138 @@ mod abandoned_command_tests {
             after_next_command(order, &log, &release).await;
             provider.disconnect().await.unwrap();
         }
+    }
+
+    /// Reconnecting after an idle server disconnect (`cd`, `cd_up`, `list`,
+    /// `keep_alive`, or a cloned transfer worker) must execute the configured
+    /// port knocking sequence before opening the replacement control socket.
+    #[tokio::test]
+    async fn reconnect_and_cloned_workers_execute_port_knocking() {
+        use crate::port_knock::{KnockProtocol, KnockStep, PortKnockConfig};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, UdpSocket};
+
+        let knock_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let knock_port = knock_udp.local_addr().unwrap().port();
+        let knock_hits = Arc::new(AtomicUsize::new(0));
+        let knock_hits_bg = Arc::clone(&knock_hits);
+        let knock_task = tokio::spawn(async move {
+            let mut buf = [0u8; 16];
+            while knock_udp.recv_from(&mut buf).await.is_ok() {
+                knock_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ftp_port = listener.local_addr().unwrap().port();
+        let session_num = Arc::new(AtomicUsize::new(0));
+        let session_num_bg = Arc::clone(&session_num);
+        let ftp_task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let idx = session_num_bg.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let (read_half, mut write_half) = socket.into_split();
+                    let mut lines = BufReader::new(read_half).lines();
+                    let _ = write_half.write_all(b"220 ready\r\n").await;
+                    let mut cwd = "/".to_string();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let upper = line.to_ascii_uppercase();
+                        if upper.starts_with("USER ") {
+                            let _ = write_half.write_all(b"331 ok\r\n").await;
+                        } else if upper.starts_with("PASS ") {
+                            let _ = write_half.write_all(b"230 logged in\r\n").await;
+                        } else if upper.starts_with("TYPE ") {
+                            let _ = write_half.write_all(b"200 type ok\r\n").await;
+                        } else if upper.starts_with("FEAT") {
+                            let _ = write_half.write_all(b"211-Features:\r\n211 End\r\n").await;
+                        } else if upper.starts_with("PWD") {
+                            let _ = write_half
+                                .write_all(format!("257 \"{cwd}\" is current directory\r\n").as_bytes())
+                                .await;
+                        } else if upper.starts_with("CWD ") {
+                            // Session 0 simulates an idle server disconnect on first CWD.
+                            if idx == 0 {
+                                let _ = write_half
+                                    .write_all(b"421 Idle timeout, closing control connection\r\n")
+                                    .await;
+                                break;
+                            }
+                            let target = line[4..].trim();
+                            if target.starts_with('/') {
+                                cwd = target.to_string();
+                            } else if cwd == "/" {
+                                cwd = format!("/{target}");
+                            } else {
+                                cwd = format!("{cwd}/{target}");
+                            }
+                            let _ = write_half.write_all(b"250 CWD ok\r\n").await;
+                        } else if upper.starts_with("CDUP") {
+                            // Session 1 simulates an idle server disconnect on CDUP.
+                            if idx == 1 {
+                                let _ = write_half
+                                    .write_all(b"421 Idle timeout, closing control connection\r\n")
+                                    .await;
+                                break;
+                            }
+                            cwd = "/".to_string();
+                            let _ = write_half.write_all(b"250 CDUP ok\r\n").await;
+                        } else if upper.starts_with("NOOP") {
+                            let _ = write_half.write_all(b"200 ok\r\n").await;
+                        } else if upper.starts_with("QUIT") {
+                            let _ = write_half.write_all(b"221 bye\r\n").await;
+                            break;
+                        } else {
+                            let _ = write_half.write_all(b"502 unsupported\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let knock = PortKnockConfig {
+            steps: vec![KnockStep {
+                port: knock_port,
+                protocol: KnockProtocol::Udp,
+            }],
+            delay_between_ms: 0,
+            delay_after_ms: 20,
+        };
+
+        let mut provider = FtpProvider::new(FtpConfig {
+            host: "127.0.0.1".to_string(),
+            port: ftp_port,
+            username: "demo".to_string(),
+            password: secrecy::SecretString::from("demo".to_string()),
+            tls_mode: FtpTlsMode::None,
+            verify_cert: false,
+            initial_path: None,
+            trust_pasv_address: false,
+        });
+        provider.set_port_knocking(Some(knock));
+
+        // 1. Initial connect knocks once.
+        provider.connect().await.expect("initial connect");
+        assert_eq!(knock_hits.load(Ordering::SeqCst), 1, "initial connect knocks");
+
+        // 2. Idle disconnect during CWD redials and knocks a second time.
+        provider.cd("/docs").await.expect("cd recovers after 421");
+        assert_eq!(provider.current_path, "/docs");
+        assert_eq!(knock_hits.load(Ordering::SeqCst), 2, "CWD reconnect knocks");
+
+        // 3. Idle disconnect during CDUP redials and knocks a third time.
+        provider.cd_up().await.expect("cd_up recovers after 421");
+        assert_eq!(provider.current_path, "/");
+        assert_eq!(knock_hits.load(Ordering::SeqCst), 3, "CDUP reconnect knocks");
+
+        // 4. Cloned transfer worker preserves port_knocking and knocks on connect.
+        let mut worker = provider.clone_for_transfer().expect("clone_for_transfer");
+        worker.connect().await.expect("worker connect");
+        assert_eq!(knock_hits.load(Ordering::SeqCst), 4, "cloned transfer worker knocks");
+
+        let _ = worker.disconnect().await;
+        let _ = provider.disconnect().await;
+        ftp_task.abort();
+        knock_task.abort();
     }
 }

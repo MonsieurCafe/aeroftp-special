@@ -2801,7 +2801,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 port: sameSshServer ? connectionParams.port || getDefaultPort(newProtocol) : getDefaultPort(newProtocol),
                 options: sameSshServer
                     ? optionsAcrossSshSwitch(connectionParams.options)
-                    : (newProtocol === 'ftp' ? { tlsMode: 'none' } : newProtocol === 'ftps' ? { tlsMode: 'implicit' } : {}),
+                    : (newProtocol === 'ftp' ? { tlsMode: 'none' } : newProtocol === 'ftps' ? { tlsMode: 'implicit', verifyCert: false } : {}),
             });
             return;
         }
@@ -2980,7 +2980,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             providerId: protocolDefaults.providerId,
             options: newProtocol === 'ftp'
                 ? { ...(protocolDefaults.options || {}), tlsMode: 'none' }
-                : (protocolDefaults.options || {}),
+                : newProtocol === 'ftps'
+                    ? { ...(protocolDefaults.options || {}), tlsMode: 'implicit', verifyCert: false }
+                    : (protocolDefaults.options || {}),
         });
         onQuickConnectDirsChange({ remoteDir: '', localDir: '' });
     };

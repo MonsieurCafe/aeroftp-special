@@ -124,6 +124,9 @@ export async function buildSpeedTestConnection(server: ServerProfile): Promise<S
         verify_cert: loadedCertificateCheck(options),
         base_path: webdavConnectBasePath(protocol, options),
         trust_pasv_address: loadedOptionOn(options, 'trustPasvAddress'),
+        port_knocking_enabled: options.portKnockingEnabled === true,
+        port_knocking_sequence: options.portKnockingSequence || null,
+        port_knocking_protocol: options.portKnockingProtocol || 'tcp',
     };
 }
 

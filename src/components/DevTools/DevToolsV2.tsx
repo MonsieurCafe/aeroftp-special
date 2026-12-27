@@ -64,7 +64,12 @@ interface DevToolsV2Props {
     /** Callback to refresh file panels after AI tool mutations */
     onFileMutation?: (target: 'remote' | 'local' | 'both') => void;
     /** SEC-P1-06: TOFU host key check before SSH shell open */
-    onCheckHostKey?: (host: string, port: number) => Promise<boolean>;
+    onCheckHostKey?: (
+        host: string,
+        port: number,
+        connectScope?: undefined,
+        options?: { portKnockingEnabled?: boolean; portKnockingSequence?: string; portKnockingProtocol?: 'tcp' | 'udp' },
+    ) => Promise<boolean>;
     /** Report unsaved CodeEditor buffer state to the File > Quit guard (7AWzYY). */
     onDirtyChange?: (dirty: boolean) => void;
     /** Lock CodeEditor mutations while File > Quit is committing (review 6213152952). */

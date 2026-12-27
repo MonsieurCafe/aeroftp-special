@@ -236,7 +236,15 @@ pub async fn ssh_shell_open(
     password: Option<String>,
     private_key_path: Option<String>,
     key_passphrase: Option<String>,
+    port_knocking_enabled: Option<bool>,
+    port_knocking_sequence: Option<String>,
+    port_knocking_protocol: Option<String>,
 ) -> Result<String, String> {
+    let port_knocking = crate::port_knock::PortKnockConfig::from_params(
+        port_knocking_enabled.unwrap_or(false),
+        port_knocking_sequence.as_deref(),
+        port_knocking_protocol.as_deref(),
+    );
     let config = login_config(
         host,
         port,
@@ -245,7 +253,12 @@ pub async fn ssh_shell_open(
         private_key_path,
         key_passphrase,
     );
-    let open = connect_shell(&config);
+    let open = async {
+        if let Some(ref knock) = port_knocking {
+            knock.execute(&config.host).await?;
+        }
+        connect_shell(&config).await
+    };
     let ((handle, channel, answered), place) =
         open_in_place(state.inner(), &opening_id, OPEN_LIMIT, open).await?;
 

@@ -1307,6 +1307,9 @@ pub struct SftpConnectionSpec {
     /// The profile's SCP fallback choice: a worker whose server refuses the
     /// subsystem goes on over SCP only if the primary was allowed to.
     pub scp_fallback: bool,
+    /// Optional port knocking sequence executed before dialing a pooled or
+    /// re-dialled SSH connection.
+    pub port_knocking: Option<crate::port_knock::PortKnockConfig>,
 }
 
 impl SftpConnectionSpec {
@@ -1747,6 +1750,7 @@ impl SftpProvider {
                 scp.set_speed_limit(self.upload_limit_bps / 1024, self.download_limit_bps / 1024)
                     .await?;
                 scp.set_multi_thread_download(self.multi_thread_streams, self.multi_thread_cutoff);
+                scp.set_port_knocking(self.port_knocking.clone());
                 self.ssh_handle = Some(handle);
                 self.delta_session = Some(crate::delta_sync_rsync::DeltaSessionKey::new());
                 self.scp = Some(Box::new(scp));
@@ -3395,6 +3399,7 @@ impl StorageProvider for SftpProvider {
             timeout_secs: self.config.timeout_secs,
             pinned_host_key_sha256: self.host_key_sha256_hex.get().cloned().or(prior_pin),
             scp_fallback: self.scp_fallback,
+            port_knocking: self.port_knocking.clone(),
         });
 
         tracing::info!(
@@ -5486,6 +5491,7 @@ impl StorageProvider for SftpProvider {
         worker.multi_thread_cutoff = self.multi_thread_cutoff;
         worker.sftp_readahead = self.sftp_readahead;
         worker.scp_fallback = self.scp_fallback;
+        worker.port_knocking = self.port_knocking.clone();
         Ok(Box::new(worker))
     }
 
@@ -7201,6 +7207,7 @@ async fn sftp_download_one_range(
     worker.buffer_size = buffer_size;
     worker.compression_enabled = compression_enabled;
     worker.scp_fallback = spec.scp_fallback;
+    worker.port_knocking = spec.port_knocking.clone();
     worker.connection_spec = Some(spec);
     worker
         .ensure_connected()
@@ -8124,6 +8131,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
         assert_eq!(
             provider.list_executor_kind(),
@@ -8136,6 +8144,62 @@ mod tests {
         let worker = provider.clone_for_list().expect("clone from spec");
         assert!(!worker.is_connected(), "a scan worker dials on first use");
         assert!(worker.supports_transfer_worker_reuse());
+    }
+
+    #[test]
+    fn clone_for_transfer_preserves_port_knocking() {
+        use crate::port_knock::{KnockProtocol, KnockStep, PortKnockConfig};
+
+        let knock = PortKnockConfig {
+            steps: vec![KnockStep {
+                port: 6646,
+                protocol: KnockProtocol::Udp,
+            }],
+            delay_between_ms: 0,
+            delay_after_ms: 0,
+        };
+        let mut provider = SftpProvider::new(SftpConfig {
+            host: "example.com".to_string(),
+            port: 22,
+            username: "testuser".to_string(),
+            password: Some(secrecy::SecretString::from("testpass".to_string())),
+            private_key_path: None,
+            key_passphrase: None,
+            initial_path: None,
+            timeout_secs: 30,
+            trust_unknown_hosts: false,
+        });
+        provider.set_port_knocking(Some(knock.clone()));
+        provider.connection_spec = Some(SftpConnectionSpec {
+            pinned_private_key: None,
+            pinned_key_sha256: None,
+            pinned_auth_method: None,
+            host: "example.com".to_string(),
+            port: 22,
+            username: "testuser".to_string(),
+            password: Some(secrecy::SecretString::from("testpass".to_string())),
+            private_key_path: None,
+            key_passphrase: None,
+            initial_path: None,
+            timeout_secs: 30,
+            pinned_host_key_sha256: None,
+            scp_fallback: true,
+            port_knocking: Some(knock.clone()),
+        });
+
+        let mut worker = provider.clone_for_transfer().expect("clone_for_transfer");
+        let sftp_worker = worker
+            .as_any_mut()
+            .downcast_mut::<SftpProvider>()
+            .expect("SftpProvider worker");
+        assert_eq!(sftp_worker.port_knocking, Some(knock.clone()));
+        assert_eq!(
+            sftp_worker
+                .connection_spec
+                .as_ref()
+                .and_then(|s| s.port_knocking.clone()),
+            Some(knock)
+        );
     }
 
     /// CodeRabbit 4575991598 (A2): the delta probe cache key is one SSH
@@ -8181,6 +8245,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
         // As connect leaves it: a key made with the handle, a refusal stored.
         let connect = |provider: &mut SftpProvider| {
@@ -8425,6 +8490,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
         assert!(provider.rsync_config_for_delta(None).is_none());
         // A key login with no captured key has nothing to pin: no delta, and
@@ -8518,6 +8584,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
 
         // Unchanged key: a delta config is produced, with the login key.
@@ -8604,6 +8671,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
         let delta = provider.rsync_config_for_delta(None).unwrap();
         assert!(delta.ssh_key_path.is_none());
@@ -8670,6 +8738,7 @@ mod tests {
             timeout_secs: 30,
             pinned_host_key_sha256: None,
             scp_fallback: true,
+            port_knocking: None,
         });
         assert!(provider.rsync_config_for_delta(None).is_none());
     }

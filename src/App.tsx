@@ -26541,6 +26541,9 @@ const App: React.FC = () => {
             ...sshLogin,
             password: liveConnectionParams.password || undefined,
             keyPassphrase: liveConnectionParams.options?.key_passphrase,
+            portKnockingEnabled: liveConnectionParams.options?.portKnockingEnabled === true,
+            portKnockingSequence: liveConnectionParams.options?.portKnockingSequence,
+            portKnockingProtocol: liveConnectionParams.options?.portKnockingProtocol || 'tcp',
           } : null}
           onCheckHostKey={checkSftpHostKey}
           onFileMutation={(target) => {

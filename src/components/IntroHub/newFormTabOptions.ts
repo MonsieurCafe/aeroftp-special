@@ -26,7 +26,10 @@ export function newFormTabOptions(protocol: string, providerId?: string): Record
         anonymous: provider?.defaults?.anonymous,
         // Local-bridge WebDAV presets (Filen Desktop, MEGAcmd) carry their default scheme
         webdavScheme: provider?.defaults?.webdavScheme,
-        // Local HTTPS bridges (Filen Desktop S3) use self-signed certs
-        verifyCert: provider?.defaults?.verifyCert,
+        // Local HTTPS bridges (Filen Desktop S3) and FTP-over-TLS servers commonly use self-signed certs
+        verifyCert: provider?.defaults?.verifyCert
+            ?? ((protocol === 'ftps' || (protocol === 'ftp' && !!provider?.defaults?.tls_mode && provider.defaults.tls_mode !== 'none'))
+                ? false
+                : undefined),
     };
 }

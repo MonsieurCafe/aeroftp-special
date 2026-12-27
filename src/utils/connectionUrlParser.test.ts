@@ -260,4 +260,24 @@ describe('applyParsedConnectionUrl', () => {
             },
         });
     });
+
+    it('auto-accepts self-signed certificates when pasting ftps:// or ftpes:// URLs', () => {
+        const base: ConnectionParams = {
+            server: '',
+            port: 21,
+            username: '',
+            password: '',
+            protocol: 'ftp',
+            options: { tlsMode: 'none' },
+        };
+        const ftps = applyParsedConnectionUrl(base, parseConnectionUrl('ftps://demo:pw@ftp.example.com/')!);
+        expect(ftps.protocol).toBe('ftps');
+        expect(ftps.options?.tlsMode).toBe('implicit');
+        expect(ftps.options?.verifyCert).toBe(false);
+
+        const ftpes = applyParsedConnectionUrl(base, parseConnectionUrl('ftpes://demo:pw@ftp.example.com/')!);
+        expect(ftpes.protocol).toBe('ftp');
+        expect(ftpes.options?.tlsMode).toBe('explicit');
+        expect(ftpes.options?.verifyCert).toBe(false);
+    });
 });

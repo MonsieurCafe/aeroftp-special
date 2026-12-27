@@ -34,6 +34,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const render = (node: ReturnType<typeof h>) => act(async () => root.render(node));
 /** The security icons drawn, by their lucide name. */
 const icons = () => [...host.querySelectorAll('svg')].flatMap(svg => /lucide-(lock-open|triangle-alert|shield-alert|shield-check)\b/.exec(svg.getAttribute('class') ?? '')?.[1] ?? []);
+const statusBarIcons = () => [...host.querySelectorAll('svg')].flatMap(svg => /lucide-(lock-open|lock|triangle-alert|shield-alert|shield-check)\b/.exec(svg.getAttribute('class') ?? '')?.[1] ?? []);
 const titles = () => [...host.querySelectorAll('[title]')].map(e => e.getAttribute('title') ?? '');
 
 // The prop as App passes it, evaluated: the bar must get the live connection.
@@ -46,10 +47,15 @@ describe('the status bar', () => {
     const bar = (security: unknown) => render(h(StatusBar, { isConnected: true, security } as unknown as ComponentProps<typeof StatusBar>));
 
     it.each(CONNECTION_SECURITY_CASES)('$name', async ({ source, says, icon }) => {
-        await bar(securityProp(source));
+        const computed = securityProp(source);
+        await bar(computed);
         const named = titles().filter(title => title.startsWith('statusBar.secureConnectionTitle'));
-        const warns = says === 'warning' || says === 'insecure';
-        const encrypted = says && says !== 'local' && !warns;
+        const encryptedWarning = computed?.level === 'warning' && (
+            computed.titleKey === 'statusBar.insecureConnectionTitle'
+            || computed.titleKey === 'protocol.encryptionExplicitIfAvailable'
+        );
+        const warns = (says === 'warning' && !encryptedWarning) || says === 'insecure';
+        const encrypted = says && says !== 'local' && says !== 'warning' && says !== 'insecure';
         expect(named).toEqual(encrypted ? [`statusBar.secureConnectionTitle ${says}`] : []);
         const alerts = host.querySelectorAll('.bg-red-100, .bg-amber-100');
         expect(alerts.length).toBe(warns ? 1 : 0);
@@ -57,7 +63,12 @@ describe('the status bar', () => {
             expect(alerts[0].className).toContain(says === 'insecure' ? 'bg-red-100' : 'bg-amber-100');
             expect(alerts[0].getAttribute('aria-label')).toBe(alerts[0].getAttribute('title'));
         }
-        expect(icons()).toEqual(icon ? [icon] : []);
+        const expectedStatusIcon = !icon
+            ? []
+            : (encrypted || encryptedWarning)
+                ? ['lock']
+                : ['triangle-alert'];
+        expect(statusBarIcons()).toEqual(expectedStatusIcon);
     });
 
     it('advises an overlay until one is on', async () => {

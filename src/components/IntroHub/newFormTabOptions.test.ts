@@ -13,8 +13,9 @@ describe('Add Service: the form a pick opens', () => {
         expect(newFormTabOptions('proton')).toMatchObject(connectionProfileDefaults('proton').options);
     });
 
-    it('starts every protocol from its manifest defaults (with plain FTP unencrypted by default)', () => {
+    it('starts every protocol from its manifest defaults (with plain FTP unencrypted and FTPS accepting self-signed certs by default)', () => {
         expect(newFormTabOptions('ftp').tlsMode).toBe('none');
+        expect(newFormTabOptions('ftps').verifyCert).toBe(false);
         for (const protocol of ['ftps', 'mega', 'sftp', 'scp', 'webdav', 's3']) {
             expect(newFormTabOptions(protocol), protocol).toMatchObject(connectionProfileDefaults(protocol).options);
         }

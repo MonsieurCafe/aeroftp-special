@@ -1708,7 +1708,17 @@ export const ProtocolFields: React.FC<ProtocolFieldsProps> = ({
                     <label className="block text-sm font-medium mb-1.5">{t('protocol.encryption')}</label>
                     <select
                         value={currentTlsMode}
-                        onChange={(e) => onChange({ ...options, tlsMode: e.target.value as FtpTlsMode })}
+                        onChange={(e) => {
+                            const nextTlsMode = e.target.value as FtpTlsMode;
+                            if (nextTlsMode === 'none') {
+                                const { verifyCert: _unused, ...rest } = options;
+                                onChange({ ...rest, tlsMode: nextTlsMode });
+                            } else if (currentTlsMode === 'none' || options.verifyCert === undefined) {
+                                onChange({ ...options, tlsMode: nextTlsMode, verifyCert: false });
+                            } else {
+                                onChange({ ...options, tlsMode: nextTlsMode });
+                            }
+                        }}
                         disabled={disabled}
                         className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm"
                     >

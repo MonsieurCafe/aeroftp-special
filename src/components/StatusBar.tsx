@@ -3,7 +3,7 @@
 
 import * as React from 'react';
 import { useState, useEffect, useRef } from 'react';
-import { Globe, HardDrive, Wifi, WifiOff, Code, FolderSync, Cloud, ArrowUpDown, ScrollText, Download, Bug, FolderOpen, Bot, Loader2, Calculator, X, Info } from 'lucide-react';
+import { Globe, HardDrive, Wifi, WifiOff, Code, FolderSync, Cloud, ArrowUpDown, ScrollText, Download, Bug, FolderOpen, Bot, Loader2, Calculator, X, Info, Lock, TriangleAlert } from 'lucide-react';
 import { useTranslation, useI18n } from '../i18n';
 import { AVAILABLE_LANGUAGES } from '../i18n/types';
 import { AeroShareStatusButton } from './AeroShareStatusButton';
@@ -195,23 +195,42 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                 )}
 
                 {/* Connection Security Badges */}
-                {isConnected && (security?.level === 'insecure' || security?.level === 'warning') && (
-                    <div className={`flex items-center shrink-0 px-1.5 py-0.5 rounded cursor-default ${security.level === 'insecure'
-                        ? 'bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400'
-                        : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400'}`}
-                        role="img"
-                        aria-label={t(security.titleKey)}
-                        title={t(security.titleKey)}
-                    >
-                        <security.icon size={13} />
-                    </div>
-                )}
+                {isConnected && (security?.level === 'insecure' || security?.level === 'warning') && (() => {
+                    const encryptedWithWarning = security.level === 'warning' && (
+                        security.titleKey === 'statusBar.insecureConnectionTitle'
+                        || security.titleKey === 'protocol.encryptionExplicitIfAvailable'
+                    );
+                    if (encryptedWithWarning) {
+                        return (
+                            <div
+                                className="flex items-center gap-1 shrink-0 px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 cursor-default"
+                                role="img"
+                                aria-label={t(security.titleKey)}
+                                title={t(security.titleKey)}
+                            >
+                                <Lock size={12} />
+                                <span className="font-medium text-[11px]">TLS</span>
+                            </div>
+                        );
+                    }
+                    return (
+                        <div className={`flex items-center shrink-0 px-1.5 py-0.5 rounded cursor-default ${security.level === 'insecure'
+                            ? 'bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400'
+                            : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400'}`}
+                            role="img"
+                            aria-label={t(security.titleKey)}
+                            title={t(security.titleKey)}
+                        >
+                            <TriangleAlert size={13} />
+                        </div>
+                    );
+                })()}
 
                 {isConnected && security?.level === 'secure' && (
                     <div className="flex items-center gap-1 shrink-0 px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 cursor-default"
                         title={t(security.titleKey, { protocol: security.protocol })}
                     >
-                        <security.icon size={12} />
+                        <Lock size={12} />
                         <span className="font-medium text-[11px]">{security.protocol}</span>
                     </div>
                 )}

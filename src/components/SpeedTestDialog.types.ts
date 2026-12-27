@@ -68,6 +68,9 @@ export interface SpeedTestProviderConnectionParams {
     verify_cert?: boolean | null;
     base_path?: string | null;
     trust_pasv_address?: boolean;
+    port_knocking_enabled?: boolean;
+    port_knocking_sequence?: string | null;
+    port_knocking_protocol?: string | null;
 }
 
 export interface SpeedTestRunRequest {

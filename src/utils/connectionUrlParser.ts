@@ -229,6 +229,10 @@ export function applyParsedConnectionUrl(
         if (parsed.tlsMode) {
             nextOptions.tlsMode = parsed.tlsMode;
         }
+        const usesTls = parsed.protocol === 'ftps' || (parsed.tlsMode !== undefined && parsed.tlsMode !== 'none');
+        if (usesTls && nextOptions.verifyCert === undefined) {
+            nextOptions.verifyCert = false;
+        }
     } else {
         delete nextOptions.tlsMode;
         delete nextOptions.ftpsMode;

@@ -468,6 +468,9 @@ export interface SshConnectionInfo {
     password?: string;
     privateKeyPath?: string;
     keyPassphrase?: string;
+    portKnockingEnabled?: boolean;
+    portKnockingSequence?: string;
+    portKnockingProtocol?: 'tcp' | 'udp';
 }
 
 /** The same user of the same server with the same key. A server can give each
@@ -482,7 +485,12 @@ interface SSHTerminalProps {
     sshConnection?: SshConnectionInfo | null;
     appTheme?: string;
     /** SEC-P1-06: TOFU host key check before SSH shell open */
-    onCheckHostKey?: (host: string, port: number) => Promise<boolean>;
+    onCheckHostKey?: (
+        host: string,
+        port: number,
+        connectScope?: undefined,
+        options?: { portKnockingEnabled?: boolean; portKnockingSequence?: string; portKnockingProtocol?: 'tcp' | 'udp' },
+    ) => Promise<boolean>;
 }
 
 /** Close a backend session of either kind, best effort. */
@@ -969,7 +977,13 @@ export const SSHTerminal: React.FC<SSHTerminalProps> = ({
                 if (!connection) throw new Error('SSH connection not available');
                 // SEC-P1-06: TOFU host key check before SSH shell open
                 if (onCheckHostKey) {
-                    const accepted = await onCheckHostKey(connection.host, connection.port);
+                    const accepted = await (connection.portKnockingEnabled
+                        ? onCheckHostKey(connection.host, connection.port, undefined, {
+                            portKnockingEnabled: true,
+                            portKnockingSequence: connection.portKnockingSequence,
+                            portKnockingProtocol: connection.portKnockingProtocol || 'tcp',
+                        })
+                        : onCheckHostKey(connection.host, connection.port));
                     if (!accepted) {
                         dropCommands(tabId);
                         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, isConnecting: false } : t));
@@ -991,6 +1005,11 @@ export const SSHTerminal: React.FC<SSHTerminalProps> = ({
                         password: connection.password || null,
                         privateKeyPath: connection.privateKeyPath || null,
                         keyPassphrase: connection.keyPassphrase || null,
+                        ...(connection.portKnockingEnabled ? {
+                            portKnockingEnabled: true,
+                            portKnockingSequence: connection.portKnockingSequence || null,
+                            portKnockingProtocol: connection.portKnockingProtocol || 'tcp',
+                        } : {}),
                     });
                     const match = result.match(/\[session:([^\]]+)\]/);
                     sessionId = match ? match[1] : undefined;

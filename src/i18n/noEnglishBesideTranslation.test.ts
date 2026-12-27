@@ -329,6 +329,8 @@ const JSX_NEUTRAL: Record<string, string[]> = {
     ],
     // The protocol id shown when a session has no provider.
     'src/components/SessionTabs.tsx': ['FTP'],
+    // The transport encryption badge label in the status bar.
+    'src/components/StatusBar.tsx': ['TLS'],
     // The otpauth URI scheme.
     'src/components/TotpSetup.tsx': ['otpauth URI:'],
     // The verifier library.
