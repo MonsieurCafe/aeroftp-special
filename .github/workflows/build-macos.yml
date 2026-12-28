@@ -6,11 +6,12 @@ on:
       runner:
         description: "GitHub macOS runner pool"
         type: choice
-        default: macos-26
+        default: macos-15-intel
         options:
+          - macos-15-intel
+          - macos-26-intel
           - macos-26
           - macos-15
-          - macos-14
       arch:
         description: "Target macOS architecture"
         type: choice
@@ -42,16 +43,21 @@ jobs:
         with:
           toolchain: 1.97.1
 
-      - name: Add macOS Intel cross target
-        if: inputs.arch == 'x64'
-        run: rustup target add x86_64-apple-darwin
+      - name: Add target Rust architecture
+        shell: bash
+        run: |
+          if [ "${{ inputs.arch }}" = "aarch64" ]; then
+            rustup target add aarch64-apple-darwin
+          else
+            rustup target add x86_64-apple-darwin
+          fi
 
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Build Tauri app (Apple Silicon)
+      - name: Build Tauri app (Apple Silicon aarch64)
         if: inputs.arch == 'aarch64'
-        run: npm run tauri build
+        run: npm run tauri build -- --target aarch64-apple-darwin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -61,14 +67,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Stage Intel DMG at conventional path
-        if: inputs.arch == 'x64'
+      - name: Stage DMG at conventional path
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p src-tauri/target/release/bundle/dmg
-          cp src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg \
-            src-tauri/target/release/bundle/dmg/
+          if [ "${{ inputs.arch }}" = "aarch64" ]; then
+            cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg \
+              src-tauri/target/release/bundle/dmg/
+          else
+            cp src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg \
+              src-tauri/target/release/bundle/dmg/
+          fi
           ls -la src-tauri/target/release/bundle/dmg/
 
       - name: Upload macOS DMG
