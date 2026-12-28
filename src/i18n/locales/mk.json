@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Апликацијата беше отклучена или сметката беше сменета додека преносите се продолжуваа. Преостанатите не беа започнати. Продолжете ги повторно.",
             "resumeOpenServer": "Не е започнато: овој пренос беше ставен во редица од брзо поврзување со {server}. Поврзете се таму со истата најава, потоа продолжете го.",
             "resumeServerUnknown": "Не е започнато: овој пренос беше ставен во редица од брзо поврзување и неговиот сервер не беше зачуван. Започнете го повторно од панелите со датотеки.",
-            "restoredRowsRefused": "Необновени преноси: {count}. Не се знае на кој сервер или на која корисничка сметка припаѓаат. Самото обновување не измени ниту една датотека, но прекинат пренос можеби оставил нецелосна датотека: проверете пред да ги започнете повторно од панелите со датотеки."
+            "restoredRowsRefused": "Необновени преноси: {count}. Не се знае на кој сервер или на која корисничка сметка припаѓаат. Самото обновување не измени ниту една датотека, но прекинат пренос можеби оставил нецелосна датотека: проверете пред да ги започнете повторно од панелите со датотеки.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Поставки",
@@ -2405,7 +2412,9 @@
             "cancel": "Откажи",
             "dialogLabel": "Потврда за препишување",
             "moreInQueue": "+{count} во редица",
-            "unknownDate": "Непознато"
+            "unknownDate": "Непознато",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Queue",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Спои и препиши ги сите датотеки",
             "mergeSkipIdentical": "Спои и прескокни идентични датотеки",
             "mergeOverwriteNewer": "Спои и препиши ако е понова",
-            "skipFolder": "Прескокни папка"
+            "skipFolder": "Прескокни папка",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Крст",

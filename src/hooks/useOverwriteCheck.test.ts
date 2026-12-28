@@ -128,3 +128,31 @@ it('allocates a fresh directory-conflict rename even after apply-to-all', async 
   await first!;
   await expect(api.checkOverwrite('foo.txt', 100, undefined, true)).resolves.toMatchObject({ action: 'rename', newName: 'foo (1).txt', destinationExists: true });
 });
+
+it('serializes concurrent file conflict prompts and honors Always overwrite / Always skip', async () => {
+  const dest = [file('one.php'), file('two.php'), file('three.php')];
+  await mount({ remoteFiles: dest, fileExistsAction: 'ask' });
+  let p1!: ReturnType<API['checkOverwrite']>;
+  let p2!: ReturnType<API['checkOverwrite']>;
+  let p3!: ReturnType<API['checkOverwrite']>;
+  await act(async () => {
+    p1 = api.checkOverwrite('one.php', 100, undefined, false, 0, dest);
+    p2 = api.checkOverwrite('two.php', 100, undefined, false, 0, dest);
+    p3 = api.checkOverwrite('three.php', 100, undefined, false, 0, dest);
+  });
+  // Only the first file opens the dialog; #2 and #3 wait in line
+  expect(api.overwriteDialog.isOpen).toBe(true);
+  expect(api.overwriteDialog.source?.name).toBe('one.php');
+  // Clicking "Always skip" resolves #1, #2, and #3 without opening another dialog
+  await act(async () => api.overwriteDialog.resolve!({ action: 'skip', applyToAll: true }));
+  await expect(Promise.all([p1, p2, p3])).resolves.toEqual([
+    { action: 'skip', destinationExists: true },
+    { action: 'skip', destinationExists: true },
+    { action: 'skip', destinationExists: true },
+  ]);
+  // A non-conflicting new file is still transferred (not skipped!)
+  await expect(api.checkOverwrite('brand_new.php', 100, undefined, false, 0, dest)).resolves.toEqual({
+    action: 'overwrite',
+    destinationExists: false,
+  });
+});

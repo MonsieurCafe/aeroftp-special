@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Sovelluksen lukitus avattiin tai tili vaihdettiin, kun siirtoja jatkettiin. Jäljellä olevia siirtoja ei aloitettu. Jatka niitä uudelleen.",
             "resumeOpenServer": "Ei käynnistetty: tämä siirto lisättiin jonoon pikayhteydestä palvelimeen {server}. Yhdistä sinne samalla kirjautumisella ja jatka sitten siirtoa.",
             "resumeServerUnknown": "Ei käynnistetty: tämä siirto lisättiin jonoon pikayhteydestä, eikä sen palvelinta tallennettu. Aloita se uudelleen tiedostopaneeleista.",
-            "restoredRowsRefused": "Palauttamattomat siirrot: {count}. Ei tiedetä, mille palvelimelle tai tilille ne kuuluvat. Itse palautus ei muuttanut yhtään tiedostoa, mutta keskeytynyt siirto on voinut jättää jälkeensä vajaan tiedoston: tarkista tilanne, ennen kuin aloitat ne uudelleen tiedostopaneeleista."
+            "restoredRowsRefused": "Palauttamattomat siirrot: {count}. Ei tiedetä, mille palvelimelle tai tilille ne kuuluvat. Itse palautus ei muuttanut yhtään tiedostoa, mutta keskeytynyt siirto on voinut jättää jälkeensä vajaan tiedoston: tarkista tilanne, ennen kuin aloitat ne uudelleen tiedostopaneeleista.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Asetukset",
@@ -2405,7 +2412,9 @@
             "cancel": "Peruuta",
             "dialogLabel": "Korvauksen vahvistus",
             "moreInQueue": "+{count} jonossa",
-            "unknownDate": "Tuntematon"
+            "unknownDate": "Tuntematon",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Jono",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Yhdistä ja korvaa kaikki tiedostot",
             "mergeSkipIdentical": "Yhdistä ja ohita identtiset tiedostot",
             "mergeOverwriteNewer": "Yhdistä ja korvaa uudemmat",
-            "skipFolder": "Ohita kansio"
+            "skipFolder": "Ohita kansio",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Risti",

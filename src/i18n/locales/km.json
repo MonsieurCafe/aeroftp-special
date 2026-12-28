@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "កម្មវិធីត្រូវបានដោះសោ ឬគណនីត្រូវបានប្តូរ ខណៈពេលកំពុងបន្តការផ្ទេរ។ ការផ្ទេរដែលនៅសល់មិនបានចាប់ផ្តើមទេ។ សូមបន្តពួកវាម្តងទៀត។",
             "resumeOpenServer": "មិនបានចាប់ផ្តើម៖ ការផ្ទេរនេះត្រូវបានដាក់ជាជួរពីការតភ្ជាប់រហ័សទៅ {server}។ សូមភ្ជាប់ទៅទីនោះដោយប្រើការចូលដដែល រួចបន្តវា។",
             "resumeServerUnknown": "មិនបានចាប់ផ្តើម៖ ការផ្ទេរនេះត្រូវបានដាក់ជាជួរពីការតភ្ជាប់រហ័ស ហើយម៉ាស៊ីនមេរបស់វាមិនត្រូវបានរក្សាទុកទេ។ សូមចាប់ផ្តើមវាម្តងទៀតពីផ្ទាំងឯកសារ។",
-            "restoredRowsRefused": "ការផ្ទេរដែលមិនត្រូវបានស្តារ៖ {count}។ មិនដឹងថាពួកវាជារបស់ម៉ាស៊ីនមេ ឬគណនីណាទេ។ ការស្តារខ្លួនវាផ្ទាល់មិនបានផ្លាស់ប្តូរឯកសារណាមួយទេ ប៉ុន្តែការផ្ទេរដែលត្រូវបានផ្តាច់ពាក់កណ្តាលទីអាចបានបន្សល់ទុកឯកសារមិនពេញលេញ។ សូមពិនិត្យមើលមុនពេលចាប់ផ្តើមពួកវាម្តងទៀតពីផ្ទាំងឯកសារ។"
+            "restoredRowsRefused": "ការផ្ទេរដែលមិនត្រូវបានស្តារ៖ {count}។ មិនដឹងថាពួកវាជារបស់ម៉ាស៊ីនមេ ឬគណនីណាទេ។ ការស្តារខ្លួនវាផ្ទាល់មិនបានផ្លាស់ប្តូរឯកសារណាមួយទេ ប៉ុន្តែការផ្ទេរដែលត្រូវបានផ្តាច់ពាក់កណ្តាលទីអាចបានបន្សល់ទុកឯកសារមិនពេញលេញ។ សូមពិនិត្យមើលមុនពេលចាប់ផ្តើមពួកវាម្តងទៀតពីផ្ទាំងឯកសារ។",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "ការកំណត់",
@@ -2405,7 +2412,9 @@
             "cancel": "បោះបង់",
             "dialogLabel": "ការបញ្ជាក់ការសរសេរជាន់ពីលើ",
             "moreInQueue": "+{count} ក្នុងជួរ",
-            "unknownDate": "មិនស្គាល់"
+            "unknownDate": "មិនស្គាល់",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "ជួរ",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "បញ្ចូលគ្នា & សរសេរជាន់លើទាំងអស់",
             "mergeSkipIdentical": "បញ្ចូលគ្នា & រំលងដូចគ្នា",
             "mergeOverwriteNewer": "បញ្ចូលគ្នា & សរសេរជាន់លើប្រសិនបើថ្មីជាង",
-            "skipFolder": "រំលងថត"
+            "skipFolder": "រំលងថត",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "ឈើឆ្កាង",

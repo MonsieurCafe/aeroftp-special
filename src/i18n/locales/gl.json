@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "A aplicación desbloqueouse ou cambiouse de conta mentres se retomaban as transferencias. As restantes non se iniciaron. Retómaas de novo.",
             "resumeOpenServer": "Non iniciado: esta transferencia púxose na cola desde unha conexión rápida a {server}. Conéctese alí co mesmo inicio de sesión e despois retómea.",
             "resumeServerUnknown": "Non iniciado: esta transferencia púxose na cola desde unha conexión rápida e o seu servidor non se gardou. Iníciea de novo desde os paneis de ficheiros.",
-            "restoredRowsRefused": "Transferencias non restauradas: {count}. Non se sabe a que servidor ou conta pertencen. A restauración en si non modificou ningún ficheiro, pero unha transferencia interrompida puido deixar un incompleto: compróbao antes de inicialas de novo desde os paneis de ficheiros."
+            "restoredRowsRefused": "Transferencias non restauradas: {count}. Non se sabe a que servidor ou conta pertencen. A restauración en si non modificou ningún ficheiro, pero unha transferencia interrompida puido deixar un incompleto: compróbao antes de inicialas de novo desde os paneis de ficheiros.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Axustes",
@@ -2405,7 +2412,9 @@
             "cancel": "Cancelar",
             "dialogLabel": "Confirmación de sobrescritura",
             "moreInQueue": "+{count} na cola",
-            "unknownDate": "Descoñecido"
+            "unknownDate": "Descoñecido",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Queue",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Fusionar e sobrescribir todo",
             "mergeSkipIdentical": "Fusionar e omitir idénticos",
             "mergeOverwriteNewer": "Fusionar e sobrescribir se é máis novo",
-            "skipFolder": "Omitir cartafol"
+            "skipFolder": "Omitir cartafol",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Cruz",

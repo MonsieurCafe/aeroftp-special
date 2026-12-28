@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplikazioa desblokeatu edo kontua aldatu egin da transferentziak berrekiten ari ziren bitartean. Gainerakoak ez dira hasi. Berrekin itzazu berriro.",
             "resumeOpenServer": "Ez da hasi: transferentzia hau {server} zerbitzarirako konexio azkar batetik jarri zen ilaran. Konektatu bertara saio-hasiera berarekin, eta ondoren berrekin.",
             "resumeServerUnknown": "Ez da hasi: transferentzia hau konexio azkar batetik jarri zen ilaran eta bere zerbitzaria ez zen gorde. Hasi berriro fitxategi-paneletatik.",
-            "restoredRowsRefused": "Leheneratu gabeko transferentziak: {count}. Ez da ezagutzen zein zerbitzariri edo konturi dagozkion. Leheneratzeak berak ez du fitxategirik aldatu, baina baliteke etendako transferentzia batek osatu gabeko fitxategi bat utzi izana: egiaztatu fitxategi-paneletatik berriro hasi aurretik."
+            "restoredRowsRefused": "Leheneratu gabeko transferentziak: {count}. Ez da ezagutzen zein zerbitzariri edo konturi dagozkion. Leheneratzeak berak ez du fitxategirik aldatu, baina baliteke etendako transferentzia batek osatu gabeko fitxategi bat utzi izana: egiaztatu fitxategi-paneletatik berriro hasi aurretik.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Ezarpenak",
@@ -2405,7 +2412,9 @@
             "cancel": "Utzi",
             "dialogLabel": "Gainidazte-berrespena",
             "moreInQueue": "+{count} ilaran",
-            "unknownDate": "Ezezaguna"
+            "unknownDate": "Ezezaguna",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Ilara",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Batu eta gainidatzi fitxategi guztiak",
             "mergeSkipIdentical": "Batu eta saltatu berdinak direnak",
             "mergeOverwriteNewer": "Batu eta gainidatzi berriago bada",
-            "skipFolder": "Saltatu karpeta"
+            "skipFolder": "Saltatu karpeta",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Gurutzea",

@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Kol buvo tęsiami perdavimai, programa buvo atrakinta arba buvo perjungta paskyra. Likusieji nepradėti. Tęskite juos dar kartą.",
             "resumeOpenServer": "Nepradėta: šis perkėlimas buvo įtrauktas į eilę iš greito prisijungimo prie {server}. Prisijunkite ten tais pačiais prisijungimo duomenimis, tada tęskite.",
             "resumeServerUnknown": "Nepradėta: šis perkėlimas buvo įtrauktas į eilę iš greito prisijungimo, o jo serveris nebuvo išsaugotas. Pradėkite jį iš naujo iš failų skydelių.",
-            "restoredRowsRefused": "Neatkurti perdavimai: {count}. Nežinoma, kuriam serveriui ar paskyrai jie priklauso. Pats atkūrimas nepakeitė jokio failo, tačiau nutrūkęs perdavimas galėjo palikti nepilną failą: patikrinkite prieš pradėdami juos iš naujo iš failų skydelių."
+            "restoredRowsRefused": "Neatkurti perdavimai: {count}. Nežinoma, kuriam serveriui ar paskyrai jie priklauso. Pats atkūrimas nepakeitė jokio failo, tačiau nutrūkęs perdavimas galėjo palikti nepilną failą: patikrinkite prieš pradėdami juos iš naujo iš failų skydelių.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Nustatymai",
@@ -2405,7 +2412,9 @@
             "cancel": "Atšaukti",
             "dialogLabel": "Perrašymo patvirtinimas",
             "moreInQueue": "+{count} eilėje",
-            "unknownDate": "Nežinoma"
+            "unknownDate": "Nežinoma",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Eilė",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Sulieti ir perrašyti visus failus",
             "mergeSkipIdentical": "Sulieti ir praleisti identiškus failus",
             "mergeOverwriteNewer": "Sulieti ir perrašyti naujesnius",
-            "skipFolder": "Praleisti aplanką"
+            "skipFolder": "Praleisti aplanką",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Kryžius",

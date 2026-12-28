@@ -17,6 +17,7 @@ import { isTargetChangedRefusal } from '../targetChanged';
 import { isWindowsLocalPath, isSafeRemoteDownloadName, remoteDownloadTarget } from '../localPath';
 import { formatTransferErrorReason, redactCredentialParams } from '../transferErrorClassifier';
 import { pushPendingFileEntry, removePendingFileEntry } from '../../hooks/useTransferEvents';
+import { folderMergeActionToBackend } from '../queueConflictPolicy';
 
 
 // Run the actual App transfer closures with a mocked IPC boundary. This catches
@@ -133,6 +134,10 @@ export function fixture(options: { hold?: { holdFileCompletions: (ids: readonly 
     QueuedTargetChangedError: Error, isTargetChangedRefusal,
     joinRemotePath: (dir: string, name: string) => `${dir}/${name}`,
     settings: { autoStartTransfers: !options.staged }, fileExistsAction: options.policy || 'skip',
+    effectiveFileExistsActionRef: { current: options.policy || 'skip' },
+    pendingFolderActionRef: { current: null },
+    folderMergeActionToBackend,
+    checkFolderOverwrite: vi.fn(async () => ({ action: 'merge_overwrite' as const, applyToAll: false })),
     effectiveMaxConcurrentTransfers: 4, retryCount: 1, timeoutSeconds: 30,
     downloadSegments: 0, sftpDownloadPreset: 'balanced', supportsFtpTransferPresets: false,
     buildSftpDownloadPresetPayload: () => ({}), resolveFtpDownloadSegments: () => 0,

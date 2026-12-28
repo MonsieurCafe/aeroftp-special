@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Հավելվածն ապակողպվել է կամ հաշիվը փոխվել է փոխանցումները շարունակելու ընթացքում։ Մնացածները չեն մեկնարկել։ Կրկին շարունակեք դրանք։",
             "resumeOpenServer": "Չի սկսվել․ այս փոխանցումը հերթագրվել էր {server} սերվերին արագ միացումից։ Միացեք այնտեղ նույն մուտքի տվյալներով, ապա վերսկսեք այն։",
             "resumeServerUnknown": "Չի սկսվել․ այս փոխանցումը հերթագրվել էր արագ միացումից, և դրա սերվերը չի պահվել։ Կրկին սկսեք այն ֆայլերի վահանակներից։",
-            "restoredRowsRefused": "Չվերականգնված փոխանցումներ՝ {count}։ Հայտնի չէ, թե որ սերվերին կամ օգտահաշվին են դրանք պատկանում։ Վերականգնումն ինքնին ոչ մի ֆայլ չի փոփոխել, բայց ընդհատված փոխանցումը կարող է թերի ֆայլ թողած լինել․ ստուգեք դա, նախքան դրանք կրկին կսկսեք ֆայլերի վահանակներից։"
+            "restoredRowsRefused": "Չվերականգնված փոխանցումներ՝ {count}։ Հայտնի չէ, թե որ սերվերին կամ օգտահաշվին են դրանք պատկանում։ Վերականգնումն ինքնին ոչ մի ֆայլ չի փոփոխել, բայց ընդհատված փոխանցումը կարող է թերի ֆայլ թողած լինել․ ստուգեք դա, նախքան դրանք կրկին կսկսեք ֆայլերի վահանակներից։",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Կարգավորումներ",
@@ -2405,7 +2412,9 @@
             "cancel": "Չեղարկել",
             "dialogLabel": "Վերագրանցման հաստատում",
             "moreInQueue": "+{count} հերթում",
-            "unknownDate": "Անհայտ"
+            "unknownDate": "Անհայտ",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Հերթ",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Միաձուլել և վերագրանցել բոլոր ֆայլերը",
             "mergeSkipIdentical": "Միաձուլել և բաց թողնել նույնականները",
             "mergeOverwriteNewer": "Միաձուլել և վերագրանցել եթե ավելի նոր է",
-            "skipFolder": "Բաց թողնել պանակը"
+            "skipFolder": "Բաց թողնել պանակը",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Խաչ",

@@ -2631,7 +2631,8 @@
             "mergeOverwriteNewer": "Merge & Overwrite if newer",
             "mergeSkipIdentical": "Merge & Skip identical files",
             "skipFolder": "Skip folder",
-            "title": "Folder Already Exists"
+            "title": "Folder Already Exists",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "locking": {
             "lock": "Lock File",
@@ -2910,7 +2911,9 @@
             "title": "File Already Exists",
             "dialogLabel": "Overwrite Confirmation",
             "moreInQueue": "+{count} in queue",
-            "unknownDate": "Unknown"
+            "unknownDate": "Unknown",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "permissions": {
             "apply": "Apply",
@@ -4928,7 +4931,14 @@
             "failedCount": "{count} Failed",
             "queuedForAnotherServer": "Not started: this transfer was queued for another server or account. Switch back to its tab, then retry.",
             "queuedOverlayChanged": "Not started: the encrypted overlay this transfer was queued under is locked or no longer covers this folder. Unlock it on that server, then retry.",
-            "pasteFromAnotherServer": "Not pasted: these files were cut or copied on a server, account or encrypted overlay that is not active now. Switch back to its tab, then paste again."
+            "pasteFromAnotherServer": "Not pasted: these files were cut or copied on a server, account or encrypted overlay that is not active now. Switch back to its tab, then paste again.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "scanning": {
             "deleting": "Deleting",

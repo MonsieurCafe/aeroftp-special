@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Во время возобновления передач приложение было разблокировано или был переключён аккаунт. Оставшиеся не были запущены. Возобновите их снова.",
             "resumeOpenServer": "Не запущено: эта передача была поставлена в очередь из быстрого подключения к {server}. Подключитесь к нему с теми же учётными данными, затем возобновите её.",
             "resumeServerUnknown": "Не запущено: эта передача была поставлена в очередь из быстрого подключения, и её сервер не был сохранён. Запустите её заново из файловых панелей.",
-            "restoredRowsRefused": "Передачи, которые не были восстановлены: {count}. Неизвестно, к какому серверу или к какой учётной записи они относятся. Само восстановление не изменило ни одного файла, но прерванная передача могла оставить неполный файл: проверьте это, прежде чем запускать их заново из файловых панелей."
+            "restoredRowsRefused": "Передачи, которые не были восстановлены: {count}. Неизвестно, к какому серверу или к какой учётной записи они относятся. Само восстановление не изменило ни одного файла, но прерванная передача могла оставить неполный файл: проверьте это, прежде чем запускать их заново из файловых панелей.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Настройки",
@@ -2405,7 +2412,9 @@
             "cancel": "Отмена",
             "dialogLabel": "Подтверждение перезаписи",
             "moreInQueue": "+{count} в очереди",
-            "unknownDate": "Неизвестно"
+            "unknownDate": "Неизвестно",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Очередь",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Объединить и перезаписать все файлы",
             "mergeSkipIdentical": "Объединить и пропустить идентичные файлы",
             "mergeOverwriteNewer": "Объединить и перезаписать более новые",
-            "skipFolder": "Пропустить папку"
+            "skipFolder": "Пропустить папку",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Крест",

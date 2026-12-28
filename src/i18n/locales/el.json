@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Η εφαρμογή ξεκλειδώθηκε ή έγινε αλλαγή λογαριασμού κατά τη συνέχιση των μεταφορών. Οι υπόλοιπες δεν ξεκίνησαν. Συνεχίστε τις ξανά.",
             "resumeOpenServer": "Δεν ξεκίνησε: αυτή η μεταφορά μπήκε στην ουρά από γρήγορη σύνδεση στον {server}. Συνδεθείτε εκεί με τα ίδια στοιχεία σύνδεσης και μετά συνεχίστε την.",
             "resumeServerUnknown": "Δεν ξεκίνησε: αυτή η μεταφορά μπήκε στην ουρά από γρήγορη σύνδεση και ο διακομιστής της δεν αποθηκεύτηκε. Ξεκινήστε την ξανά από τα πλαίσια αρχείων.",
-            "restoredRowsRefused": "Μεταφορές που δεν επαναφέρθηκαν: {count}. Δεν είναι γνωστό σε ποιον διακομιστή ή λογαριασμό ανήκουν. Η ίδια η επαναφορά δεν άλλαξε κανένα αρχείο, αλλά μια μεταφορά που διακόπηκε μπορεί να άφησε κάποιο ημιτελές: ελέγξτε το πριν τις ξεκινήσετε ξανά από τα πλαίσια αρχείων."
+            "restoredRowsRefused": "Μεταφορές που δεν επαναφέρθηκαν: {count}. Δεν είναι γνωστό σε ποιον διακομιστή ή λογαριασμό ανήκουν. Η ίδια η επαναφορά δεν άλλαξε κανένα αρχείο, αλλά μια μεταφορά που διακόπηκε μπορεί να άφησε κάποιο ημιτελές: ελέγξτε το πριν τις ξεκινήσετε ξανά από τα πλαίσια αρχείων.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Ρυθμίσεις",
@@ -2405,7 +2412,9 @@
             "cancel": "Ακύρωση",
             "dialogLabel": "Επιβεβαίωση αντικατάστασης",
             "moreInQueue": "+{count} στην ουρά",
-            "unknownDate": "Άγνωστο"
+            "unknownDate": "Άγνωστο",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Ουρά",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Συγχώνευση & Αντικατάσταση όλων των αρχείων",
             "mergeSkipIdentical": "Συγχώνευση & Παράλειψη πανομοιότυπων αρχείων",
             "mergeOverwriteNewer": "Συγχώνευση & Αντικατάσταση αν νεότερα",
-            "skipFolder": "Παράλειψη φακέλου"
+            "skipFolder": "Παράλειψη φακέλου",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Σταυρός",

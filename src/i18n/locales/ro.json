@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplicația a fost deblocată sau contul a fost schimbat în timp ce transferurile erau reluate. Cele rămase nu au fost pornite. Reluați-le din nou.",
             "resumeOpenServer": "Nu a început: acest transfer a fost pus în coadă dintr-o conectare rapidă la {server}. Conectați-vă acolo cu aceleași date de autentificare, apoi reluați-l.",
             "resumeServerUnknown": "Nu a început: acest transfer a fost pus în coadă dintr-o conectare rapidă, iar serverul său nu a fost salvat. Porniți-l din nou din panourile de fișiere.",
-            "restoredRowsRefused": "Transferuri nerestaurate: {count}. Nu se știe cărui server sau cont îi aparțin. Restaurarea în sine nu a modificat niciun fișier, dar un transfer întrerupt poate să fi lăsat unul incomplet: verificați înainte de a le porni din nou din panourile de fișiere."
+            "restoredRowsRefused": "Transferuri nerestaurate: {count}. Nu se știe cărui server sau cont îi aparțin. Restaurarea în sine nu a modificat niciun fișier, dar un transfer întrerupt poate să fi lăsat unul incomplet: verificați înainte de a le porni din nou din panourile de fișiere.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Setări",
@@ -2405,7 +2412,9 @@
             "cancel": "Anulați",
             "dialogLabel": "Confirmare suprascriere",
             "moreInQueue": "+{count} în coadă",
-            "unknownDate": "Necunoscut"
+            "unknownDate": "Necunoscut",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Coadă",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Uniți și suprascrieți toate fișierele",
             "mergeSkipIdentical": "Uniți și omiteți fișierele identice",
             "mergeOverwriteNewer": "Uniți și suprascrieți dacă sunt mai noi",
-            "skipFolder": "Omiteți dosarul"
+            "skipFolder": "Omiteți dosarul",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Cruce",

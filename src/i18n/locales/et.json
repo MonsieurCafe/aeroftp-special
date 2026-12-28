@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Rakendus avati lukust või kontot vahetati edastuste jätkamise ajal. Ülejäänuid ei alustatud. Jätkake neid uuesti.",
             "resumeOpenServer": "Pole alustatud: see ülekanne pandi järjekorda kiirühendusest serveriga {server}. Ühenduge sinna sama sisselogimisega ja seejärel jätkake seda.",
             "resumeServerUnknown": "Pole alustatud: see ülekanne pandi järjekorda kiirühendusest ja selle serverit ei salvestatud. Alustage seda uuesti failipaneelidelt.",
-            "restoredRowsRefused": "Taastamata edastused: {count}. Pole teada, millisele serverile või kontole need kuuluvad. Taastamine ise ei muutnud ühtegi faili, kuid katkenud edastus võis jätta maha pooliku faili: kontrollige seda, enne kui alustate neid uuesti failipaneelidelt."
+            "restoredRowsRefused": "Taastamata edastused: {count}. Pole teada, millisele serverile või kontole need kuuluvad. Taastamine ise ei muutnud ühtegi faili, kuid katkenud edastus võis jätta maha pooliku faili: kontrollige seda, enne kui alustate neid uuesti failipaneelidelt.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Seaded",
@@ -2405,7 +2412,9 @@
             "cancel": "Tühista",
             "dialogLabel": "Ülekirjutamise kinnitus",
             "moreInQueue": "+{count} järjekorras",
-            "unknownDate": "Tundmatu"
+            "unknownDate": "Tundmatu",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Järjekord",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Ühenda ja kirjuta kõik failid üle",
             "mergeSkipIdentical": "Ühenda ja jäta identsed failid vahele",
             "mergeOverwriteNewer": "Ühenda ja kirjuta üle uuemad",
-            "skipFolder": "Jäta kaust vahele"
+            "skipFolder": "Jäta kaust vahele",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Rist",

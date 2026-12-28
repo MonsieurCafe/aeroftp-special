@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplikasi telah dibuka kuncinya atau akaun telah ditukar semasa pemindahan sedang disambung semula. Pemindahan yang selebihnya tidak dimulakan. Sambung semula sekali lagi.",
             "resumeOpenServer": "Tidak dimulakan: pemindahan ini diberi baris gilir daripada sambungan pantas ke {server}. Sambung ke sana dengan log masuk yang sama, kemudian sambung semula.",
             "resumeServerUnknown": "Tidak dimulakan: pemindahan ini diberi baris gilir daripada sambungan pantas dan pelayannya tidak disimpan. Mulakan semula daripada panel fail.",
-            "restoredRowsRefused": "Pemindahan yang tidak dipulihkan: {count}. Tidak diketahui pemindahan ini milik pelayan atau akaun mana. Pemulihan itu sendiri tidak mengubah sebarang fail, tetapi pemindahan yang terganggu mungkin telah meninggalkan fail yang tidak lengkap: semak dahulu sebelum memulakannya semula daripada panel fail."
+            "restoredRowsRefused": "Pemindahan yang tidak dipulihkan: {count}. Tidak diketahui pemindahan ini milik pelayan atau akaun mana. Pemulihan itu sendiri tidak mengubah sebarang fail, tetapi pemindahan yang terganggu mungkin telah meninggalkan fail yang tidak lengkap: semak dahulu sebelum memulakannya semula daripada panel fail.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Tetapan",
@@ -2405,7 +2412,9 @@
             "cancel": "Batal",
             "dialogLabel": "Pengesahan tulis ganti",
             "moreInQueue": "+{count} dalam baris gilir",
-            "unknownDate": "Tidak diketahui"
+            "unknownDate": "Tidak diketahui",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Barisan",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Gabung & Tulis ganti semua fail",
             "mergeSkipIdentical": "Gabung & Langkau fail yang sama",
             "mergeOverwriteNewer": "Gabung & Tulis ganti jika lebih baharu",
-            "skipFolder": "Langkau folder"
+            "skipFolder": "Langkau folder",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Silang",

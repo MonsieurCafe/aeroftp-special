@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "L'aplicació s'ha desbloquejat o s'ha canviat de compte mentre es reprenien les transferències. Les restants no s'han iniciat. Torni a reprendre-les.",
             "resumeOpenServer": "No iniciat: aquesta transferència es va posar a la cua des d'una connexió ràpida a {server}. Connecti-s'hi amb el mateix inici de sessió i després reprengui-la.",
             "resumeServerUnknown": "No iniciat: aquesta transferència es va posar a la cua des d'una connexió ràpida i el seu servidor no es va desar. Torni a iniciar-la des dels panells de fitxers.",
-            "restoredRowsRefused": "Transferències no restaurades: {count}. No se sap a quin servidor o compte pertanyen. La restauració en si no ha modificat cap fitxer, però una transferència interrompuda pot haver-ne deixat un d'incomplet: comprovi-ho abans de tornar a iniciar-les des dels panells de fitxers."
+            "restoredRowsRefused": "Transferències no restaurades: {count}. No se sap a quin servidor o compte pertanyen. La restauració en si no ha modificat cap fitxer, però una transferència interrompuda pot haver-ne deixat un d'incomplet: comprovi-ho abans de tornar a iniciar-les des dels panells de fitxers.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Configuració",
@@ -2405,7 +2412,9 @@
             "cancel": "Cancel·la",
             "dialogLabel": "Confirmació de sobreescriptura",
             "moreInQueue": "+{count} a la cua",
-            "unknownDate": "Desconegut"
+            "unknownDate": "Desconegut",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Cua",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Fusionar i sobreescriure tots els fitxers",
             "mergeSkipIdentical": "Fusionar i ometre fitxers idèntics",
             "mergeOverwriteNewer": "Fusionar i sobreescriure si és més nou",
-            "skipFolder": "Ometre carpeta"
+            "skipFolder": "Ometre carpeta",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Creu",

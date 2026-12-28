@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "La aplicación se desbloqueó o se cambió de cuenta mientras se reanudaban las transferencias. Las restantes no se iniciaron. Reanúdalas de nuevo.",
             "resumeOpenServer": "No iniciado: esta transferencia se puso en cola desde una conexión rápida a {server}. Conéctate allí con el mismo inicio de sesión y luego reanúdala.",
             "resumeServerUnknown": "No iniciado: esta transferencia se puso en cola desde una conexión rápida y su servidor no se guardó. Iníciala de nuevo desde los paneles de archivos.",
-            "restoredRowsRefused": "Transferencias no restauradas: {count}. No se sabe a qué servidor o cuenta pertenecen. La restauración en sí no ha modificado ningún archivo, pero una transferencia interrumpida puede haber dejado uno incompleto: compruébalo antes de iniciarlas de nuevo desde los paneles de archivos."
+            "restoredRowsRefused": "Transferencias no restauradas: {count}. No se sabe a qué servidor o cuenta pertenecen. La restauración en sí no ha modificado ningún archivo, pero una transferencia interrumpida puede haber dejado uno incompleto: compruébalo antes de iniciarlas de nuevo desde los paneles de archivos.",
+            "conflictPolicyTitle": "Gestión de conflictos",
+            "conflictPolicyDefault": "Predeterminado (ajustes)",
+            "conflictPolicyAsk": "Preguntar siempre",
+            "conflictPolicySkip": "Omitir siempre",
+            "conflictPolicyOverwrite": "Sobrescribir siempre",
+            "conflictPolicyMergeSkip": "Combinar siempre y omitir archivos idénticos",
+            "conflictPolicyMergeNewer": "Combinar siempre y sobrescribir si es más reciente"
         },
         "settings": {
             "title": "Configuración",
@@ -2405,7 +2412,9 @@
             "cancel": "Cancelar",
             "dialogLabel": "Confirmación de sobrescritura",
             "moreInQueue": "+{count} en cola",
-            "unknownDate": "Desconocido"
+            "unknownDate": "Desconocido",
+            "alwaysOverwrite": "Sobrescribir siempre",
+            "alwaysSkip": "Omitir siempre"
         },
         "statusbar": {
             "queue": "Cola",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Fusionar y sobrescribir todos los archivos",
             "mergeSkipIdentical": "Fusionar y omitir archivos idénticos",
             "mergeOverwriteNewer": "Fusionar y sobrescribir si es más reciente",
-            "skipFolder": "Omitir carpeta"
+            "skipFolder": "Omitir carpeta",
+            "applyToAllFolders": "Hacer lo mismo con las demás carpetas"
         },
         "appearance": {
             "patternCross": "Cruz",

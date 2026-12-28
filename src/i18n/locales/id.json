@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplikasi dibuka kuncinya atau akun diganti saat transfer sedang dilanjutkan. Transfer yang tersisa tidak dimulai. Lanjutkan lagi.",
             "resumeOpenServer": "Tidak dimulai: transfer ini diantrekan dari hubungan cepat ke {server}. Hubungkan ke sana dengan login yang sama, lalu lanjutkan.",
             "resumeServerUnknown": "Tidak dimulai: transfer ini diantrekan dari hubungan cepat dan servernya tidak disimpan. Mulai lagi dari panel file.",
-            "restoredRowsRefused": "Transfer yang tidak dipulihkan: {count}. Tidak diketahui transfer ini milik server atau akun mana. Pemulihan itu sendiri tidak mengubah file apa pun, tetapi transfer yang terputus mungkin meninggalkan file yang tidak lengkap: periksa dahulu sebelum memulainya lagi dari panel file."
+            "restoredRowsRefused": "Transfer yang tidak dipulihkan: {count}. Tidak diketahui transfer ini milik server atau akun mana. Pemulihan itu sendiri tidak mengubah file apa pun, tetapi transfer yang terputus mungkin meninggalkan file yang tidak lengkap: periksa dahulu sebelum memulainya lagi dari panel file.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Pengaturan",
@@ -2405,7 +2412,9 @@
             "cancel": "Batal",
             "dialogLabel": "Konfirmasi penimpaan",
             "moreInQueue": "+{count} dalam antrean",
-            "unknownDate": "Tidak diketahui"
+            "unknownDate": "Tidak diketahui",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Antrian",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Gabungkan dan timpa semua file",
             "mergeSkipIdentical": "Gabungkan dan lewati file identik",
             "mergeOverwriteNewer": "Gabungkan dan timpa jika lebih baru",
-            "skipFolder": "Lewati folder"
+            "skipFolder": "Lewati folder",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Salib",

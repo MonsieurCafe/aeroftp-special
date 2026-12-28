@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "แอปถูกปลดล็อกหรือมีการสลับบัญชีขณะกำลังดำเนินการถ่ายโอนต่อ รายการที่เหลือยังไม่เริ่ม โปรดดำเนินการต่ออีกครั้ง",
             "resumeOpenServer": "ยังไม่เริ่ม: การถ่ายโอนนี้ถูกเข้าคิวจากการเชื่อมต่อด่วนไปยัง {server} เชื่อมต่อที่นั่นด้วยการเข้าสู่ระบบเดียวกัน แล้วจึงดำเนินการต่อ",
             "resumeServerUnknown": "ยังไม่เริ่ม: การถ่ายโอนนี้ถูกเข้าคิวจากการเชื่อมต่อด่วน และไม่ได้บันทึกเซิร์ฟเวอร์ไว้ โปรดเริ่มใหม่จากแผงไฟล์",
-            "restoredRowsRefused": "การถ่ายโอนที่ไม่ได้กู้คืน: {count} ไม่ทราบว่ารายการเหล่านั้นเป็นของเซิร์ฟเวอร์หรือบัญชีใด การกู้คืนเองไม่ได้เปลี่ยนแปลงไฟล์ใด แต่การถ่ายโอนที่ถูกขัดจังหวะอาจทิ้งไฟล์ที่ไม่สมบูรณ์ไว้ โปรดตรวจสอบก่อนเริ่มใหม่จากแผงไฟล์"
+            "restoredRowsRefused": "การถ่ายโอนที่ไม่ได้กู้คืน: {count} ไม่ทราบว่ารายการเหล่านั้นเป็นของเซิร์ฟเวอร์หรือบัญชีใด การกู้คืนเองไม่ได้เปลี่ยนแปลงไฟล์ใด แต่การถ่ายโอนที่ถูกขัดจังหวะอาจทิ้งไฟล์ที่ไม่สมบูรณ์ไว้ โปรดตรวจสอบก่อนเริ่มใหม่จากแผงไฟล์",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "การตั้งค่า",
@@ -2405,7 +2412,9 @@
             "cancel": "ยกเลิก",
             "dialogLabel": "ยืนยันการเขียนทับ",
             "moreInQueue": "+{count} ในคิว",
-            "unknownDate": "ไม่ทราบ"
+            "unknownDate": "ไม่ทราบ",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "คิว",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "รวมและเขียนทับไฟล์ทั้งหมด",
             "mergeSkipIdentical": "รวมและข้ามไฟล์ที่เหมือนกัน",
             "mergeOverwriteNewer": "รวมและเขียนทับถ้าใหม่กว่า",
-            "skipFolder": "ข้ามโฟลเดอร์"
+            "skipFolder": "ข้ามโฟลเดอร์",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "กากบาท",

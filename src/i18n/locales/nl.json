@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "De app werd ontgrendeld of er werd van account gewisseld terwijl overdrachten werden hervat. De resterende zijn niet gestart. Hervat ze opnieuw.",
             "resumeOpenServer": "Niet gestart: deze overdracht is in de wachtrij gezet vanuit een snelle verbinding met {server}. Maak daar verbinding met dezelfde aanmelding en hervat de overdracht daarna.",
             "resumeServerUnknown": "Niet gestart: deze overdracht is in de wachtrij gezet vanuit een snelle verbinding en de server ervan is niet opgeslagen. Start de overdracht opnieuw vanuit de bestandspanelen.",
-            "restoredRowsRefused": "Overdrachten die niet zijn hersteld: {count}. Het is niet bekend bij welke server of welk account ze horen. Het herstel zelf heeft geen bestand gewijzigd, maar een onderbroken overdracht kan een onvolledig bestand hebben achtergelaten: controleer dit voordat u ze opnieuw start vanuit de bestandspanelen."
+            "restoredRowsRefused": "Overdrachten die niet zijn hersteld: {count}. Het is niet bekend bij welke server of welk account ze horen. Het herstel zelf heeft geen bestand gewijzigd, maar een onderbroken overdracht kan een onvolledig bestand hebben achtergelaten: controleer dit voordat u ze opnieuw start vanuit de bestandspanelen.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Instellingen",
@@ -2405,7 +2412,9 @@
             "cancel": "Annuleren",
             "dialogLabel": "Overschrijven bevestigen",
             "moreInQueue": "+{count} in wachtrij",
-            "unknownDate": "Onbekend"
+            "unknownDate": "Onbekend",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Wachtrij",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Samenvoegen en alle bestanden overschrijven",
             "mergeSkipIdentical": "Samenvoegen en identieke bestanden overslaan",
             "mergeOverwriteNewer": "Samenvoegen en overschrijven indien nieuwer",
-            "skipFolder": "Map overslaan"
+            "skipFolder": "Map overslaan",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Kruis",

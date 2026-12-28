@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "転送の再開中に、アプリのロックが解除されたか、アカウントが切り替えられました。残りの転送は開始されませんでした。もう一度再開してください。",
             "resumeOpenServer": "開始されませんでした: この転送は {server} へのクイック接続からキューに入れられました。同じログイン情報でそこに接続してから、再開してください。",
             "resumeServerUnknown": "開始されませんでした: この転送はクイック接続からキューに入れられ、そのサーバーは保存されていません。ファイルパネルからもう一度開始してください。",
-            "restoredRowsRefused": "復元されなかった転送: {count}。どのサーバーまたはアカウントのものかは不明です。復元処理自体はファイルを変更していませんが、中断された転送によって不完全なファイルが残っている可能性があります。ファイルパネルからもう一度開始する前に確認してください。"
+            "restoredRowsRefused": "復元されなかった転送: {count}。どのサーバーまたはアカウントのものかは不明です。復元処理自体はファイルを変更していませんが、中断された転送によって不完全なファイルが残っている可能性があります。ファイルパネルからもう一度開始する前に確認してください。",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "設定",
@@ -2405,7 +2412,9 @@
             "cancel": "キャンセル",
             "dialogLabel": "上書きの確認",
             "moreInQueue": "キューに +{count}",
-            "unknownDate": "不明"
+            "unknownDate": "不明",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "キュー",
@@ -3920,7 +3929,8 @@
             "mergeOverwrite": "マージしてすべて上書き",
             "mergeSkipIdentical": "マージして同一ファイルをスキップ",
             "mergeOverwriteNewer": "マージして新しいものだけ上書き",
-            "skipFolder": "フォルダをスキップ"
+            "skipFolder": "フォルダをスキップ",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "クロス",

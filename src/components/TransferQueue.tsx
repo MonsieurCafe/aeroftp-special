@@ -4,7 +4,8 @@
 import { TID } from '../utils/testIds';
 import * as React from 'react';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Upload, Download, Check, X, Clock, Loader2, Folder, RotateCcw, Trash2, Copy, Square, ChevronDown, Zap, AlertTriangle, Play, Minus, Plus } from 'lucide-react';
+import { Upload, Download, Check, X, Clock, Loader2, Folder, RotateCcw, Trash2, Copy, Square, ChevronDown, Zap, AlertTriangle, Play, Minus, Plus, FileQuestion } from 'lucide-react';
+import type { QueueConflictPolicy } from '../utils/queueConflictPolicy';
 import { formatBytes, formatClock, formatSpeed } from '../utils/formatters';
 import { useLiveSpeed } from '../utils/liveSpeed';
 import { useTranslation } from '../i18n';
@@ -111,6 +112,9 @@ interface TransferQueueProps {
      */
     onResumeRestored?: () => void;
     onDiscardRestored?: () => void;
+    /** Session-only conflict policy override for queue execution. */
+    conflictPolicy?: QueueConflictPolicy;
+    onConflictPolicyChange?: (policy: QueueConflictPolicy) => void;
 }
 
 const StatusIcon: React.FC<{ status: TransferStatus }> = ({ status }) => {
@@ -221,6 +225,133 @@ const QueueContextMenu: React.FC<QueueContextMenuProps> = ({ x, y, item, onRetry
                 menuItem(<Trash2 size={12} />, t('transfer.remove'), () => onRemove(item.id), 'text-gray-700 dark:text-gray-300 hover:bg-red-100 dark:hover:bg-red-900/40 hover:text-red-600 dark:hover:text-red-300')
             )}
         </div>
+    );
+};
+
+// ============ Conflict Policy Dropdown Menu ============
+interface ConflictPolicyDropdownProps {
+    policy: QueueConflictPolicy;
+    onChange: (policy: QueueConflictPolicy) => void;
+}
+
+const CONFLICT_POLICY_OPTIONS: ReadonlyArray<{ value: QueueConflictPolicy; labelKey: string }> = [
+    { value: 'default', labelKey: 'transfer.conflictPolicyDefault' },
+    { value: 'ask', labelKey: 'transfer.conflictPolicyAsk' },
+    { value: 'skip', labelKey: 'transfer.conflictPolicySkip' },
+    { value: 'overwrite', labelKey: 'transfer.conflictPolicyOverwrite' },
+    { value: 'merge_skip', labelKey: 'transfer.conflictPolicyMergeSkip' },
+    { value: 'merge_newer', labelKey: 'transfer.conflictPolicyMergeNewer' },
+];
+
+const ConflictPolicyDropdown: React.FC<ConflictPolicyDropdownProps> = ({ policy, onChange }) => {
+    const t = useTranslation();
+    const [isOpen, setIsOpen] = useState(false);
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
+    const [pos, setPos] = useState<{ top?: number; bottom?: number; right: number }>({ right: 0 });
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleClick = (e: MouseEvent) => {
+            if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node) &&
+                buttonRef.current && !buttonRef.current.contains(e.target as Node)) {
+                setIsOpen(false);
+            }
+        };
+        const handleKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setIsOpen(false);
+        };
+        document.addEventListener('mousedown', handleClick);
+        document.addEventListener('keydown', handleKey);
+        return () => {
+            document.removeEventListener('mousedown', handleClick);
+            document.removeEventListener('keydown', handleKey);
+        };
+    }, [isOpen]);
+
+    const handleToggle = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (!isOpen && buttonRef.current) {
+            const rect = buttonRef.current.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const right = Math.max(8, window.innerWidth - rect.right);
+            if (spaceBelow < 230) {
+                setPos({ bottom: window.innerHeight - rect.top + 4, right });
+            } else {
+                setPos({ top: rect.bottom + 4, right });
+            }
+        }
+        setIsOpen(v => !v);
+    };
+
+    const currentOption = CONFLICT_POLICY_OPTIONS.find(o => o.value === policy) ?? CONFLICT_POLICY_OPTIONS[0];
+    const isOverridden = policy !== 'default';
+    const tooltip = `${t('transfer.conflictPolicyTitle')}: ${t(currentOption.labelKey)}`;
+
+    return (
+        <>
+            <button
+                ref={buttonRef}
+                data-testid="queue-conflict-policy-button"
+                onClick={handleToggle}
+                className={`p-1 rounded transition-colors flex items-center gap-0.5 ${
+                    isOverridden
+                        ? 'text-amber-500 dark:text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
+                        : 'text-gray-500 dark:text-gray-400 hover:text-amber-500 dark:hover:text-amber-400 hover:bg-gray-200 dark:hover:bg-gray-700'
+                }`}
+                title={tooltip}
+                aria-label={tooltip}
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+            >
+                <FileQuestion size={13} />
+                <ChevronDown size={10} />
+            </button>
+            {isOpen && (
+                <div
+                    ref={dropdownRef}
+                    data-testid="queue-conflict-policy-menu"
+                    role="menu"
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-xl py-1 min-w-[270px] max-w-[340px] z-[200] font-sans"
+                    style={{
+                        ...(pos.top !== undefined ? { top: pos.top } : {}),
+                        ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+                        right: pos.right,
+                    }}
+                >
+                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700 mb-1">
+                        {t('transfer.conflictPolicyTitle')}
+                    </div>
+                    {CONFLICT_POLICY_OPTIONS.map((opt) => {
+                        const selected = opt.value === policy;
+                        return (
+                            <button
+                                key={opt.value}
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                data-testid={`queue-conflict-policy-option-${opt.value}`}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onChange(opt.value);
+                                    setIsOpen(false);
+                                }}
+                                className={`flex items-center gap-2 w-full px-3 py-1.5 text-xs text-left transition-colors ${
+                                    selected
+                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 font-medium'
+                                        : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                                }`}
+                            >
+                                <span className="w-3.5 shrink-0 flex items-center justify-center">
+                                    {selected && <Check size={12} />}
+                                </span>
+                                <span className="leading-snug">{t(opt.labelKey)}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </>
     );
 };
 
@@ -500,6 +631,8 @@ export const TransferQueue: React.FC<TransferQueueProps> = ({
     activeBatchSnapshot,
     onResumeRestored,
     onDiscardRestored,
+    conflictPolicy = 'default',
+    onConflictPolicyChange,
 }) => {
     const t = useTranslation();
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -643,6 +776,12 @@ export const TransferQueue: React.FC<TransferQueueProps> = ({
                                 >
                                     <Play size={13} />
                                 </button>
+                            )}
+                            {onConflictPolicyChange && (
+                                <ConflictPolicyDropdown
+                                    policy={conflictPolicy}
+                                    onChange={onConflictPolicyChange}
+                                />
                             )}
                             {onClearCompleted && (
                                 <button

@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "স্থানান্তরগুলি পুনরায় শুরু করার সময় অ্যাপটি আনলক করা হয়েছিল বা অ্যাকাউন্ট পরিবর্তন করা হয়েছিল। বাকিগুলি শুরু হয়নি। সেগুলি আবার পুনরায় শুরু করুন।",
             "resumeOpenServer": "শুরু হয়নি: এই ট্রান্সফারটি {server}-এ একটি দ্রুত সংযোগ থেকে সারিতে ছিল। একই লগইন দিয়ে সেখানে সংযোগ করুন, তারপর এটি পুনরায় শুরু করুন।",
             "resumeServerUnknown": "শুরু হয়নি: এই ট্রান্সফারটি একটি দ্রুত সংযোগ থেকে সারিতে ছিল এবং এর সার্ভার সংরক্ষণ করা হয়নি। ফাইল প্যানেল থেকে এটি আবার শুরু করুন।",
-            "restoredRowsRefused": "যেসব স্থানান্তর পুনরুদ্ধার করা হয়নি: {count}। সেগুলি কোন সার্ভার বা অ্যাকাউন্টের, তা অজানা। পুনরুদ্ধার নিজে কোনো ফাইল পরিবর্তন করেনি, তবে মাঝপথে থেমে যাওয়া কোনো স্থানান্তর একটি অসম্পূর্ণ ফাইল রেখে গিয়ে থাকতে পারে: ফাইল প্যানেল থেকে সেগুলি আবার শুরু করার আগে যাচাই করে নিন।"
+            "restoredRowsRefused": "যেসব স্থানান্তর পুনরুদ্ধার করা হয়নি: {count}। সেগুলি কোন সার্ভার বা অ্যাকাউন্টের, তা অজানা। পুনরুদ্ধার নিজে কোনো ফাইল পরিবর্তন করেনি, তবে মাঝপথে থেমে যাওয়া কোনো স্থানান্তর একটি অসম্পূর্ণ ফাইল রেখে গিয়ে থাকতে পারে: ফাইল প্যানেল থেকে সেগুলি আবার শুরু করার আগে যাচাই করে নিন।",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "সেটিংস",
@@ -2405,7 +2412,9 @@
             "cancel": "বাতিল",
             "dialogLabel": "ওভাররাইট নিশ্চিতকরণ",
             "moreInQueue": "সারিতে +{count}",
-            "unknownDate": "অজানা"
+            "unknownDate": "অজানা",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "কিউ",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "মার্জ করুন এবং সব ওভাররাইট করুন",
             "mergeSkipIdentical": "মার্জ করুন এবং অভিন্ন এড়িয়ে যান",
             "mergeOverwriteNewer": "মার্জ করুন এবং নতুন হলে ওভাররাইট করুন",
-            "skipFolder": "ফোল্ডার এড়িয়ে যান"
+            "skipFolder": "ফোল্ডার এড়িয়ে যান",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "ক্রস",

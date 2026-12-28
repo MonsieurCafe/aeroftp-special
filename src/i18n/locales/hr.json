@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplikacija je otključana ili je račun promijenjen dok su se prijenosi nastavljali. Preostali nisu pokrenuti. Ponovno ih nastavite.",
             "resumeOpenServer": "Nije pokrenuto: ovaj prijenos stavljen je u red iz brzog povezivanja s {server}. Povežite se ondje s istom prijavom, zatim ga nastavite.",
             "resumeServerUnknown": "Nije pokrenuto: ovaj prijenos stavljen je u red iz brzog povezivanja, a njegov poslužitelj nije spremljen. Pokrenite ga ponovno iz panela datoteka.",
-            "restoredRowsRefused": "Prijenosi koji nisu vraćeni: {count}. Nije poznato kojem poslužitelju ili korisničkom računu pripadaju. Samo vraćanje nije promijenilo nijednu datoteku, ali prekinuti prijenos možda je ostavio nepotpunu datoteku: provjerite prije nego što ih ponovno pokrenete iz panela datoteka."
+            "restoredRowsRefused": "Prijenosi koji nisu vraćeni: {count}. Nije poznato kojem poslužitelju ili korisničkom računu pripadaju. Samo vraćanje nije promijenilo nijednu datoteku, ali prekinuti prijenos možda je ostavio nepotpunu datoteku: provjerite prije nego što ih ponovno pokrenete iz panela datoteka.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Postavke",
@@ -2405,7 +2412,9 @@
             "cancel": "Odustani",
             "dialogLabel": "Potvrda prepisivanja",
             "moreInQueue": "+{count} u redu čekanja",
-            "unknownDate": "Nepoznato"
+            "unknownDate": "Nepoznato",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Red",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Spoji i prepiši sve datoteke",
             "mergeSkipIdentical": "Spoji i preskoči identične datoteke",
             "mergeOverwriteNewer": "Spoji i prepiši ako je novije",
-            "skipFolder": "Preskoči mapu"
+            "skipFolder": "Preskoči mapu",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Križ",

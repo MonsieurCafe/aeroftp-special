@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "L'application a été déverrouillée ou le compte a été changé pendant la reprise des transferts. Les transferts restants n'ont pas démarré. Reprenez-les à nouveau.",
             "resumeOpenServer": "Non démarré : ce transfert a été mis en file d'attente depuis une connexion rapide à {server}. Connectez-vous à ce serveur avec le même identifiant, puis reprenez-le.",
             "resumeServerUnknown": "Non démarré : ce transfert a été mis en file d'attente depuis une connexion rapide et son serveur n'a pas été enregistré. Relancez-le depuis les panneaux de fichiers.",
-            "restoredRowsRefused": "Transferts non restaurés : {count}. On ne sait pas à quel serveur ou compte ils appartiennent. La restauration elle-même n'a modifié aucun fichier, mais un transfert interrompu a pu en laisser un incomplet : vérifiez avant de les relancer depuis les panneaux de fichiers."
+            "restoredRowsRefused": "Transferts non restaurés : {count}. On ne sait pas à quel serveur ou compte ils appartiennent. La restauration elle-même n'a modifié aucun fichier, mais un transfert interrompu a pu en laisser un incomplet : vérifiez avant de les relancer depuis les panneaux de fichiers.",
+            "conflictPolicyTitle": "Action en cas de conflit",
+            "conflictPolicyDefault": "Par défaut (réglage des paramètres)",
+            "conflictPolicyAsk": "Toujours demander",
+            "conflictPolicySkip": "Toujours ignorer",
+            "conflictPolicyOverwrite": "Toujours écraser",
+            "conflictPolicyMergeSkip": "Toujours fusionner et ignorer les fichiers identiques",
+            "conflictPolicyMergeNewer": "Toujours fusionner et écraser si plus récent"
         },
         "settings": {
             "title": "Paramètres",
@@ -2405,7 +2412,9 @@
             "cancel": "Annuler",
             "dialogLabel": "Confirmation d'écrasement",
             "moreInQueue": "+{count} en file d'attente",
-            "unknownDate": "Inconnu"
+            "unknownDate": "Inconnu",
+            "alwaysOverwrite": "Toujours écraser",
+            "alwaysSkip": "Toujours ignorer"
         },
         "statusbar": {
             "queue": "File d'attente",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Fusionner et écraser tous les fichiers",
             "mergeSkipIdentical": "Fusionner et ignorer les fichiers identiques",
             "mergeOverwriteNewer": "Fusionner et écraser si plus récent",
-            "skipFolder": "Ignorer le dossier"
+            "skipFolder": "Ignorer le dossier",
+            "applyToAllFolders": "Faire la même chose pour les autres dossiers"
         },
         "appearance": {
             "patternCross": "Croix",

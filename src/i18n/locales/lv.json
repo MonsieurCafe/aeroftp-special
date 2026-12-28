@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Lietotne tika atbloķēta vai konts tika pārslēgts, kamēr tika atsāktas pārsūtīšanas. Atlikušās netika sāktas. Atsāciet tās vēlreiz.",
             "resumeOpenServer": "Nav sākts: šī pārsūtīšana tika ievietota rindā no ātrā savienojuma ar {server}. Izveidojiet savienojumu ar to, izmantojot to pašu pieteikšanos, un pēc tam turpiniet.",
             "resumeServerUnknown": "Nav sākts: šī pārsūtīšana tika ievietota rindā no ātrā savienojuma, un tās serveris netika saglabāts. Sāciet to vēlreiz no failu paneļiem.",
-            "restoredRowsRefused": "Neatjaunotās pārsūtīšanas: {count}. Nav zināms, kuram serverim vai kontam tās pieder. Pati atjaunošana nemainīja nevienu failu, taču pārtraukta pārsūtīšana, iespējams, ir atstājusi nepilnīgu failu: pārbaudiet to, pirms sākat tās vēlreiz no failu paneļiem."
+            "restoredRowsRefused": "Neatjaunotās pārsūtīšanas: {count}. Nav zināms, kuram serverim vai kontam tās pieder. Pati atjaunošana nemainīja nevienu failu, taču pārtraukta pārsūtīšana, iespējams, ir atstājusi nepilnīgu failu: pārbaudiet to, pirms sākat tās vēlreiz no failu paneļiem.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Iestatījumi",
@@ -2405,7 +2412,9 @@
             "cancel": "Atcelt",
             "dialogLabel": "Pārrakstīšanas apstiprinājums",
             "moreInQueue": "+{count} rindā",
-            "unknownDate": "Nezināms"
+            "unknownDate": "Nezināms",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Rinda",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Sapludināt un pārrakstīt visus failus",
             "mergeSkipIdentical": "Sapludināt un izlaist identiskus failus",
             "mergeOverwriteNewer": "Sapludināt un pārrakstīt jaunākus",
-            "skipFolder": "Izlaist mapi"
+            "skipFolder": "Izlaist mapi",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Krusts",

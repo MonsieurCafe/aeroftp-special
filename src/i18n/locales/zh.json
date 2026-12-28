@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "在继续传输的过程中，应用被解锁或账户被切换。其余传输未启动。请再次继续这些传输。",
             "resumeOpenServer": "未开始：此传输是从与 {server} 的快速连接加入队列的。请使用相同的登录信息连接到该服务器，然后继续传输。",
             "resumeServerUnknown": "未开始：此传输是从快速连接加入队列的，其服务器未保存。请从文件面板重新开始传输。",
-            "restoredRowsRefused": "未恢复的传输：{count}。不清楚它们属于哪个服务器或账户。恢复操作本身没有更改任何文件，但中断的传输可能留下了不完整的文件：请先检查，再从文件面板重新开始这些传输。"
+            "restoredRowsRefused": "未恢复的传输：{count}。不清楚它们属于哪个服务器或账户。恢复操作本身没有更改任何文件，但中断的传输可能留下了不完整的文件：请先检查，再从文件面板重新开始这些传输。",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "设置",
@@ -2405,7 +2412,9 @@
             "cancel": "取消",
             "dialogLabel": "覆盖确认",
             "moreInQueue": "队列中 +{count}",
-            "unknownDate": "未知"
+            "unknownDate": "未知",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "队列",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "合并并覆盖所有文件",
             "mergeSkipIdentical": "合并并跳过相同文件",
             "mergeOverwriteNewer": "合并并覆盖较新文件",
-            "skipFolder": "跳过文件夹"
+            "skipFolder": "跳过文件夹",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "十字",

@@ -597,6 +597,12 @@ import { useMouseBackButton } from './hooks/useMouseBackButton';
 import { useAutoUpdate } from './hooks/useAutoUpdate';
 import { usePreview } from './hooks/usePreview';
 import { useOverwriteCheck } from './hooks/useOverwriteCheck';
+import {
+  type QueueConflictPolicy,
+  resolveEffectiveFileAction,
+  resolveEffectiveFolderDecision,
+  folderMergeActionToBackend,
+} from './utils/queueConflictPolicy';
 import { useDragAndDrop, type RemoteDragTarget } from './hooks/useDragAndDrop';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import type { FormsGuard } from './components/IntroHub/formDraft';
@@ -1485,8 +1491,18 @@ const App: React.FC = () => {
   const [showCyberTools, setShowCyberTools] = useState(false);
   const [showProvidersDialog, setShowProvidersDialog] = useState(false);
   const [showMountManager, setShowMountManager] = useState<false | MountManagerOpenOptions>(false);
+  // Session-only transfer queue conflict policy override (never persisted to settings)
+  const [queueConflictPolicy, setQueueConflictPolicy] = useState<QueueConflictPolicy>('default');
+  const queueConflictPolicyRef = useRef<QueueConflictPolicy>('default');
+  const handleQueueConflictPolicyChange = useCallback((policy: QueueConflictPolicy) => {
+    queueConflictPolicyRef.current = policy;
+    setQueueConflictPolicy(policy);
+  }, []);
+  const effectiveFileExistsAction = resolveEffectiveFileAction(queueConflictPolicy, fileExistsAction);
+  const effectiveFileExistsActionRef = useRef(effectiveFileExistsAction);
+  effectiveFileExistsActionRef.current = effectiveFileExistsAction;
   // Overwrite dialog: handled by useOverwriteCheck hook
-  const { overwriteDialog, setOverwriteDialog, checkOverwrite, resetOverwriteSettings } = useOverwriteCheck({ localFiles, remoteFiles, fileExistsAction });
+  const { overwriteDialog, setOverwriteDialog, checkOverwrite, resetOverwriteSettings } = useOverwriteCheck({ localFiles, remoteFiles, fileExistsAction: effectiveFileExistsAction });
   // Folder overwrite dialog state
   const [folderOverwriteDialog, setFolderOverwriteDialog] = useState<{
     isOpen: boolean;
@@ -1496,6 +1512,8 @@ const App: React.FC = () => {
     resolve: ((result: { action: FolderMergeAction; applyToAll: boolean }) => void) | null;
   }>({ isOpen: false, folderName: '', direction: 'upload', queueCount: 0, resolve: null });
   const folderOverwriteApplyToAll = useRef<{ action: FolderMergeAction; enabled: boolean }>({ action: 'merge_overwrite', enabled: false });
+  const folderPromptChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingFolderActionRef = useRef<FolderMergeAction | null>(null);
   // showSettingsPanel provided by useSettings
   const [serversRefreshKey, setServersRefreshKey] = useState(0);
   // Vault mutations triggered by silent paths (recordProfileConnectFailure /
@@ -13294,38 +13312,55 @@ const App: React.FC = () => {
     direction: 'upload' | 'download',
     queueCount: number = 0,
     // The listing of the folder written to, when the panel lists another one.
-    destinationFiles?: readonly { name: string; is_dir: boolean }[],
+    destinationFiles?: readonly { name: string; is_dir: boolean; path?: string }[],
   ): Promise<{ action: FolderMergeAction; applyToAll: boolean }> => {
-    // If apply-to-all was set previously in this batch, reuse it
-    if (folderOverwriteApplyToAll.current.enabled) {
-      return { action: folderOverwriteApplyToAll.current.action, applyToAll: true };
-    }
     // Check if destination folder exists
     const destination = destinationFiles ?? (direction === 'upload' ? remoteFiles : localFiles);
-    const exists = destination.some(f => f.name === folderName && f.is_dir);
+    const foldCase = direction === 'download' && destination.some(f => f.path && isWindowsLocalPath(f.path));
+    const nameKey = (name: string) => foldCase ? name.toLowerCase() : name;
+    const exists = destination.some(f => nameKey(f.name) === nameKey(folderName) && f.is_dir);
     if (!exists) {
       return { action: 'merge_overwrite', applyToAll: false };
     }
-    // Read settings
-    if (fileExistsAction !== 'ask') {
-      // Map setting to folder action without showing dialog
-      return { action: 'merge_overwrite', applyToAll: false };
+    // If apply-to-all was set previously in this batch/queue run, reuse it
+    if (folderOverwriteApplyToAll.current.enabled) {
+      return { action: folderOverwriteApplyToAll.current.action, applyToAll: true };
     }
-    // Show dialog and wait
-    return new Promise((resolve) => {
-      setFolderOverwriteDialog({
-        isOpen: true,
-        folderName,
-        direction,
-        queueCount,
-        resolve: (result) => {
-          if (result.applyToAll) {
-            folderOverwriteApplyToAll.current = { action: result.action, enabled: true };
-          }
-          resolve(result);
-        },
+    // Resolve session queue policy + app settings
+    const effectiveFolderDecision = resolveEffectiveFolderDecision(queueConflictPolicyRef.current, fileExistsAction);
+    if (effectiveFolderDecision !== 'ask') {
+      return { action: effectiveFolderDecision, applyToAll: false };
+    }
+    // Serialize concurrent folder conflict prompts (e.g. multiple staged folders started together)
+    const prevChain = folderPromptChainRef.current;
+    let releaseChain!: () => void;
+    const nextChain = new Promise<void>((res) => { releaseChain = res; });
+    folderPromptChainRef.current = prevChain.then(() => nextChain);
+    await prevChain;
+
+    try {
+      // Re-check apply-to-all after waiting for the previous folder dialog to close
+      if (folderOverwriteApplyToAll.current.enabled) {
+        return { action: folderOverwriteApplyToAll.current.action, applyToAll: true };
+      }
+      // Show dialog and wait
+      return await new Promise<{ action: FolderMergeAction; applyToAll: boolean }>((resolve) => {
+        setFolderOverwriteDialog({
+          isOpen: true,
+          folderName,
+          direction,
+          queueCount,
+          resolve: (result) => {
+            if (result.applyToAll) {
+              folderOverwriteApplyToAll.current = { action: result.action, enabled: true };
+            }
+            resolve(result);
+          },
+        });
       });
-    });
+    } finally {
+      releaseChain();
+    }
   }, [localFiles, remoteFiles, fileExistsAction]);
 
   const downloadFile = useLatestCallback(withTransferGeneration(async (remoteFilePath: string, fileName: string, destinationPath?: string, isDir: boolean = false, fileSize?: number, _skipConflictCheck: boolean = false, onError: TransferErrorMode = 'notify', ownership?: { profileId: string; generation: number; cryptScope?: string; requireOverlay?: boolean }, onTarget?: () => void, targetEpoch?: number): Promise<boolean> => {
@@ -13371,10 +13406,20 @@ const App: React.FC = () => {
         if (downloadPath) {
           const folderPath = remoteDownloadTarget(downloadPath, fileName);
           realLocalPath = folderPath;
+          let resolvedFolderAction = pendingFolderActionRef.current;
+          pendingFolderActionRef.current = null;
+          if (!_skipConflictCheck) {
+            const destinationFiles = await getOverwriteDestination('download', downloadPath, expectedGuiTarget);
+            const folderDecision = await checkFolderOverwrite(fileName, 'download', 0, destinationFiles);
+            if (folderDecision.action === 'cancel' || folderDecision.action === 'skip') {
+              humanLog.updateEntry(logId, { status: 'success', message: t('activity.skipped_file', { filename: fileName }) });
+              return false;
+            }
+            resolvedFolderAction = folderDecision.action;
+          }
           pendingTargetPath = folderPath;
           pushPendingFileEntry(pendingFileTargetPaths.current, fileName, folderPath);
-          // For folders, 'ask' defaults to 'overwrite' (FolderOverwriteDialog handles the ask mode at batch level)
-          const folderAction = fileExistsAction === 'ask' ? '' : fileExistsAction;
+          const folderAction = folderMergeActionToBackend(resolvedFolderAction, effectiveFileExistsActionRef.current);
           assertOwnership();
           let folderResult: FolderTransferOutcome;
           if (isProvider) {
@@ -13599,19 +13644,31 @@ const App: React.FC = () => {
         if (isAeroVaultOverlay) {
           throw new Error('AeroVault overlay: folder upload not yet supported in main browser');
         }
-        logId = humanLog.logStart('UPLOAD', { filename: fileName });
-        pushPendingFileEntry(pendingFileLogIds.current, fileName, logId); // Register for adoption by backend event
         // The folder's real remote root covers both the provider and the
         // legacy branch: the failure line must name it either way.
         const remoteRootForFolder = joinRemotePath(remoteBase, fileName);
         realTargetPath = remoteRootForFolder;
+        let resolvedFolderAction = pendingFolderActionRef.current;
+        pendingFolderActionRef.current = null;
+        if (!_skipConflictCheck) {
+          const destinationFiles = await getOverwriteDestination('upload', remoteBase, expectedGuiTarget);
+          const folderDecision = await checkFolderOverwrite(fileName, 'upload', 0, destinationFiles);
+          if (folderDecision.action === 'cancel' || folderDecision.action === 'skip') {
+            humanLog.logRaw('activity.upload_skipped', 'UPLOAD', { filename: fileName }, 'success');
+            return false;
+          }
+          resolvedFolderAction = folderDecision.action;
+        }
+        assertOwnership();
+        logId = humanLog.logStart('UPLOAD', { filename: fileName });
+        pushPendingFileEntry(pendingFileLogIds.current, fileName, logId); // Register for adoption by backend event
         pendingTargetPath = remoteRootForFolder;
         pushPendingFileEntry(pendingFileTargetPaths.current, fileName, remoteRootForFolder);
+        const folderAction2 = folderMergeActionToBackend(resolvedFolderAction, effectiveFileExistsActionRef.current);
         if (isProvider) {
           setScanningState({ active: true, folderName: fileName, message: t('activity.upload_start', { filename: fileName }) || `Uploading ${fileName}...`, operation: 'upload' });
           let providerFolderResult: FolderTransferOutcome;
           try {
-            const folderAction2 = fileExistsAction === 'ask' ? '' : fileExistsAction;
             providerFolderResult = await invoke<FolderTransferOutcome>('provider_upload_folder', {
               expectedGuiTarget,
               ...(ownership ? { expectedGeneration: ownership.generation, expectedProfileId: ownership.profileId, expectedCryptScope: ownership.cryptScope, requireCryptOverlay: ownership.requireOverlay || undefined } : {}),
@@ -13663,7 +13720,6 @@ const App: React.FC = () => {
           return completed;
         }
         const remotePath = remoteRootForFolder;
-        const folderAction2 = fileExistsAction === 'ask' ? '' : fileExistsAction;
         const params: UploadFolderParams = {
           expected_gui_target: expectedGuiTarget,
           local_path: localFilePath,
@@ -13766,7 +13822,7 @@ const App: React.FC = () => {
             });
           });
         } else if (isProvider) {
-          const uploadOutcome = await invoke<string>('provider_upload_file', { expectedGuiTarget, ...(ownership ? { expectedGeneration: ownership.generation, expectedProfileId: ownership.profileId, expectedCryptScope: ownership.cryptScope, requireCryptOverlay: ownership.requireOverlay || undefined } : {}), localPath: localFilePath, remotePath, commitMessage: commitMessage || null, resume: wantResume || null, noClobber: protocol === 'imagekit' && fileExistsAction === 'skip' || null });
+          const uploadOutcome = await invoke<string>('provider_upload_file', { expectedGuiTarget, ...(ownership ? { expectedGeneration: ownership.generation, expectedProfileId: ownership.profileId, expectedCryptScope: ownership.cryptScope, requireCryptOverlay: ownership.requireOverlay || undefined } : {}), localPath: localFilePath, remotePath, commitMessage: commitMessage || null, resume: wantResume || null, noClobber: protocol === 'imagekit' && effectiveFileExistsActionRef.current === 'skip' || null });
           if (uploadOutcome?.startsWith('Skipped:')) return false;
           if (protocol === 'opendrive') {
             assertOwnership();
@@ -17242,98 +17298,122 @@ const App: React.FC = () => {
     const resumes = new Set<Entry>();
     // Destinations already written by an earlier file of this transfer.
     const claimedDestinations = new Set<string>();
-    // Resolve once per batch, before creating queue rows or invoking a writer.
-    // A failed listing is a failed preflight, never an empty destination.
-    let destinationFiles: LocalFile[] | RemoteFile[];
-    try {
+    const staged = options.allowStaging !== false && settings.autoStartTransfers === false;
+    const sourceModifiedMap = new WeakMap<Entry, string | null>();
+    if (staged) {
       if (isDownload && items.some(item => !isSafeRemoteDownloadName(item.name, targetDir))) {
-        throw new Error('Invalid path: Unsafe remote download name in batch');
-      }
-      destinationFiles = [...await getOverwriteDestination(direction, targetDir, expectedGuiTarget)];
-    } catch (error) {
-      resetOverwriteSettings();
-      result.failed = items.length;
-      result.aborted = true;
-      notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
-      return result;
-    }
-    for (let i = 0; i < items.length; i++) {
-      // After a switch the questions left would be about the other server's
-      // folder: the batch stops as a failed preflight does, before any row.
-      const retargeted = queuedTargetProblem(queuedTarget);
-      if (retargeted) {
         resetOverwriteSettings();
-        result.failed = items.length - result.skipped;
+        result.failed = items.length;
         result.aborted = true;
-        notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), t(retargeted));
+        notify.error(t('toast.downloadFailed'), 'Error: Invalid path: Unsafe remote download name in batch');
         return result;
       }
-      const item = items[i];
-      let overwriteResult: Awaited<ReturnType<typeof checkOverwrite>>;
-      try {
-        overwriteResult = await checkOverwrite(
-          item.name, item.size, item.modified ? new Date(item.modified) : undefined,
-          isDownload, items.length - i - 1, destinationFiles,
-        );
-      } catch (error) {
-        result.failed++;
-        notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
-        continue;
-      }
-      if (overwriteResult.action === 'cancel') {
-        resetOverwriteSettings();
-        result.aborted = true;
-        return result;
-      }
-      if (overwriteResult.action === 'skip') {
-        humanLog.logRaw(
-          isDownload ? 'activity.download_skipped' : 'activity.upload_skipped',
-          isDownload ? 'DOWNLOAD' : 'UPLOAD',
-          { filename: item.name },
-          'success',
-        );
-        result.skipped++;
-        continue;
-      }
-      const finalName = overwriteResult.newName || item.name;
-      const entry: Entry = {
-        id: '',
-        display_name: finalName,
-        remote_path: isDownload ? item.sourcePath : joinRemotePath(targetDir, finalName),
-        local_path: isDownload ? remoteDownloadTarget(targetDir, finalName) : item.sourcePath,
-        size: item.size,
-        modified: isDownload ? item.modified : null,
-      };
-      const destination = isDownload ? entry.local_path : entry.remote_path;
-      const claimKey = isDownload && isWindowsLocalPath(destination) ? destination.toLowerCase() : destination;
-      const single = keepsSingleFilePath({
-        direction,
-        isProviderSession: isProvider,
-        protocol,
-        action: overwriteResult.action,
-        destinationExists: overwriteResult.destinationExists,
-        renamed: !!overwriteResult.newName,
-        destinationClaimed: claimedDestinations.has(claimKey),
-      });
-      claimedDestinations.add(claimKey);
-      // Rename must preserve every source, including a name that was free
-      // before this batch. Let the next check see the targets already chosen.
-      if (fileExistsAction === 'rename' || overwriteResult.action === 'rename') {
-        const reserved: RemoteFile = {
-          name: finalName, path: destination, size: item.size,
-          modified: item.modified, is_dir: false, permissions: null,
+      for (const item of items) {
+        const entry: Entry = {
+          id: '',
+          display_name: item.name,
+          remote_path: isDownload ? item.sourcePath : joinRemotePath(targetDir, item.name),
+          local_path: isDownload ? remoteDownloadTarget(targetDir, item.name) : item.sourcePath,
+          size: item.size,
+          modified: isDownload ? item.modified : null,
         };
-        destinationFiles.push(reserved);
-      }
-      if (single) {
-        singles.push(entry);
-        if (!isDownload && overwriteResult.action === 'resume') resumes.add(entry);
-      } else {
+        sourceModifiedMap.set(entry, item.modified);
         entries.push(entry);
       }
+    } else {
+      // Resolve once per batch, before creating queue rows or invoking a writer.
+      // A failed listing is a failed preflight, never an empty destination.
+      let destinationFiles: LocalFile[] | RemoteFile[];
+      try {
+        if (isDownload && items.some(item => !isSafeRemoteDownloadName(item.name, targetDir))) {
+          throw new Error('Invalid path: Unsafe remote download name in batch');
+        }
+        destinationFiles = [...await getOverwriteDestination(direction, targetDir, expectedGuiTarget)];
+      } catch (error) {
+        resetOverwriteSettings();
+        result.failed = items.length;
+        result.aborted = true;
+        notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+        return result;
+      }
+      for (let i = 0; i < items.length; i++) {
+        // After a switch the questions left would be about the other server's
+        // folder: the batch stops as a failed preflight does, before any row.
+        const retargeted = queuedTargetProblem(queuedTarget);
+        if (retargeted) {
+          resetOverwriteSettings();
+          result.failed = items.length - result.skipped;
+          result.aborted = true;
+          notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), t(retargeted));
+          return result;
+        }
+        const item = items[i];
+        let overwriteResult: Awaited<ReturnType<typeof checkOverwrite>>;
+        try {
+          overwriteResult = await checkOverwrite(
+            item.name, item.size, item.modified ? new Date(item.modified) : undefined,
+            isDownload, items.length - i - 1, destinationFiles,
+          );
+        } catch (error) {
+          result.failed++;
+          notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+          continue;
+        }
+        if (overwriteResult.action === 'cancel') {
+          resetOverwriteSettings();
+          result.aborted = true;
+          return result;
+        }
+        if (overwriteResult.action === 'skip') {
+          humanLog.logRaw(
+            isDownload ? 'activity.download_skipped' : 'activity.upload_skipped',
+            isDownload ? 'DOWNLOAD' : 'UPLOAD',
+            { filename: item.name },
+            'success',
+          );
+          result.skipped++;
+          continue;
+        }
+        const finalName = overwriteResult.newName || item.name;
+        const entry: Entry = {
+          id: '',
+          display_name: finalName,
+          remote_path: isDownload ? item.sourcePath : joinRemotePath(targetDir, finalName),
+          local_path: isDownload ? remoteDownloadTarget(targetDir, finalName) : item.sourcePath,
+          size: item.size,
+          modified: isDownload ? item.modified : null,
+        };
+        const destination = isDownload ? entry.local_path : entry.remote_path;
+        const claimKey = isDownload && isWindowsLocalPath(destination) ? destination.toLowerCase() : destination;
+        const single = keepsSingleFilePath({
+          direction,
+          isProviderSession: isProvider,
+          protocol,
+          action: overwriteResult.action,
+          destinationExists: overwriteResult.destinationExists,
+          renamed: !!overwriteResult.newName,
+          destinationClaimed: claimedDestinations.has(claimKey),
+        });
+        claimedDestinations.add(claimKey);
+        // Rename must preserve every source, including a name that was free
+        // before this batch. Let the next check see the targets already chosen.
+        if (effectiveFileExistsActionRef.current === 'rename' || overwriteResult.action === 'rename') {
+          const reserved: RemoteFile = {
+            name: finalName, path: destination, size: item.size,
+            modified: item.modified, is_dir: false, permissions: null,
+          };
+          destinationFiles.push(reserved);
+        }
+        if (single) {
+          singles.push(entry);
+          if (!isDownload && overwriteResult.action === 'resume') resumes.add(entry);
+        } else {
+          entries.push(entry);
+        }
+      }
+      resetOverwriteSettings();
+      if (result.skipped > 0) notify.info(t('toast.fileSkipped', { count: result.skipped }));
     }
-    resetOverwriteSettings();
-    if (result.skipped > 0) notify.info(t('toast.fileSkipped', { count: result.skipped }));
 
     const profileId = activeSession?.savedServerId ?? null;
     const describe = (id: string, entry: Entry) => recordQueueDescriptor(id, {
@@ -17401,7 +17481,112 @@ const App: React.FC = () => {
         return landedIds;
       }
       if (batchEntries.length === 0) return landedIds;
-      result.sent += batchEntries.length;
+      let activeBatchEntries = batchEntries;
+      let activeQueueIds = queueIds;
+      const deferredSingleEntries: Entry[] = [];
+      const deferredSingleIds: string[] = [];
+      if (staged && userAction) {
+        let freshDestinationFiles: LocalFile[] | RemoteFile[];
+        try {
+          freshDestinationFiles = [...await getOverwriteDestination(direction, targetDir, attempt.epoch)];
+        } catch (error) {
+          for (const id of queueIds) transferQueue.failTransfer(id, String(error));
+          notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+          return landedIds;
+        }
+        const resolvedBatchEntries: Entry[] = [];
+        const resolvedBatchIds: string[] = [];
+        const runClaims = new Set<string>();
+        let skippedInRun = 0;
+        for (let i = 0; i < batchEntries.length; i++) {
+          if (stopCountRef.current !== stops || batchCancelledRef.current) {
+            result.aborted = true;
+            for (let j = i; j < queueIds.length; j++) transferQueue.cancelTransfer(queueIds[j], t('transfer.cancelledByUser'));
+            return landedIds;
+          }
+          const retargeted = queuedTargetProblem(queuedTarget);
+          if (retargeted) {
+            attempt.changed = true;
+            result.aborted = true;
+            for (let j = i; j < queueIds.length; j++) transferQueue.failTransfer(queueIds[j], t(retargeted));
+            return landedIds;
+          }
+          const entry = batchEntries[i];
+          const qid = queueIds[i];
+          const sourceMod = sourceModifiedMap.get(entry) ?? entry.modified;
+          let overwriteResult: Awaited<ReturnType<typeof checkOverwrite>>;
+          try {
+            overwriteResult = await checkOverwrite(
+              entry.display_name, entry.size, sourceMod ? new Date(sourceMod) : undefined,
+              isDownload, batchEntries.length - i - 1, freshDestinationFiles,
+            );
+          } catch (error) {
+            result.failed++;
+            transferQueue.failTransfer(qid, String(error));
+            notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), String(error));
+            continue;
+          }
+          if (overwriteResult.action === 'cancel') {
+            result.aborted = true;
+            for (let j = i; j < queueIds.length; j++) transferQueue.cancelTransfer(queueIds[j], t('transfer.cancelledByUser'));
+            return landedIds;
+          }
+          if (overwriteResult.action === 'skip') {
+            transferQueue.completeTransfer(qid);
+            humanLog.logRaw(
+              isDownload ? 'activity.download_skipped' : 'activity.upload_skipped',
+              isDownload ? 'DOWNLOAD' : 'UPLOAD',
+              { filename: entry.display_name },
+              'success',
+            );
+            result.skipped++;
+            skippedInRun++;
+            landedIds.add(qid);
+            continue;
+          }
+          const finalName = overwriteResult.newName || entry.display_name;
+          const resolvedEntry: Entry = overwriteResult.newName
+            ? {
+                ...entry,
+                display_name: finalName,
+                remote_path: isDownload ? entry.remote_path : joinRemotePath(targetDir, finalName),
+                local_path: isDownload ? remoteDownloadTarget(targetDir, finalName) : entry.local_path,
+              }
+            : entry;
+          const destination = isDownload ? resolvedEntry.local_path : resolvedEntry.remote_path;
+          const claimKey = isDownload && isWindowsLocalPath(destination) ? destination.toLowerCase() : destination;
+          const single = keepsSingleFilePath({
+            direction,
+            isProviderSession: isProvider,
+            protocol,
+            action: overwriteResult.action,
+            destinationExists: overwriteResult.destinationExists,
+            renamed: !!overwriteResult.newName,
+            destinationClaimed: runClaims.has(claimKey),
+          });
+          runClaims.add(claimKey);
+          if (effectiveFileExistsActionRef.current === 'rename' || overwriteResult.action === 'rename') {
+            const reserved: RemoteFile = {
+              name: finalName, path: destination, size: resolvedEntry.size,
+              modified: sourceMod ?? null, is_dir: false, permissions: null,
+            };
+            freshDestinationFiles.push(reserved);
+          }
+          if (single) {
+            deferredSingleEntries.push(resolvedEntry);
+            deferredSingleIds.push(qid);
+            if (!isDownload && overwriteResult.action === 'resume') resumes.add(resolvedEntry);
+          } else {
+            resolvedBatchEntries.push(resolvedEntry);
+            resolvedBatchIds.push(qid);
+          }
+        }
+        if (skippedInRun > 0) notify.info(t('toast.fileSkipped', { count: skippedInRun }));
+        activeBatchEntries = resolvedBatchEntries;
+        activeQueueIds = resolvedBatchIds;
+      }
+      if (activeBatchEntries.length > 0) {
+      result.sent += activeBatchEntries.length;
       // The batch id is ours, so each row is registered against its per-file
       // event id (`<batchId>-<index>`) before anything starts.
       const batchId = `${isDownload ? 'dl' : 'ul'}-files-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -17410,13 +17595,13 @@ const App: React.FC = () => {
       // remote folder as its path: register the local destination under
       // that label, so the start binds it and a child's file_error maps its
       // remote path onto the local one (useTransferEvents.ts).
-      const batchLabel = `${batchEntries.length} file${batchEntries.length === 1 ? '' : 's'}`;
+      const batchLabel = `${activeBatchEntries.length} file${activeBatchEntries.length === 1 ? '' : 's'}`;
       if (isDownload) pushPendingFileEntry(pendingFileTargetPaths.current, batchLabel, targetDir);
-      if (isProvider) registerFileBatchRows(batchId, queueIds);
+      if (isProvider) registerFileBatchRows(batchId, activeQueueIds);
       const params = {
         expected_gui_target: attempt.epoch,
-        entries: batchEntries,
-        no_clobber: !isDownload && protocol === 'imagekit' && fileExistsAction === 'skip',
+        entries: activeBatchEntries,
+        no_clobber: !isDownload && protocol === 'imagekit' && effectiveFileExistsActionRef.current === 'skip',
         batch_id: batchId,
         max_concurrent: effectiveMaxConcurrentTransfers,
         retry_count: retryCount,
@@ -17427,7 +17612,7 @@ const App: React.FC = () => {
         } : {}),
       };
       const releaseCompletion = !isDownload && (protocol === 'opendrive' || protocol === 'fourshared')
-        ? holdFileCompletions(queueIds) : () => undefined;
+        ? holdFileCompletions(activeQueueIds) : () => undefined;
       try {
         if (attempt.changed) throw new QueuedTargetChangedError(t('toast.remoteTargetChanged'));
         onQueuedTarget();
@@ -17439,10 +17624,10 @@ const App: React.FC = () => {
           result.failed += outcome.failed;
           const landedEntries: Entry[] = [];
           for (const index of outcome.succeeded) {
-            const landed = batchEntries[index];
+            const landed = activeBatchEntries[index];
             if (!landed) continue;
             landedEntries.push(landed);
-            landedIds.add(queueIds[index]);
+            landedIds.add(activeQueueIds[index]);
 
             // The command's answer is the truth for a file that landed; the
             // file event says the same, and a settled row ignores a repeat.
@@ -17450,15 +17635,15 @@ const App: React.FC = () => {
           }
           const eligible = await setPrivate(landedEntries, attempt);
           for (const index of outcome.succeeded) {
-            const landed = batchEntries[index];
+            const landed = activeBatchEntries[index];
             if (!landed) continue;
             if (eligible.has(landed)) {
               result.succeededSources.push(sourceOf(landed));
-              transferQueue.completeTransfer(queueIds[index]);
+              transferQueue.completeTransfer(activeQueueIds[index]);
             } else {
               result.completed = Math.max(0, result.completed - 1);
               result.failed++;
-              transferQueue.failTransfer(queueIds[index], t('activity.set_private_error', { provider: protocol === 'opendrive' ? 'OpenDrive' : '4shared' }));
+              transferQueue.failTransfer(activeQueueIds[index], t('activity.set_private_error', { provider: protocol === 'opendrive' ? 'OpenDrive' : '4shared' }));
             }
           }
         } else {
@@ -17471,8 +17656,8 @@ const App: React.FC = () => {
         // Rejected before any file started (not connected, a name the backend
         // forbids, a locked crypt store): no file event will ever settle these
         // queue rows, so settle them here instead of leaving them pending.
-        result.failed += batchEntries.length;
-        for (const id of queueIds) transferQueue.failTransfer(id, redactCredentialParams(String(error)));
+        result.failed += activeBatchEntries.length;
+        for (const id of activeQueueIds) transferQueue.failTransfer(id, redactCredentialParams(String(error)));
         if (!batchCancelledRef.current) {
           notify.error(t(isDownload ? 'toast.downloadFailed' : 'toast.uploadFailed'), redactCredentialParams(String(error)));
         }
@@ -17483,13 +17668,18 @@ const App: React.FC = () => {
         // same-count batch's entry intact).
         if (isDownload) removePendingFileEntry(pendingFileTargetPaths.current, batchLabel, targetDir);
       }
+      }
+      if (deferredSingleEntries.length > 0) {
+        const singleLanded = await runSingles(deferredSingleEntries, deferredSingleIds, false, attempt.epoch);
+        for (const id of singleLanded) landedIds.add(id);
+      }
       return landedIds;
     });
 
-    const runSingles = withTransferGeneration(async (singleEntries: Entry[], queueIds: string[], userAction: boolean): Promise<Set<string>> => {
+    const runSingles = withTransferGeneration(async (singleEntries: Entry[], queueIds: string[], userAction: boolean, epochOverride?: number): Promise<Set<string>> => {
       const stops = userAction ? stopCountRef.current : initialStops;
       const landedIds = new Set<string>();
-      const attempt = { epoch: expectedGuiTarget, changed: false };
+      const attempt = { epoch: epochOverride ?? expectedGuiTarget, changed: false };
       if (userAction) {
         try {
           attempt.epoch = await rearmNativeCancelForRow(() => {
@@ -17544,7 +17734,7 @@ const App: React.FC = () => {
               remotePath: entry.remote_path,
               commitMessage: null,
               resume: resumes.has(entry) || null,
-              noClobber: protocol === 'imagekit' && fileExistsAction === 'skip' || null,
+              noClobber: protocol === 'imagekit' && effectiveFileExistsActionRef.current === 'skip' || null,
             });
             if (uploadOutcome?.startsWith('Skipped:')) continue;
             if (!(await setPrivate([entry], attempt)).has(entry)) {
@@ -17574,7 +17764,6 @@ const App: React.FC = () => {
     // user kept (TQ-6 pruning); a row's Retry re-sends just that file. The
     // dispatcher guarantees a landed file is never sent twice (Start flips
     // every staged row in one update, so all their callbacks fire together).
-    const staged = options.allowStaging !== false && settings.autoStartTransfers === false;
     const statusOf = (id: string) => queueItemsRef.current.find(q => q.id === id)?.status;
     const batchIds = enqueue(entries, staged);
     const singleIds = enqueue(singles, staged);
@@ -17867,6 +18056,7 @@ const App: React.FC = () => {
             // file goes in under its new name, and a cancel fails that item
             // and every item after it.
             const kept: typeof queueItems = [];
+            const keptDirActions = new Map<string, FolderMergeAction>();
             let skippedInCommit = 0;
             for (let i = 0; i < queueItems.length; i++) {
               if (failQueuedRestIfRetargeted(queuedTarget, queueItems, i)) break;
@@ -17874,7 +18064,9 @@ const App: React.FC = () => {
               const remainingInQueue = queueItems.length - i - 1;
               let action: string;
               if (item.file.is_dir) {
-                action = (await checkFolderOverwrite(item.fileName, 'upload', remainingInQueue, destinationFiles)).action;
+                const folderRes = await checkFolderOverwrite(item.fileName, 'upload', remainingInQueue, destinationFiles);
+                action = folderRes.action;
+                keptDirActions.set(item.id, folderRes.action);
               } else {
                 const overwriteResult = await checkOverwrite(
                   item.fileName,
@@ -17937,12 +18129,15 @@ const App: React.FC = () => {
             for (const item of kept.filter(i => i.file.is_dir)) {
               transferQueue.startTransfer(item.id);
               try {
-                await uploadFile(item.filePath, item.fileName, true, item.file.size || undefined, false, batchCommitMessage, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget);
+                pendingFolderActionRef.current = keptDirActions.get(item.id) ?? null;
+                await uploadFile(item.filePath, item.fileName, true, item.file.size || undefined, true, batchCommitMessage, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget);
                 transferQueue.completeTransfer(item.id);
               } catch (error) {
                 transferQueue.failTransfer(item.id, String(error));
                 // uploadFile already wrote the one failure line: toast only.
                 if (!batchCancelledRef.current) notify.errorToastOnly(t('toast.uploadFailed'), redactCredentialParams(String(error)));
+              } finally {
+                pendingFolderActionRef.current = null;
               }
             }
             resetOverwriteSettings();
@@ -17964,6 +18159,7 @@ const App: React.FC = () => {
           const item = queueItems[i];
           const remainingInQueue = queueItems.length - i - 1;
           let resume = false;
+          let resolvedFolderAction: FolderMergeAction | null = null;
 
           if (item.file.is_dir) {
             // Folder: show FolderOverwriteDialog in 'ask' mode
@@ -17980,6 +18176,7 @@ const App: React.FC = () => {
               skippedCount++;
               continue;
             }
+            resolvedFolderAction = folderResult.action;
           } else {
             // File: use standard overwrite check
             const overwriteResult = await checkOverwrite(
@@ -18064,6 +18261,7 @@ const App: React.FC = () => {
               transferQueue.startTransfer(item.id);
             }
             try {
+              pendingFolderActionRef.current = resolvedFolderAction;
               await uploadFile(item.filePath, item.fileName, item.file?.is_dir || false, item.file?.size || undefined, true, batchCommitMessage, remoteDir, 'throw', undefined, onQueuedDispatch, expectedGuiTarget, resume);
               if (attempt > 0) transferQueue.retryItem(item.id);
               transferQueue.completeTransfer(item.id);
@@ -18185,7 +18383,7 @@ const App: React.FC = () => {
           try {
             const rowEpoch = await rearmNativeCancelForRow(onRowDispatch);
             enteredTransfer = true;
-            await uploadFile(filePath, fileName, false, undefined, true, undefined, remoteDir, 'throw', undefined, onRowDispatch, rowEpoch);
+            await uploadFile(filePath, fileName, false, undefined, !stagedDialogMode, undefined, remoteDir, 'throw', undefined, onRowDispatch, rowEpoch);
             transferQueue.completeTransfer(id);
           } catch (error) {
             // Stopped during this Retry: the file reads as cancelled and the
@@ -18474,6 +18672,7 @@ const App: React.FC = () => {
         if (failQueuedRestIfRetargeted(queuedTarget, queueItems, i)) break;
         const item = queueItems[i];
         const remainingInQueue = queueItems.length - i - 1;
+        let resolvedFolderAction: FolderMergeAction | null = null;
 
         try {
           if (item.file.is_dir) {
@@ -18491,6 +18690,7 @@ const App: React.FC = () => {
               skippedCount++;
               continue;
             }
+            resolvedFolderAction = folderResult.action;
           } else {
             // File: use standard overwrite check
             const overwriteResult = await checkOverwrite(
@@ -18580,6 +18780,7 @@ const App: React.FC = () => {
             transferQueue.startTransfer(item.id);
           }
           try {
+            pendingFolderActionRef.current = resolvedFolderAction;
             await downloadFile(item.file.path, item.file.name, localDir, item.file.is_dir, item.file.size || undefined, true, 'throw', undefined, onQueuedDispatch, expectedGuiTarget);
             if (attempt > 0) transferQueue.retryItem(item.id);
             transferQueue.completeTransfer(item.id);
@@ -18606,6 +18807,8 @@ const App: React.FC = () => {
 
       // Reset apply-to-all and cleanup after batch completes
       resetOverwriteSettings();
+      folderOverwriteApplyToAll.current = { action: 'merge_overwrite', enabled: false };
+      pendingFolderActionRef.current = null;
       // Don't clear retry callbacks: failed items need their callbacks for "Retry All Failed"
 
       // Queue shows completion - no toast needed
@@ -22896,8 +23099,18 @@ const App: React.FC = () => {
             transferQueue.retryItem(id);
             cb();
           }}
-          onStartItem={transferQueue.startStaged}
-          onStartAll={transferQueue.startAll}
+          onStartItem={(id: string) => {
+            resetOverwriteSettings();
+            folderOverwriteApplyToAll.current = { action: 'merge_overwrite', enabled: false };
+            transferQueue.startStaged(id);
+          }}
+          onStartAll={() => {
+            resetOverwriteSettings();
+            folderOverwriteApplyToAll.current = { action: 'merge_overwrite', enabled: false };
+            transferQueue.startAll();
+          }}
+          conflictPolicy={queueConflictPolicy}
+          onConflictPolicyChange={handleQueueConflictPolicyChange}
           isPaused={isBatchPaused}
           pauseReason={batchPauseReason}
           onResume={resumeBatch}

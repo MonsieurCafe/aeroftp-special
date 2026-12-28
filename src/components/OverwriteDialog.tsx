@@ -10,7 +10,7 @@
 import { TID } from '../utils/testIds';
 import * as React from 'react';
 import { useState, useEffect } from 'react';
-import { AlertTriangle, File, Clock, HardDrive, ArrowRight, X, Check, SkipForward, Edit3, PlayCircle } from 'lucide-react';
+import { AlertTriangle, File, Clock, HardDrive, ArrowRight, X, Check, CheckCheck, SkipForward, Edit3, PlayCircle } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { useGuardedClose } from '../hooks/useGuardedClose';
 import type { TranslationFunction } from '../i18n';
@@ -121,8 +121,10 @@ export const OverwriteDialog: React.FC<OverwriteDialogProps> = ({
     const sizeDiff = source.size - destination.size;
 
     const handleOverwrite = () => onDecision('overwrite', applyToAll);
+    const handleAlwaysOverwrite = () => onDecision('overwrite', true);
     const handleResume = () => onDecision('resume', applyToAll);
     const handleSkip = () => onDecision('skip', applyToAll);
+    const handleAlwaysSkip = () => onDecision('skip', true);
     const handleRename = () => {
         if (newFileName && newFileName !== source.name) {
             onDecision('rename', applyToAll, newFileName);
@@ -278,44 +280,64 @@ export const OverwriteDialog: React.FC<OverwriteDialogProps> = ({
                 </div>
 
                 {/* Actions */}
-                <div className="px-4 pb-4 flex gap-2">
-                    <button
-                        data-testid={TID.overwriteConfirm}
-                        onClick={handleOverwrite}
-                        className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-medium transition-colors"
-                    >
-                        <Check size={16} />
-                        {t('overwrite.overwrite') || 'Overwrite'}
-                    </button>
-                    {canResume && (
+                <div className="px-4 pb-4 space-y-2">
+                    <div className="flex gap-2">
                         <button
-                            onClick={handleResume}
-                            title={t('overwrite.resumeHint') || 'Continue the interrupted transfer instead of restarting it'}
-                            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-lg font-medium transition-colors"
+                            data-testid={TID.overwriteConfirm}
+                            onClick={handleOverwrite}
+                            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-medium transition-colors"
                         >
-                            <PlayCircle size={16} />
-                            {t('overwrite.resume') || 'Resume'}
+                            <Check size={16} />
+                            {t('overwrite.overwrite') || 'Overwrite'}
                         </button>
-                    )}
-                    <button
-                        data-testid={TID.overwriteSkip}
-                        onClick={handleSkip}
-                        className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg font-medium transition-colors"
-                    >
-                        <SkipForward size={16} />
-                        {t('overwrite.skip') || 'Skip'}
-                    </button>
-                    <button
-                        data-testid={TID.overwriteRename}
-                        onClick={() => setShowRename(!showRename)}
-                        className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${
-                            showRename
-                                ? 'bg-blue-500 text-white'
-                                : 'bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200'
-                        }`}
-                    >
-                        <Edit3 size={16} />
-                    </button>
+                        {canResume && (
+                            <button
+                                onClick={handleResume}
+                                title={t('overwrite.resumeHint') || 'Continue the interrupted transfer instead of restarting it'}
+                                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-lg font-medium transition-colors"
+                            >
+                                <PlayCircle size={16} />
+                                {t('overwrite.resume') || 'Resume'}
+                            </button>
+                        )}
+                        <button
+                            data-testid={TID.overwriteSkip}
+                            onClick={handleSkip}
+                            className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-lg font-medium transition-colors"
+                        >
+                            <SkipForward size={16} />
+                            {t('overwrite.skip') || 'Skip'}
+                        </button>
+                        <button
+                            data-testid={TID.overwriteRename}
+                            onClick={() => setShowRename(!showRename)}
+                            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-medium transition-colors ${
+                                showRename
+                                    ? 'bg-blue-500 text-white'
+                                    : 'bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200'
+                            }`}
+                        >
+                            <Edit3 size={16} />
+                        </button>
+                    </div>
+                    <div className="flex gap-2">
+                        <button
+                            data-testid="overwrite-always-confirm"
+                            onClick={handleAlwaysOverwrite}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-50 dark:bg-amber-900/25 hover:bg-amber-100 dark:hover:bg-amber-900/45 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 rounded-lg text-sm font-medium transition-colors"
+                        >
+                            <CheckCheck size={15} />
+                            {t('overwrite.alwaysOverwrite')}
+                        </button>
+                        <button
+                            data-testid="overwrite-always-skip"
+                            onClick={handleAlwaysSkip}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-gray-100 dark:bg-gray-700/60 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 rounded-lg text-sm font-medium transition-colors"
+                        >
+                            <SkipForward size={15} />
+                            {t('overwrite.alwaysSkip')}
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

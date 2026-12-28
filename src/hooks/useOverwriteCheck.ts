@@ -92,13 +92,16 @@ export const useOverwriteCheck = ({ localFiles, remoteFiles, fileExistsAction = 
       throw new Error(`Invalid path: Download target is a directory: ${sourceName}`);
     }
 
-    // Read from ref to get the latest value within async loops (state is stale in closures)
-    if (overwriteApplyToAllRef.current.enabled) {
-      return { action: overwriteApplyToAllRef.current.action, destinationExists };
-    }
-
     if (!destFile) {
       return { action: 'overwrite', destinationExists };
+    }
+
+    // Read from ref to get the latest value within async loops (state is stale in closures)
+    if (overwriteApplyToAllRef.current.enabled) {
+      if (overwriteApplyToAllRef.current.action === 'rename') {
+        return renameDestination();
+      }
+      return { action: overwriteApplyToAllRef.current.action, destinationExists };
     }
 
     if (fileExistsAction && fileExistsAction !== 'ask') {
@@ -153,33 +156,60 @@ export const useOverwriteCheck = ({ localFiles, remoteFiles, fileExistsAction = 
       }
     }
 
-    // Show dialog and wait for user decision
-    return new Promise((resolve) => {
-      setOverwriteDialog({
-        isOpen: true,
-        source: {
-          name: sourceName,
-          size: sourceSize,
-          modified: sourceModified,
-          isRemote: sourceIsRemote,
-        },
-        destination: {
-          name: destFile!.name,
-          size: destFile!.size || 0,
-          modified: destFile!.modified ? new Date(destFile!.modified) : undefined,
-          isRemote: !sourceIsRemote,
-        },
-        queueCount,
-        resolve: (result) => {
-          if (result.applyToAll) {
-            const applyToAllValue = { action: result.action, enabled: true };
-            setOverwriteApplyToAll(applyToAllValue);
-            overwriteApplyToAllRef.current = applyToAllValue;
-          }
-          resolve({ action: result.action, newName: result.newName, destinationExists });
-        },
+    // Serialize interactive prompts so concurrent staged callbacks wait in line,
+    // never overwrite each other's open dialog, and immediately honor an
+    // "Always overwrite" / "Always skip" choice made on an earlier file.
+    const refWithChain = overwriteApplyToAllRef as {
+      current: { action: OverwriteAction; enabled: boolean };
+      _promptChain?: Promise<void>;
+    };
+    const prevChain = refWithChain._promptChain ?? Promise.resolve();
+    let releaseChain!: () => void;
+    const nextChain = new Promise<void>((res) => { releaseChain = res; });
+    refWithChain._promptChain = prevChain.then(() => nextChain);
+    await prevChain;
+
+    try {
+      // Re-check apply-to-all after waiting for the previous prompt to finish
+      if (overwriteApplyToAllRef.current.enabled) {
+        if (overwriteApplyToAllRef.current.action === 'rename') {
+          return renameDestination();
+        }
+        return { action: overwriteApplyToAllRef.current.action, destinationExists };
+      }
+
+      // Show dialog and wait for user decision
+      return await new Promise<{ action: OverwriteAction; newName?: string; destinationExists: boolean }>((resolve) => {
+        setOverwriteDialog({
+          isOpen: true,
+          source: {
+            name: sourceName,
+            size: sourceSize,
+            modified: sourceModified,
+            isRemote: sourceIsRemote,
+          },
+          destination: {
+            name: destFile!.name,
+            size: destFile!.size || 0,
+            modified: destFile!.modified ? new Date(destFile!.modified) : undefined,
+            isRemote: !sourceIsRemote,
+          },
+          queueCount,
+          resolve: (result) => {
+            if (result.applyToAll) {
+              const applyToAllValue = { action: result.action, enabled: true };
+              if (typeof setOverwriteApplyToAll === 'function') {
+                setOverwriteApplyToAll(applyToAllValue);
+              }
+              overwriteApplyToAllRef.current = applyToAllValue;
+            }
+            resolve({ action: result.action, newName: result.newName, destinationExists });
+          },
+        });
       });
-    });
+    } finally {
+      releaseChain();
+    }
   }, [fileExistsAction, localFiles, remoteFiles]);
 
   const resetOverwriteSettings = useCallback(() => {

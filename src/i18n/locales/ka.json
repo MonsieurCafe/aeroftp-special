@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "გადაცემების გაგრძელებისას აპი განიბლოკა ან ანგარიში შეიცვალა. დარჩენილი გადაცემები არ დაიწყო. ხელახლა გააგრძელეთ ისინი.",
             "resumeOpenServer": "არ დაწყებულა: ეს გადაცემა რიგში ჩადგა {server}-თან სწრაფი დაკავშირებიდან. დაუკავშირდით იქ იმავე შესვლის მონაცემებით, შემდეგ განაახლეთ.",
             "resumeServerUnknown": "არ დაწყებულა: ეს გადაცემა რიგში ჩადგა სწრაფი დაკავშირებიდან და მისი სერვერი არ შენახულა. ხელახლა დაიწყეთ ფაილების პანელებიდან.",
-            "restoredRowsRefused": "აღუდგენელი გადაცემები: {count}. უცნობია, რომელ სერვერს ან ანგარიშს ეკუთვნის ისინი. თავად აღდგენას არცერთი ფაილი არ შეუცვლია, მაგრამ შეწყვეტილ გადაცემას შესაძლოა არასრული ფაილი დაეტოვებინა: შეამოწმეთ, სანამ მათ ხელახლა დაიწყებთ ფაილების პანელებიდან."
+            "restoredRowsRefused": "აღუდგენელი გადაცემები: {count}. უცნობია, რომელ სერვერს ან ანგარიშს ეკუთვნის ისინი. თავად აღდგენას არცერთი ფაილი არ შეუცვლია, მაგრამ შეწყვეტილ გადაცემას შესაძლოა არასრული ფაილი დაეტოვებინა: შეამოწმეთ, სანამ მათ ხელახლა დაიწყებთ ფაილების პანელებიდან.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "პარამეტრები",
@@ -2405,7 +2412,9 @@
             "cancel": "გაუქმება",
             "dialogLabel": "გადაწერის დადასტურება",
             "moreInQueue": "+{count} რიგში",
-            "unknownDate": "უცნობი"
+            "unknownDate": "უცნობი",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "რიგი",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "გაერთიანება და ყველა ფაილის გადაწერა",
             "mergeSkipIdentical": "გაერთიანება და იდენტურის გამოტოვება",
             "mergeOverwriteNewer": "გაერთიანება და მხოლოდ ახლის გადაწერა",
-            "skipFolder": "საქაღალდის გამოტოვება"
+            "skipFolder": "საქაღალდის გამოტოვება",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "ჯვარი",

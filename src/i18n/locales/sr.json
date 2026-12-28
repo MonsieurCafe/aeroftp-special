@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Апликација је откључана или је налог промењен док су се преноси настављали. Преостали нису покренути. Поново их наставите.",
             "resumeOpenServer": "Није покренуто: овај пренос је стављен у ред из брзог повезивања са {server}. Повежите се тамо са истом пријавом, затим га наставите.",
             "resumeServerUnknown": "Није покренуто: овај пренос је стављен у ред из брзог повезивања и његов сервер није сачуван. Покрените га поново из панела датотека.",
-            "restoredRowsRefused": "Преноси који нису враћени: {count}. Није познато ком серверу или корисничком налогу припадају. Само враћање није изменило ниједну датотеку, али је прекинути пренос можда оставио непотпуну датотеку: проверите пре него што их поново покренете из панела датотека."
+            "restoredRowsRefused": "Преноси који нису враћени: {count}. Није познато ком серверу или корисничком налогу припадају. Само враћање није изменило ниједну датотеку, али је прекинути пренос можда оставио непотпуну датотеку: проверите пре него што их поново покренете из панела датотека.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Подешавања",
@@ -2405,7 +2412,9 @@
             "cancel": "Откажи",
             "dialogLabel": "Потврда преписивања",
             "moreInQueue": "+{count} у реду",
-            "unknownDate": "Непознато"
+            "unknownDate": "Непознато",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Ред",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Споји и препиши све фајлове",
             "mergeSkipIdentical": "Споји и прескочи идентичне фајлове",
             "mergeOverwriteNewer": "Споји и препиши ако је новије",
-            "skipFolder": "Прескочи фасциклу"
+            "skipFolder": "Прескочи фасциклу",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Крст",

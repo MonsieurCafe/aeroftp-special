@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Na-unlock ang app o pinalitan ang account habang ipinagpapatuloy ang mga transfer. Hindi nasimulan ang mga natitira. Ipagpatuloy muli ang mga ito.",
             "resumeOpenServer": "Hindi nasimulan: ang paglilipat na ito ay na-queue mula sa isang mabilis na koneksyon sa {server}. Kumonekta roon gamit ang parehong login, pagkatapos ay ipagpatuloy ito.",
             "resumeServerUnknown": "Hindi nasimulan: ang paglilipat na ito ay na-queue mula sa isang mabilis na koneksyon at hindi na-save ang server nito. Simulan itong muli mula sa mga panel ng file.",
-            "restoredRowsRefused": "Mga transfer na hindi naibalik: {count}. Hindi alam kung saang server o account kabilang ang mga ito. Walang file na binago ng mismong pagbabalik, ngunit maaaring nag-iwan ng hindi kumpletong file ang isang naputol na transfer: suriin muna bago simulan muli ang mga ito mula sa mga panel ng file."
+            "restoredRowsRefused": "Mga transfer na hindi naibalik: {count}. Hindi alam kung saang server o account kabilang ang mga ito. Walang file na binago ng mismong pagbabalik, ngunit maaaring nag-iwan ng hindi kumpletong file ang isang naputol na transfer: suriin muna bago simulan muli ang mga ito mula sa mga panel ng file.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Mga Setting",
@@ -2405,7 +2412,9 @@
             "cancel": "Kanselahin",
             "dialogLabel": "Kumpirmasyon ng pag-overwrite",
             "moreInQueue": "+{count} sa pila",
-            "unknownDate": "Hindi alam"
+            "unknownDate": "Hindi alam",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Queue",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "I-merge at Patungan lahat ng file",
             "mergeSkipIdentical": "I-merge at Laktawan ang magkaparehong file",
             "mergeOverwriteNewer": "I-merge at Patungan kung mas bago",
-            "skipFolder": "Laktawan ang folder"
+            "skipFolder": "Laktawan ang folder",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Krus",

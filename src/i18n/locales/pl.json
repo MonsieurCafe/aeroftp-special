@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aplikacja została odblokowana lub przełączono konto podczas wznawiania transferów. Pozostałe nie zostały uruchomione. Wznów je ponownie.",
             "resumeOpenServer": "Nie rozpoczęto: ten transfer trafił do kolejki z szybkiego połączenia z {server}. Połącz się tam, używając tych samych danych logowania, a następnie go wznów.",
             "resumeServerUnknown": "Nie rozpoczęto: ten transfer trafił do kolejki z szybkiego połączenia, a jego serwer nie został zapisany. Uruchom go ponownie z paneli plików.",
-            "restoredRowsRefused": "Transfery, które nie zostały przywrócone: {count}. Nie wiadomo, do którego serwera lub konta należą. Samo przywracanie nie zmieniło żadnego pliku, ale przerwany transfer mógł pozostawić niekompletny plik: sprawdź to, zanim uruchomisz je ponownie z paneli plików."
+            "restoredRowsRefused": "Transfery, które nie zostały przywrócone: {count}. Nie wiadomo, do którego serwera lub konta należą. Samo przywracanie nie zmieniło żadnego pliku, ale przerwany transfer mógł pozostawić niekompletny plik: sprawdź to, zanim uruchomisz je ponownie z paneli plików.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Ustawienia",
@@ -2405,7 +2412,9 @@
             "cancel": "Anuluj",
             "dialogLabel": "Potwierdzenie nadpisania",
             "moreInQueue": "+{count} w kolejce",
-            "unknownDate": "Nieznany"
+            "unknownDate": "Nieznany",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Kolejka",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Scal i nadpisz wszystkie pliki",
             "mergeSkipIdentical": "Scal i pomiń identyczne pliki",
             "mergeOverwriteNewer": "Scal i nadpisz nowsze",
-            "skipFolder": "Pomiń folder"
+            "skipFolder": "Pomiń folder",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Krzyż",

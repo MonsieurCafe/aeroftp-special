@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Cafodd yr ap ei ddatgloi neu cafodd y cyfrif ei newid wrth i'r trosglwyddiadau gael eu hailddechrau. Ni chychwynnwyd y rhai sy'n weddill. Ailddechreuwch nhw eto.",
             "resumeOpenServer": "Heb ddechrau: rhoddwyd y trosglwyddiad hwn mewn ciw o gysylltiad cyflym â {server}. Cysylltwch yno gyda'r un manylion mewngofnodi, yna ailddechreuwch ef.",
             "resumeServerUnknown": "Heb ddechrau: rhoddwyd y trosglwyddiad hwn mewn ciw o gysylltiad cyflym ac ni chadwyd ei weinydd. Dechreuwch ef eto o'r paneli ffeiliau.",
-            "restoredRowsRefused": "Trosglwyddiadau nad ydynt wedi'u hadfer: {count}. Nid yw'n hysbys i ba weinydd neu gyfrif y maent yn perthyn. Ni newidiodd yr adferiad ei hun unrhyw ffeil, ond gallai trosglwyddiad y torrwyd ar ei draws fod wedi gadael un anghyflawn: gwiriwch cyn eu dechrau eto o'r paneli ffeiliau."
+            "restoredRowsRefused": "Trosglwyddiadau nad ydynt wedi'u hadfer: {count}. Nid yw'n hysbys i ba weinydd neu gyfrif y maent yn perthyn. Ni newidiodd yr adferiad ei hun unrhyw ffeil, ond gallai trosglwyddiad y torrwyd ar ei draws fod wedi gadael un anghyflawn: gwiriwch cyn eu dechrau eto o'r paneli ffeiliau.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Gosodiadau",
@@ -2405,7 +2412,9 @@
             "cancel": "Canslo",
             "dialogLabel": "Cadarnhau trosysgrifo",
             "moreInQueue": "+{count} yn y ciw",
-            "unknownDate": "Anhysbys"
+            "unknownDate": "Anhysbys",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Ciw",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Cyfuno a Throsysgrifo pob ffeil",
             "mergeSkipIdentical": "Cyfuno a Hepgor ffeiliau unfath",
             "mergeOverwriteNewer": "Cyfuno a Throsysgrifo os yn fwy newydd",
-            "skipFolder": "Hepgor ffolder"
+            "skipFolder": "Hepgor ffolder",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Croes",

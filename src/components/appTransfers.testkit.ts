@@ -36,6 +36,7 @@ import {
 } from './transferQueueActions';
 import type { TransferItem } from './TransferQueue';
 import { INITIAL_SCANNING_STATE } from './ScanningToast';
+import { folderMergeActionToBackend } from '../utils/queueConflictPolicy';
 
 /**
  * App's transfer closures, run with the IPC mocked: uploadFile, downloadFile,
@@ -349,7 +350,7 @@ export function fixture(options: Options = {}) {
     currentRemotePath: REMOTE, currentLocalPath: LOCAL, localFiles, localFiles2, sortedLocalFiles: localFiles, sortedLocalFiles2: localFiles2, remoteFiles,
     selectedRemoteFiles: new Set<string>(), setSelectedRemoteFiles: vi.fn(),
     humanLog, pendingFileLogIds: { current: new Map() }, pendingFileTargetPaths: { current: new Map() }, batchCancelledRef, unlockCount, unlocksSettled, stopCountRef, deleteGesturesRef, isDeletionCancelled, cancelLevelRef,
-    batchOpInFlightRef: { current: false }, batchGenerationRef: { current: 0 }, transfersInFlightRef: { current: 0 }, batchOperationPendingRef: { current: null }, folderOverwriteApplyToAll: { current: { action: 'merge_overwrite', enabled: false } },
+    batchOpInFlightRef: { current: false }, batchGenerationRef: { current: 0 }, transfersInFlightRef: { current: 0 }, batchOperationPendingRef: { current: null }, folderOverwriteApplyToAll: { current: { action: 'merge_overwrite', enabled: false } }, pendingFolderActionRef: { current: null }, effectiveFileExistsActionRef: { current: options.policy ?? 'skip' }, folderMergeActionToBackend,
     circuitBreaker: options.breaker ?? {
       reset: vi.fn(), recordSuccess: vi.fn(), recordFailure: () => ({ isFatal: false, retryable: false, shouldPause: false }),
       stateRef: { current: 'closed' }, pauseReasonRef: { current: null }, tripErrorKindRef: { current: null },

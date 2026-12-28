@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Appen blev låst op, eller der blev skiftet konto, mens overførslerne blev genoptaget. De resterende blev ikke startet. Genoptag dem igen.",
             "resumeOpenServer": "Ikke startet: denne overførsel blev sat i kø fra en hurtig forbindelse til {server}. Opret forbindelse dertil med det samme login, og genoptag den derefter.",
             "resumeServerUnknown": "Ikke startet: denne overførsel blev sat i kø fra en hurtig forbindelse, og dens server blev ikke gemt. Start den igen fra filpanelerne.",
-            "restoredRowsRefused": "Overførsler, som ikke er gendannet: {count}. Det vides ikke, hvilken server eller konto de tilhører. Selve gendannelsen ændrede ingen filer, men en afbrudt overførsel kan have efterladt en ufuldstændig fil: kontrollér det, før du starter dem igen fra filpanelerne."
+            "restoredRowsRefused": "Overførsler, som ikke er gendannet: {count}. Det vides ikke, hvilken server eller konto de tilhører. Selve gendannelsen ændrede ingen filer, men en afbrudt overførsel kan have efterladt en ufuldstændig fil: kontrollér det, før du starter dem igen fra filpanelerne.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Indstillinger",
@@ -2405,7 +2412,9 @@
             "cancel": "Annullér",
             "dialogLabel": "Bekræft overskrivning",
             "moreInQueue": "+{count} i kø",
-            "unknownDate": "Ukendt"
+            "unknownDate": "Ukendt",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Kø",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Flet og overskriv alle filer",
             "mergeSkipIdentical": "Flet og spring identiske filer over",
             "mergeOverwriteNewer": "Flet og overskriv hvis nyere",
-            "skipFolder": "Spring mappe over"
+            "skipFolder": "Spring mappe over",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Kryds",

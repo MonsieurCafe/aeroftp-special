@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Appen ble låst opp, eller kontoen ble byttet, mens overføringer ble gjenopptatt. De gjenværende ble ikke startet. Gjenoppta dem på nytt.",
             "resumeOpenServer": "Ikke startet: denne overføringen ble satt i kø fra en hurtigtilkobling til {server}. Koble til der med samme innlogging, og fortsett den deretter.",
             "resumeServerUnknown": "Ikke startet: denne overføringen ble satt i kø fra en hurtigtilkobling, og serveren ble ikke lagret. Start den på nytt fra filpanelene.",
-            "restoredRowsRefused": "Overføringer som ikke er gjenopprettet: {count}. Det er ukjent hvilken server eller konto de tilhører. Selve gjenopprettingen endret ingen filer, men en avbrutt overføring kan ha etterlatt en ufullstendig fil: kontroller dette før du starter dem på nytt fra filpanelene."
+            "restoredRowsRefused": "Overføringer som ikke er gjenopprettet: {count}. Det er ukjent hvilken server eller konto de tilhører. Selve gjenopprettingen endret ingen filer, men en avbrutt overføring kan ha etterlatt en ufullstendig fil: kontroller dette før du starter dem på nytt fra filpanelene.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Innstillinger",
@@ -2405,7 +2412,9 @@
             "cancel": "Avbryt",
             "dialogLabel": "Bekreft overskriving",
             "moreInQueue": "+{count} i kø",
-            "unknownDate": "Ukjent"
+            "unknownDate": "Ukjent",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Kø",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Slå sammen og overskriv alle filer",
             "mergeSkipIdentical": "Slå sammen og hopp over identiske filer",
             "mergeOverwriteNewer": "Slå sammen og overskriv hvis nyere",
-            "skipFolder": "Hopp over mappe"
+            "skipFolder": "Hopp over mappe",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Kryss",

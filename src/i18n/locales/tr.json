@@ -723,7 +723,14 @@
             "resumeEndedByUnlock": "Aktarımlar devam ettirilirken uygulamanın kilidi açıldı veya hesap değiştirildi. Kalan aktarımlar başlatılmadı. Bunları yeniden devam ettirin.",
             "resumeOpenServer": "Başlatılmadı: bu aktarım {server} sunucusuna yapılan hızlı bağlantıdan kuyruğa alınmıştı. Oraya aynı oturum bilgileriyle bağlanın, ardından sürdürün.",
             "resumeServerUnknown": "Başlatılmadı: bu aktarım hızlı bağlantıdan kuyruğa alınmıştı ve sunucusu kaydedilmedi. Dosya panellerinden yeniden başlatın.",
-            "restoredRowsRefused": "Geri yüklenmeyen aktarımlar: {count}. Hangi sunucuya veya hesaba ait oldukları bilinmiyor. Geri yükleme işlemi hiçbir dosyayı değiştirmedi, ancak yarıda kesilen bir aktarım eksik bir dosya bırakmış olabilir: bunları dosya panellerinden yeniden başlatmadan önce kontrol edin."
+            "restoredRowsRefused": "Geri yüklenmeyen aktarımlar: {count}. Hangi sunucuya veya hesaba ait oldukları bilinmiyor. Geri yükleme işlemi hiçbir dosyayı değiştirmedi, ancak yarıda kesilen bir aktarım eksik bir dosya bırakmış olabilir: bunları dosya panellerinden yeniden başlatmadan önce kontrol edin.",
+            "conflictPolicyTitle": "Conflict handling",
+            "conflictPolicyDefault": "Default (from Settings)",
+            "conflictPolicyAsk": "Always ask",
+            "conflictPolicySkip": "Always skip",
+            "conflictPolicyOverwrite": "Always overwrite",
+            "conflictPolicyMergeSkip": "Always merge and skip identical files",
+            "conflictPolicyMergeNewer": "Always merge and overwrite if newer"
         },
         "settings": {
             "title": "Ayarlar",
@@ -2405,7 +2412,9 @@
             "cancel": "İptal",
             "dialogLabel": "Üzerine yazma onayı",
             "moreInQueue": "Kuyrukta +{count}",
-            "unknownDate": "Bilinmiyor"
+            "unknownDate": "Bilinmiyor",
+            "alwaysOverwrite": "Always overwrite",
+            "alwaysSkip": "Always skip"
         },
         "statusbar": {
             "queue": "Kuyruk",
@@ -3945,7 +3954,8 @@
             "mergeOverwrite": "Birleştir ve tüm dosyaların üzerine yaz",
             "mergeSkipIdentical": "Birleştir ve aynı dosyaları atla",
             "mergeOverwriteNewer": "Birleştir ve yeniyse üzerine yaz",
-            "skipFolder": "Klasörü atla"
+            "skipFolder": "Klasörü atla",
+            "applyToAllFolders": "Do the same for remaining folders"
         },
         "appearance": {
             "patternCross": "Çarpı",
