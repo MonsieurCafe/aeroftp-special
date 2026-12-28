@@ -177,12 +177,22 @@ impl PortKnockConfig {
                 .ok_or_else(|| format!("Port knocking DNS lookup returned no IP for '{host}'"))?
         };
 
+        let ports_display = self
+            .steps
+            .iter()
+            .map(|step| step.port.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+
         tracing::info!(
-            "Port knocking {} ({}) across {} port(s)",
+            "Port knocking {} ({}) across {} port(s): {}",
             host,
             ip,
-            self.steps.len()
+            self.steps.len(),
+            ports_display
         );
+
+        crate::app_events::emit_port_knock_executed(host, &ip.to_string(), &ports_display);
 
         for (idx, step) in self.steps.iter().enumerate() {
             let target = SocketAddr::new(ip, step.port);

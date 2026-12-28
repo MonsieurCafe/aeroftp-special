@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Không thể dừng một lần thử kết nối trước đó và nó vẫn đang chạy, nên kết nối này chưa được bắt đầu. Hãy thử lại sau khi nó kết thúc.",
             "copyStopped": "Đã dừng sao chép",
             "stillConnectingBrowser": "AeroFTP đang chờ bạn hoàn tất đăng nhập trong trình duyệt của bạn. Hãy tiếp tục chờ, hoặc hủy kết nối (bạn cũng có thể nhấn Esc).",
-            "stillConnectingEmail": "{provider} có thể đang chờ bạn phê duyệt việc đăng nhập này qua email. Hãy kiểm tra hộp thư đến, làm mới hộp thư và phê duyệt thư đó để tiếp tục."
+            "stillConnectingEmail": "{provider} có thể đang chờ bạn phê duyệt việc đăng nhập này qua email. Hãy kiểm tra hộp thư đến, làm mới hộp thư và phê duyệt thư đó để tiếp tục.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Hơn cả FTP. Bộ công cụ hoàn chỉnh cho nhà phát triển.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Tải xuống {filename} thất bại: {reason}",
             "upload_error_reason": "Tải lên {filename} thất bại: {reason}",
             "servercopy_start": "[Sao chép từ xa] Đang sao chép {source} sang {dest}",
-            "servercopy_progress": "[Sao chép từ xa] Đang sao chép {source} sang {dest} (đối tượng: {done}/{total})"
+            "servercopy_progress": "[Sao chép từ xa] Đang sao chép {source} sang {dest} (đối tượng: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Chọn giao thức...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Không có thư mục con",
             "browseChildren": "Duyệt thư mục con",
             "ariaLabel": "Đường dẫn điều hướng",
-            "syncBoundaryTitle": "{path} (ranh giới đồng bộ)"
+            "syncBoundaryTitle": "{path} (ranh giới đồng bộ)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Đang kiểm tra {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay đã bị khóa do không hoạt động. Mở lại kho để tiếp tục.",
             "aerovaultOverlaySource": "Lớp phủ AeroVault đang hoạt động ({source})",
             "fileOperationsLabel": "Thao tác tệp",
-            "overlayBadge": "LỚP PHỦ"
+            "overlayBadge": "LỚP PHỦ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

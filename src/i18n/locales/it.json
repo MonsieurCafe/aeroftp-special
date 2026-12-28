@@ -2321,7 +2321,8 @@
             "remoteTargetChanged": "Nessuna modifica: il server, l'account o l'overlay cifrato è cambiato da quando l'azione è iniziata, oppure si sta ancora riconnettendo. Riprova sulla connessione attuale.",
             "connectEarlierNotStopped": "Non è stato possibile interrompere un tentativo di connessione precedente, che è ancora in corso, quindi questa connessione non è stata avviata. Riprova quando sarà terminato.",
             "stillConnectingBrowser": "AeroFTP sta aspettando che tu completi l'accesso nel browser. Attendi ancora, oppure annulla la connessione (puoi anche premere Esc).",
-            "stillConnectingEmail": "{provider} potrebbe essere in attesa che tu approvi questo accesso via email. Controlla la tua casella di posta in arrivo, aggiornala e approva il messaggio per continuare."
+            "stillConnectingEmail": "{provider} potrebbe essere in attesa che tu approvi questo accesso via email. Controlla la tua casella di posta in arrivo, aggiornala e approva il messaggio per continuare.",
+            "localPathSaved": "Percorso locale salvato"
         },
         "about": {
             "tagline": "Più che FTP. Un toolkit completo per sviluppatori.",
@@ -2636,7 +2637,8 @@
             "extract_details": "{input} → {output} (estratto)",
             "download_details": "({size} in {seconds}s)",
             "transfer_details": "({size} in {time})",
-            "servercopy_progress": "[Copia remota] Copia di {source} in {dest} (oggetti: {done}/{total})"
+            "servercopy_progress": "[Copia remota] Copia di {source} in {dest} (oggetti: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "folderOverwrite": {
             "title": "Cartella già esistente",
@@ -4478,7 +4480,9 @@
             "noSubdirectories": "Nessuna sottocartella",
             "browseChildren": "Sfoglia sottocartelle",
             "ariaLabel": "Percorso di navigazione",
-            "syncBoundaryTitle": "{path} (limite di sincronizzazione)"
+            "syncBoundaryTitle": "{path} (limite di sincronizzazione)",
+            "saveLocalPathEmpty": "Salva questa cartella come percorso locale del server",
+            "saveLocalPathSaved": "Percorso locale salvato: {path} (clicca per aggiornare)"
         },
         "bridge": {
             "checking": "Verifica di {app}…",
@@ -5196,7 +5200,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay bloccato per inattività. Riapri il vault per continuare.",
             "aerovaultOverlaySource": "Overlay AeroVault attivo ({source})",
             "fileOperationsLabel": "Operazioni sui file",
-            "overlayBadge": "OVERLAY"
+            "overlayBadge": "OVERLAY",
+            "reconnect": "Riconnetti",
+            "reconnectTooltip": "Forza la riconnessione senza chiudere la scheda"
         },
         "security": {
             "totp": {

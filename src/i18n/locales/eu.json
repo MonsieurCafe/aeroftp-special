@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Aurreko konexio-saiakera bat ezin izan da gelditu eta oraindik martxan dago, beraz konexio hau ez da hasi. Saiatu berriro amaitzen denean.",
             "copyStopped": "Kopia geldituta",
             "stillConnectingBrowser": "AeroFTP zain dago zure nabigatzailean saioa hastea amaitu arte. Jarraitu itxaroten edo utzi bertan behera konexioa (Esc ere saka dezakezu).",
-            "stillConnectingEmail": "Baliteke {provider} zain egotea zuk saio-hasiera hau posta elektronikoz onartu arte. Begiratu sarrerako ontzia, freskatu eta onartu mezua jarraitzeko."
+            "stillConnectingEmail": "Baliteke {provider} zain egotea zuk saio-hasiera hau posta elektronikoz onartu arte. Begiratu sarrerako ontzia, freskatu eta onartu mezua jarraitzeko.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "FTP baino gehiago. Garatzaileentzako tresna-sorta osoa.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Tokikoa] {filename} deskargatzeak huts egin du: {reason}",
             "upload_error_reason": "[Urrunekoa] {filename} igotzeak huts egin du: {reason}",
             "servercopy_start": "[Urruneko kopia] {source} {dest}(e)ra kopiatzen",
-            "servercopy_progress": "[Urruneko kopia] {source} {dest}(e)ra kopiatzen (objektuak: {done}/{total})"
+            "servercopy_progress": "[Urruneko kopia] {source} {dest}(e)ra kopiatzen (objektuak: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Aukeratu protokoloa...",
@@ -4036,7 +4038,9 @@
             "loading": "Kargatzen...",
             "browseChildren": "Azpikarpetak arakatu",
             "ariaLabel": "Nabigazio-bidea",
-            "syncBoundaryTitle": "{path} (sinkronizazio-muga)"
+            "syncBoundaryTitle": "{path} (sinkronizazio-muga)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} egiaztatzen…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay jardunik ezagatik blokeatu da. Ireki berriro kutxa gotorra jarraitzeko.",
             "aerovaultOverlaySource": "AeroVault geruza aktibo ({source})",
             "fileOperationsLabel": "Fitxategi-eragiketak",
-            "overlayBadge": "GERUZA"
+            "overlayBadge": "GERUZA",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

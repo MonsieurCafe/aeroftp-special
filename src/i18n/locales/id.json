@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Upaya koneksi sebelumnya tidak dapat dihentikan dan masih berjalan, sehingga koneksi ini tidak dimulai. Coba lagi setelah selesai.",
             "copyStopped": "Penyalinan dihentikan",
             "stillConnectingBrowser": "AeroFTP menunggu Anda menyelesaikan proses masuk di browser Anda. Terus tunggu, atau batalkan koneksi (Anda juga bisa menekan Esc).",
-            "stillConnectingEmail": "{provider} mungkin sedang menunggu Anda menyetujui proses masuk ini melalui email. Periksa kotak masuk Anda, segarkan, dan setujui pesan untuk melanjutkan."
+            "stillConnectingEmail": "{provider} mungkin sedang menunggu Anda menyetujui proses masuk ini melalui email. Periksa kotak masuk Anda, segarkan, dan setujui pesan untuk melanjutkan.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Lebih dari FTP. Perangkat lengkap untuk pengembang.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Gagal mengunduh {filename}: {reason}",
             "upload_error_reason": "Gagal mengunggah {filename}: {reason}",
             "servercopy_start": "[Salinan jarak jauh] Menyalin {source} ke {dest}",
-            "servercopy_progress": "[Salinan jarak jauh] Menyalin {source} ke {dest} (objek: {done}/{total})"
+            "servercopy_progress": "[Salinan jarak jauh] Menyalin {source} ke {dest} (objek: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Pilih protokol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Tidak ada subdirektori",
             "browseChildren": "Telusuri subdirektori",
             "ariaLabel": "Jalur navigasi",
-            "syncBoundaryTitle": "{path} (batas sinkronisasi)"
+            "syncBoundaryTitle": "{path} (batas sinkronisasi)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Memeriksa {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay terkunci karena tidak aktif. Buka kembali brankas untuk melanjutkan.",
             "aerovaultOverlaySource": "Lapisan AeroVault aktif ({source})",
             "fileOperationsLabel": "Operasi file",
-            "overlayBadge": "LAPISAN"
+            "overlayBadge": "LAPISAN",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

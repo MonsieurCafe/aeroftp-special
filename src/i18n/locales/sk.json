@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Predchádzajúci pokus o pripojenie sa nepodarilo zastaviť a stále beží, preto sa toto pripojenie nespustilo. Skúste to znova, keď skončí.",
             "copyStopped": "Kopírovanie zastavené",
             "stillConnectingBrowser": "AeroFTP čaká, kým dokončíte prihlásenie vo svojom prehliadači. Pokračujte v čakaní alebo zrušte pripojenie (môžete stlačiť aj Esc).",
-            "stillConnectingEmail": "{provider} možno čaká na schválenie tohto prihlásenia e-mailom. Skontrolujte svoju doručenú poštu, obnovte ju a schváľte správu, aby ste mohli pokračovať."
+            "stillConnectingEmail": "{provider} možno čaká na schválenie tohto prihlásenia e-mailom. Skontrolujte svoju doručenú poštu, obnovte ju a schváľte správu, aby ste mohli pokračovať.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Viac ako FTP. Kompletná sada nástrojov pre vývojárov.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Stiahnutie {filename} zlyhalo: {reason}",
             "upload_error_reason": "Nahratie {filename} zlyhalo: {reason}",
             "servercopy_start": "[Vzdialená kópia] Kopírovanie {source} do {dest}",
-            "servercopy_progress": "[Vzdialená kópia] Kopírovanie {source} do {dest} (objekty: {done}/{total})"
+            "servercopy_progress": "[Vzdialená kópia] Kopírovanie {source} do {dest} (objekty: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Vybrať protokol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Žiadne podadresáre",
             "browseChildren": "Prehliadať podadresáre",
             "ariaLabel": "Navigačná cesta",
-            "syncBoundaryTitle": "{path} (hranica synchronizácie)"
+            "syncBoundaryTitle": "{path} (hranica synchronizácie)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Kontrola {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay je uzamknutý kvôli nečinnosti. Pre pokračovanie znovu otvorte trezor.",
             "aerovaultOverlaySource": "Prekrytie AeroVault aktívne ({source})",
             "fileOperationsLabel": "Operácie so súbormi",
-            "overlayBadge": "PREKRYTIE"
+            "overlayBadge": "PREKRYTIE",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

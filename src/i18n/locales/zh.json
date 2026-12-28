@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "之前的连接尝试无法停止且仍在运行，因此未启动此次连接。请在其结束后重试。",
             "copyStopped": "复制已停止",
             "stillConnectingBrowser": "AeroFTP 正在等待您在浏览器中完成登录。请继续等待，或取消连接（也可以按 Esc 键）。",
-            "stillConnectingEmail": "{provider} 可能正在等待您通过电子邮件批准此次登录。请检查您的收件箱并刷新，然后批准该邮件以继续。"
+            "stillConnectingEmail": "{provider} 可能正在等待您通过电子邮件批准此次登录。请检查您的收件箱并刷新，然后批准该邮件以继续。",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "不仅仅是 FTP。完整的开发者工具包。",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "下载 {filename} 失败：{reason}",
             "upload_error_reason": "上传 {filename} 失败：{reason}",
             "servercopy_start": "[远程复制] 正在将 {source} 复制到 {dest}",
-            "servercopy_progress": "[远程复制] 正在将 {source} 复制到 {dest}（对象：{done}/{total}）"
+            "servercopy_progress": "[远程复制] 正在将 {source} 复制到 {dest}（对象：{done}/{total}）",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "选择协议...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "没有子目录",
             "browseChildren": "浏览子目录",
             "ariaLabel": "面包屑导航",
-            "syncBoundaryTitle": "{path} (同步边界)"
+            "syncBoundaryTitle": "{path} (同步边界)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "正在检查 {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay 因不活动已锁定。请重新打开保险库以继续。",
             "aerovaultOverlaySource": "AeroVault 覆盖层已启用 ({source})",
             "fileOperationsLabel": "文件操作",
-            "overlayBadge": "覆盖层"
+            "overlayBadge": "覆盖层",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

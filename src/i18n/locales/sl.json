@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Prejšnjega poskusa povezave ni bilo mogoče ustaviti in se še izvaja, zato ta povezava ni bila zagnana. Poskusite znova, ko se konča.",
             "copyStopped": "Kopiranje ustavljeno",
             "stillConnectingBrowser": "AeroFTP čaka, da dokončate prijavo v brskalniku. Še naprej počakajte ali prekličite povezavo (pritisnete lahko tudi Esc).",
-            "stillConnectingEmail": "{provider} morda čaka, da odobrite to prijavo po e-pošti. Preverite svoj nabiralnik, osvežite ga in odobrite sporočilo, da nadaljujete."
+            "stillConnectingEmail": "{provider} morda čaka, da odobrite to prijavo po e-pošti. Preverite svoj nabiralnik, osvežite ga in odobrite sporočilo, da nadaljujete.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Več kot FTP. Popolno razvojno orodje.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Prenos {filename} ni uspel: {reason}",
             "upload_error_reason": "Nalaganje {filename} ni uspelo: {reason}",
             "servercopy_start": "[Oddaljena kopija] Kopiranje {source} v {dest}",
-            "servercopy_progress": "[Oddaljena kopija] Kopiranje {source} v {dest} (objekti: {done}/{total})"
+            "servercopy_progress": "[Oddaljena kopija] Kopiranje {source} v {dest} (objekti: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Izberi protokol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Ni podimenikov",
             "browseChildren": "Brskaj po podmapah",
             "ariaLabel": "Navigacijska pot",
-            "syncBoundaryTitle": "{path} (meja sinhronizacije)"
+            "syncBoundaryTitle": "{path} (meja sinhronizacije)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Preverjanje {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay je zaklenjen zaradi nedejavnosti. Za nadaljevanje znova odprite trezor.",
             "aerovaultOverlaySource": "Prekrivni sloj AeroVault aktiven ({source})",
             "fileOperationsLabel": "Operacije z datotekami",
-            "overlayBadge": "PREKRIVANJE"
+            "overlayBadge": "PREKRIVANJE",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

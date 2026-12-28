@@ -322,7 +322,8 @@
             "compress_details_grew": "{input} → {output} (grew {percent}%)",
             "extract_details": "{input} → {output} (expanded)",
             "download_details": "({size} in {seconds}s)",
-            "transfer_details": "({size} in {time})"
+            "transfer_details": "({size} in {time})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "activityPanel": {
             "awaitingCommands": "Awaiting commands...",
@@ -1269,7 +1270,9 @@
             "pathMismatch": "Path mismatch",
             "showAll": "Show collapsed segments",
             "ariaLabel": "Breadcrumb",
-            "syncBoundaryTitle": "{path} (sync boundary)"
+            "syncBoundaryTitle": "{path} (sync boundary)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Checking {app}…",
@@ -4752,7 +4755,8 @@
             "navigationFailed": "Navigation failed: {error}",
             "transferComplete": "{count} file(s) copied",
             "createFailed": "Create failed",
-            "unknownServer": "Unknown"
+            "unknownServer": "Unknown",
+            "localPathSaved": "Local path saved"
         },
         "toolbar": {
             "aerovaultOverlayActive": "AeroVault container overlay active - click to detach",
@@ -4766,7 +4770,9 @@
             "showRemote": "Show remote",
             "aerovaultOverlaySource": "AeroVault overlay active ({source})",
             "fileOperationsLabel": "File operations",
-            "overlayBadge": "OVERLAY"
+            "overlayBadge": "OVERLAY",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "transfer": {
             "activityLog": "Activity Log",

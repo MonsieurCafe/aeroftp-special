@@ -97,6 +97,8 @@ export interface LocalFilePanelProps {
   currentPath: string;
   onNavigate: (path: string) => void;
   onRefresh: (path: string) => void;
+  savedLocalPath?: string;
+  onSaveLocalPath?: () => void;
   isPathCoherent: boolean;
   isSyncPathMismatch: boolean;
   isSyncNavigation: boolean;
@@ -241,6 +243,8 @@ export const LocalFilePanel: React.FC<LocalFilePanelProps> = ({
   currentPath,
   onNavigate,
   onRefresh,
+  savedLocalPath,
+  onSaveLocalPath,
   isPathCoherent,
   isSyncPathMismatch,
   isSyncNavigation,
@@ -663,6 +667,8 @@ export const LocalFilePanel: React.FC<LocalFilePanelProps> = ({
                 isCoherent={isPathCoherent && !isSyncPathMismatch}
                 minPath={isSyncNavigation && syncBasePaths ? syncBasePaths.local : undefined}
                 onSegmentContextMenu={onPathContextMenu}
+                savedLocalPath={savedLocalPath}
+                onSaveLocalPath={onSaveLocalPath}
                 t={t}
               />
             </div>

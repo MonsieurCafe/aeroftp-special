@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Não foi possível parar uma tentativa de ligação anterior e ela ainda está em execução, por isso esta ligação não foi iniciada. Tente novamente quando terminar.",
             "copyStopped": "Cópia interrompida",
             "stillConnectingBrowser": "O AeroFTP está aguardando você terminar o início de sessão no seu navegador. Continue aguardando ou cancele a conexão (também pode pressionar Esc).",
-            "stillConnectingEmail": "O {provider} pode estar aguardando você aprovar este início de sessão por e-mail. Verifique sua caixa de entrada, atualize-a e aprove a mensagem para continuar."
+            "stillConnectingEmail": "O {provider} pode estar aguardando você aprovar este início de sessão por e-mail. Verifique sua caixa de entrada, atualize-a e aprove a mensagem para continuar.",
+            "localPathSaved": "Caminho local salvo"
         },
         "about": {
             "tagline": "Mais que FTP. Um kit de ferramentas completo para desenvolvedores.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Falha ao transferir {filename}: {reason}",
             "upload_error_reason": "Falha ao enviar {filename}: {reason}",
             "servercopy_start": "[Cópia remota] A copiar {source} para {dest}",
-            "servercopy_progress": "[Cópia remota] A copiar {source} para {dest} (objetos: {done}/{total})"
+            "servercopy_progress": "[Cópia remota] A copiar {source} para {dest} (objetos: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Selecionar protocolo...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Sem subdiretórios",
             "browseChildren": "Navegar nas subpastas",
             "ariaLabel": "Trilha de navegação",
-            "syncBoundaryTitle": "{path} (limite de sincronização)"
+            "syncBoundaryTitle": "{path} (limite de sincronização)",
+            "saveLocalPathEmpty": "Salvar esta pasta como caminho local do servidor",
+            "saveLocalPathSaved": "Caminho local salvo: {path} (clique para atualizar)"
         },
         "bridge": {
             "checking": "Verificando {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay bloqueado por inatividade. Reabra o cofre para continuar.",
             "aerovaultOverlaySource": "Sobreposição AeroVault ativa ({source})",
             "fileOperationsLabel": "Operações de arquivo",
-            "overlayBadge": "SOBREPOSIÇÃO"
+            "overlayBadge": "SOBREPOSIÇÃO",
+            "reconnect": "Reconectar",
+            "reconnectTooltip": "Forçar reconexão sem fechar a aba"
         },
         "security": {
             "totp": {

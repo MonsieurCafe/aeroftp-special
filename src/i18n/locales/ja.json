@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "以前の接続試行を停止できず、まだ実行中のため、今回の接続は開始されませんでした。終了してからもう一度お試しください。",
             "copyStopped": "コピーを停止しました",
             "stillConnectingBrowser": "AeroFTP は、ブラウザでサインインを完了するのを待っています。このまま待つか、接続をキャンセルしてください（Esc キーでもキャンセルできます）。",
-            "stillConnectingEmail": "{provider} は、このサインインをメールで承認するようお待ちしている可能性があります。受信トレイを確認して更新し、メッセージを承認して続行してください。"
+            "stillConnectingEmail": "{provider} は、このサインインをメールで承認するようお待ちしている可能性があります。受信トレイを確認して更新し、メッセージを承認して続行してください。",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "FTPを超えて。完全な開発者ツールキット。",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "{filename} のダウンロードに失敗しました: {reason}",
             "upload_error_reason": "{filename} のアップロードに失敗しました: {reason}",
             "servercopy_start": "[リモートコピー] {source} を {dest} にコピー中",
-            "servercopy_progress": "[リモートコピー] {source} を {dest} にコピー中（オブジェクト：{done}/{total}）"
+            "servercopy_progress": "[リモートコピー] {source} を {dest} にコピー中（オブジェクト：{done}/{total}）",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "プロトコルを選択...",
@@ -4011,7 +4013,9 @@
             "noSubdirectories": "サブディレクトリはありません",
             "browseChildren": "サブディレクトリを参照",
             "ariaLabel": "パンくずリスト",
-            "syncBoundaryTitle": "{path} (同期の境界)"
+            "syncBoundaryTitle": "{path} (同期の境界)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} を確認中…",
@@ -4784,7 +4788,9 @@
             "aerovaultOverlayExpired": "非アクティブのため AeroVault Overlay がロックされました。続行するにはボルトを再度開いてください。",
             "aerovaultOverlaySource": "AeroVault オーバーレイ有効 ({source})",
             "fileOperationsLabel": "ファイル操作",
-            "overlayBadge": "オーバーレイ"
+            "overlayBadge": "オーバーレイ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "masterPassword": {
             "autoLockTimeout": "自動ロックタイムアウト",

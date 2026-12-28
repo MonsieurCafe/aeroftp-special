@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "O încercare de conectare anterioară nu a putut fi oprită și încă rulează, așa că această conexiune nu a fost pornită. Încercați din nou după ce se termină.",
             "copyStopped": "Copierea a fost oprită",
             "stillConnectingBrowser": "AeroFTP așteaptă să finalizați conectarea în browser. Continuați să așteptați sau anulați conexiunea (puteți apăsa și Esc).",
-            "stillConnectingEmail": "{provider} poate aștepta să aprobați această conectare prin e-mail. Verificați-vă căsuța de e-mail, actualizați-o și aprobați mesajul pentru a continua."
+            "stillConnectingEmail": "{provider} poate aștepta să aprobați această conectare prin e-mail. Verificați-vă căsuța de e-mail, actualizați-o și aprobați mesajul pentru a continua.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Mai mult decât FTP. Un set complet de instrumente pentru dezvoltatori.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Descărcarea {filename} a eșuat: {reason}",
             "upload_error_reason": "Încărcarea {filename} a eșuat: {reason}",
             "servercopy_start": "[Copiere la distanță] Se copiază {source} în {dest}",
-            "servercopy_progress": "[Copiere la distanță] Se copiază {source} în {dest} (obiecte: {done}/{total})"
+            "servercopy_progress": "[Copiere la distanță] Se copiază {source} în {dest} (obiecte: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Selectare protocol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Niciun subdirector",
             "browseChildren": "Răsfoiți subfolderele",
             "ariaLabel": "Cale de navigare",
-            "syncBoundaryTitle": "{path} (limită de sincronizare)"
+            "syncBoundaryTitle": "{path} (limită de sincronizare)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Se verifică {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay blocat din cauza inactivității. Redeschideți seiful pentru a continua.",
             "aerovaultOverlaySource": "Suprapunere AeroVault activă ({source})",
             "fileOperationsLabel": "Operații cu fișiere",
-            "overlayBadge": "SUPRAPUNERE"
+            "overlayBadge": "SUPRAPUNERE",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

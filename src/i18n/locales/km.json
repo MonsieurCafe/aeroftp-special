@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "ការព្យាយាមតភ្ជាប់មុនមិនអាចបញ្ឈប់បានទេ ហើយនៅតែដំណើរការ ដូច្នេះការតភ្ជាប់នេះមិនត្រូវបានចាប់ផ្តើមទេ។ សូមព្យាយាមម្តងទៀតនៅពេលវាបញ្ចប់។",
             "copyStopped": "បានបញ្ឈប់ការចម្លង",
             "stillConnectingBrowser": "AeroFTP កំពុងរង់ចាំអ្នកឱ្យបញ្ចប់ការចូលគណនីនៅក្នុងកម្មវិធីរុករករបស់អ្នក។ សូមរង់ចាំបន្ត ឬបោះបង់ការតភ្ជាប់ (អ្នកក៏អាចចុច Esc បានដែរ)។",
-            "stillConnectingEmail": "{provider} ប្រហែលជាកំពុងរង់ចាំឱ្យអ្នកយល់ព្រមលើការចូលគណនីនេះតាមរយៈអ៊ីមែល។ សូមពិនិត្យប្រអប់សារចូលរបស់អ្នក ធ្វើបច្ចុប្បន្នភាពវា ហើយយល់ព្រមលើសារនោះដើម្បីបន្ត។"
+            "stillConnectingEmail": "{provider} ប្រហែលជាកំពុងរង់ចាំឱ្យអ្នកយល់ព្រមលើការចូលគណនីនេះតាមរយៈអ៊ីមែល។ សូមពិនិត្យប្រអប់សារចូលរបស់អ្នក ធ្វើបច្ចុប្បន្នភាពវា ហើយយល់ព្រមលើសារនោះដើម្បីបន្ត។",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "លើសពី FTP។ ប្រអប់ឧបករណ៍អ្នកអភិវឌ្ឍន៍ពេញលេញ។",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Local] ការទាញយក {filename} បានបរាជ័យ: {reason}",
             "upload_error_reason": "[Remote] ការផ្ទុកឡើង {filename} បានបរាជ័យ: {reason}",
             "servercopy_start": "[ចម្លងពីចម្ងាយ] កំពុងចម្លង {source} ទៅ {dest}",
-            "servercopy_progress": "[ចម្លងពីចម្ងាយ] កំពុងចម្លង {source} ទៅ {dest} (វត្ថុ: {done}/{total})"
+            "servercopy_progress": "[ចម្លងពីចម្ងាយ] កំពុងចម្លង {source} ទៅ {dest} (វត្ថុ: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "ជ្រើសរើសពិធីការ...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "គ្មានថតរង",
             "browseChildren": "រកមើលថតរង",
             "ariaLabel": "ផ្លូវរុករក",
-            "syncBoundaryTitle": "{path} (ព្រំដែនធ្វើសមកាលកម្ម)"
+            "syncBoundaryTitle": "{path} (ព្រំដែនធ្វើសមកាលកម្ម)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "កំពុងពិនិត្យ {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay ត្រូវបានចាក់សោដោយសារតែអសកម្ម។ បើក Vault ម្តងទៀតដើម្បីបន្ត។",
             "aerovaultOverlaySource": "ស្រទាប់ AeroVault កំពុងដំណើរការ ({source})",
             "fileOperationsLabel": "ប្រតិបត្តិការឯកសារ",
-            "overlayBadge": "ស្រទាប់"
+            "overlayBadge": "ស្រទាប់",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Iepriekšējo savienojuma mēģinājumu nevarēja apturēt, un tas joprojām darbojas, tāpēc šis savienojums netika sākts. Mēģiniet vēlreiz, kad tas beigsies.",
             "copyStopped": "Kopēšana apturēta",
             "stillConnectingBrowser": "AeroFTP gaida, kamēr jūs pabeidzat pierakstīšanos savā pārlūkprogrammā. Turpiniet gaidīt vai atceliet savienojumu (varat arī nospiest Esc).",
-            "stillConnectingEmail": "Iespējams, {provider} gaida, ka jūs apstiprināsiet šo pierakstīšanos pa e-pastu. Pārbaudiet savu iesūtni, atsvaidziniet to un apstipriniet ziņojumu, lai turpinātu."
+            "stillConnectingEmail": "Iespējams, {provider} gaida, ka jūs apstiprināsiet šo pierakstīšanos pa e-pastu. Pārbaudiet savu iesūtni, atsvaidziniet to un apstipriniet ziņojumu, lai turpinātu.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Vairāk nekā FTP. Pilns izstrādātāja rīku komplekts.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Neizdevās lejupielādēt {filename}: {reason}",
             "upload_error_reason": "Neizdevās augšupielādēt {filename}: {reason}",
             "servercopy_start": "[Attālināta kopija] Kopē {source} uz {dest}",
-            "servercopy_progress": "[Attālināta kopija] Kopē {source} uz {dest} (objekti: {done}/{total})"
+            "servercopy_progress": "[Attālināta kopija] Kopē {source} uz {dest} (objekti: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Izvēlēties protokolu...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Nav apakšdirektoriju",
             "browseChildren": "Pārlūkot apakšmapes",
             "ariaLabel": "Navigācijas ceļš",
-            "syncBoundaryTitle": "{path} (sinhronizācijas robeža)"
+            "syncBoundaryTitle": "{path} (sinhronizācijas robeža)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Pārbauda {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay ir bloķēts neaktivitātes dēļ. Lai turpinātu, atveriet seifu vēlreiz.",
             "aerovaultOverlaySource": "AeroVault pārklājums aktīvs ({source})",
             "fileOperationsLabel": "Failu darbības",
-            "overlayBadge": "PĀRKLĀJUMS"
+            "overlayBadge": "PĀRKLĀJUMS",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

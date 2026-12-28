@@ -32,3 +32,28 @@ pub fn emit_mega_warmup_notice() {
         let _ = handle.emit(MEGA_WARMUP_EVENT, MEGA_WARMUP_MESSAGE);
     }
 }
+
+/// Frontend event name emitted whenever port knocking executes against a host.
+pub const PORT_KNOCK_EVENT: &str = "port-knock-executed";
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PortKnockEventPayload {
+    pub host: String,
+    pub ip: String,
+    pub ports: String,
+}
+
+/// Emit a port-knocking activity event to the GUI Activity Log.
+/// No-op in the CLI (no handle registered).
+pub fn emit_port_knock_executed(host: &str, ip: &str, ports: &str) {
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit(
+            PORT_KNOCK_EVENT,
+            PortKnockEventPayload {
+                host: host.to_string(),
+                ip: ip.to_string(),
+                ports: ports.to_string(),
+            },
+        );
+    }
+}

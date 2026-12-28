@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Nid oedd modd atal ymgais cysylltu gynharach ac mae'n dal i redeg, felly ni ddechreuwyd y cysylltiad hwn. Ceisiwch eto pan fydd wedi gorffen.",
             "copyStopped": "Copïo wedi'i atal",
             "stillConnectingBrowser": "Mae AeroFTP yn aros i chi orffennu fewngofnodi yn eich porwr. Daliwch i aros, neu canslwch y cysylltiad (gallwch hefyd wasgu Esc).",
-            "stillConnectingEmail": "Efallai bod {provider} yn aros i chi gymeradwyo'r fewngofnodi hwn drwy e-bost. Gwiriwch eich mewnflwch, adnewyddwch ef a chymeradwiwch y neges i barhau."
+            "stillConnectingEmail": "Efallai bod {provider} yn aros i chi gymeradwyo'r fewngofnodi hwn drwy e-bost. Gwiriwch eich mewnflwch, adnewyddwch ef a chymeradwiwch y neges i barhau.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Mwy na FTP. Pecyn datblygu cyflawn.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Lleol] Methodd lawrlwytho {filename}: {reason}",
             "upload_error_reason": "[Pell] Methodd uwchlwytho {filename}: {reason}",
             "servercopy_start": "[Copi pell] Yn copïo {source} i {dest}",
-            "servercopy_progress": "[Copi pell] Yn copïo {source} i {dest} (gwrthrychau: {done}/{total})"
+            "servercopy_progress": "[Copi pell] Yn copïo {source} i {dest} (gwrthrychau: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Dewis protocol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Dim is-gyfeiriaduron",
             "browseChildren": "Pori isgyfeiriaduron",
             "ariaLabel": "Llwybr llywio",
-            "syncBoundaryTitle": "{path} (ffin cysoni)"
+            "syncBoundaryTitle": "{path} (ffin cysoni)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Gwirio {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "Mae troshaen AeroVault wedi'i chloi oherwydd anweithgarwch. Ailagorwch y gladdgell i barhau.",
             "aerovaultOverlaySource": "Troshaen AeroVault yn weithredol ({source})",
             "fileOperationsLabel": "Gweithrediadau ffeiliau",
-            "overlayBadge": "TROSHAEN"
+            "overlayBadge": "TROSHAEN",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

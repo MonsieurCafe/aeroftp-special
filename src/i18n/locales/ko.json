@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "이전 연결 시도를 중지할 수 없고 아직 실행 중이어서 이번 연결은 시작되지 않았습니다. 종료된 후 다시 시도하세요.",
             "copyStopped": "복사 중지됨",
             "stillConnectingBrowser": "AeroFTP가 브라우저에서 로그인을 완료하실 때까지 기다리고 있습니다. 계속 기다리거나 연결을 취소하세요 (Esc 키를 눌러도 됩니다).",
-            "stillConnectingEmail": "{provider}이(가) 이메일로 이 로그인을 승인해 주시기를 기다리고 있을 수 있습니다. 받은편지함을 확인하고 새로 고친 후 메시지를 승인하여 계속 진행하세요."
+            "stillConnectingEmail": "{provider}이(가) 이메일로 이 로그인을 승인해 주시기를 기다리고 있을 수 있습니다. 받은편지함을 확인하고 새로 고친 후 메시지를 승인하여 계속 진행하세요.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "FTP 그 이상. 완벽한 개발자 툴킷.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "{filename} 다운로드 실패: {reason}",
             "upload_error_reason": "{filename} 업로드 실패: {reason}",
             "servercopy_start": "[원격 복사] {source}을(를) {dest}(으)로 복사하는 중",
-            "servercopy_progress": "[원격 복사] {source}을(를) {dest}(으)로 복사하는 중 (개체: {done}/{total})"
+            "servercopy_progress": "[원격 복사] {source}을(를) {dest}(으)로 복사하는 중 (개체: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "프로토콜 선택...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "하위 디렉토리 없음",
             "browseChildren": "하위 디렉터리 탐색",
             "ariaLabel": "탐색 경로",
-            "syncBoundaryTitle": "{path} (동기화 경계)"
+            "syncBoundaryTitle": "{path} (동기화 경계)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} 확인 중…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "비활성으로 인해 AeroVault Overlay가 잠겼습니다. 계속하려면 보관소를 다시 여세요.",
             "aerovaultOverlaySource": "AeroVault 오버레이 활성 ({source})",
             "fileOperationsLabel": "파일 작업",
-            "overlayBadge": "오버레이"
+            "overlayBadge": "오버레이",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

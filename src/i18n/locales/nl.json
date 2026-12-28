@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Een eerdere verbindingspoging kon niet worden gestopt en loopt nog, dus deze verbinding is niet gestart. Probeer het opnieuw zodra die is beëindigd.",
             "copyStopped": "Kopiëren gestopt",
             "stillConnectingBrowser": "AeroFTP wacht tot u het inloggen in uw browser hebt afgerond. Blijf wachten of annuleer de verbinding (u kunt ook op Esc drukken).",
-            "stillConnectingEmail": "{provider} wacht mogelijk op uw goedkeuring van dit inloggen via e-mail. Controleer uw inbox, vernieuw deze en keur het bericht goed om door te gaan."
+            "stillConnectingEmail": "{provider} wacht mogelijk op uw goedkeuring van dit inloggen via e-mail. Controleer uw inbox, vernieuw deze en keur het bericht goed om door te gaan.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Meer dan FTP. Een complete ontwikkelaarstoolkit.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Downloaden van {filename} mislukt: {reason}",
             "upload_error_reason": "Uploaden van {filename} mislukt: {reason}",
             "servercopy_start": "[Externe kopie] {source} wordt gekopieerd naar {dest}",
-            "servercopy_progress": "[Externe kopie] {source} wordt gekopieerd naar {dest} (objecten: {done}/{total})"
+            "servercopy_progress": "[Externe kopie] {source} wordt gekopieerd naar {dest} (objecten: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Selecteer protocol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Geen submappen",
             "browseChildren": "Subdirectories doorbladeren",
             "ariaLabel": "Kruimelpad",
-            "syncBoundaryTitle": "{path} (synchronisatiegrens)"
+            "syncBoundaryTitle": "{path} (synchronisatiegrens)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} controleren…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay vergrendeld wegens inactiviteit. Open de kluis opnieuw om door te gaan.",
             "aerovaultOverlaySource": "AeroVault-overlay actief ({source})",
             "fileOperationsLabel": "Bestandsbewerkingen",
-            "overlayBadge": "OVERLAY"
+            "overlayBadge": "OVERLAY",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "ไม่สามารถหยุดความพยายามเชื่อมต่อก่อนหน้านี้ได้และยังคงทำงานอยู่ จึงไม่ได้เริ่มการเชื่อมต่อนี้ โปรดลองอีกครั้งเมื่อสิ้นสุดแล้ว",
             "copyStopped": "หยุดการคัดลอกแล้ว",
             "stillConnectingBrowser": "AeroFTP กำลังรอให้คุณดำเนินการลงชื่อเข้าใช้ในเบราว์เซอร์ของคุณให้เสร็จสิ้น โปรดรอต่อไป หรือยกเลิกการเชื่อมต่อ (คุณสามารถกด Esc ได้เช่นกัน)",
-            "stillConnectingEmail": "{provider} อาจกำลังรอให้คุณอนุมัติการลงชื่อเข้าใช้นี้ทางอีเมล โปรดตรวจสอบกล่องจดหมายเข้าของคุณ รีเฟรชกล่องจดหมายเข้า และอนุมัติข้อความเพื่อดำเนินการต่อ"
+            "stillConnectingEmail": "{provider} อาจกำลังรอให้คุณอนุมัติการลงชื่อเข้าใช้นี้ทางอีเมล โปรดตรวจสอบกล่องจดหมายเข้าของคุณ รีเฟรชกล่องจดหมายเข้า และอนุมัติข้อความเพื่อดำเนินการต่อ",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "มากกว่า FTP ชุดเครื่องมือครบวงจรสำหรับนักพัฒนา",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "ดาวน์โหลด {filename} ล้มเหลว: {reason}",
             "upload_error_reason": "อัปโหลด {filename} ล้มเหลว: {reason}",
             "servercopy_start": "[คัดลอกระยะไกล] กำลังคัดลอก {source} ไปยัง {dest}",
-            "servercopy_progress": "[คัดลอกระยะไกล] กำลังคัดลอก {source} ไปยัง {dest} (ออบเจ็กต์: {done}/{total})"
+            "servercopy_progress": "[คัดลอกระยะไกล] กำลังคัดลอก {source} ไปยัง {dest} (ออบเจ็กต์: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "เลือกโปรโตคอล...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "ไม่มีไดเรกทอรีย่อย",
             "browseChildren": "เรียกดูไดเรกทอรีย่อย",
             "ariaLabel": "เส้นทางการนำทาง",
-            "syncBoundaryTitle": "{path} (ขอบเขตการซิงค์)"
+            "syncBoundaryTitle": "{path} (ขอบเขตการซิงค์)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "กำลังตรวจสอบ {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay ถูกล็อกเนื่องจากไม่มีการใช้งาน เปิดห้องนิรภัยอีกครั้งเพื่อดำเนินการต่อ",
             "aerovaultOverlaySource": "โอเวอร์เลย์ AeroVault ทำงานอยู่ ({source})",
             "fileOperationsLabel": "การดำเนินการไฟล์",
-            "overlayBadge": "โอเวอร์เลย์"
+            "overlayBadge": "โอเวอร์เลย์",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

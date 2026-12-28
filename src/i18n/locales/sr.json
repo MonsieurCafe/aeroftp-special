@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Претходни покушај повезивања није могао да се заустави и још увек траје, па ово повезивање није покренуто. Покушајте поново када се заврши.",
             "copyStopped": "Копирање заустављено",
             "stillConnectingBrowser": "AeroFTP чека да завршите пријаву у прегледачу. Наставите да чекате или откажите везу (можете притиснути и Esc).",
-            "stillConnectingEmail": "{provider} можда чека да одобрите ову пријаву путем е-поште. Проверите своје пријемно сандуче, освежите га и одобрите поруку да бисте наставили."
+            "stillConnectingEmail": "{provider} можда чека да одобрите ову пријаву путем е-поште. Проверите своје пријемно сандуче, освежите га и одобрите поруку да бисте наставили.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Више од FTP-а. Комплетан развојни алат.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Локално] Неуспешно преузимање {filename}: {reason}",
             "upload_error_reason": "[Удаљено] Неуспешно отпремање {filename}: {reason}",
             "servercopy_start": "[Удаљена копија] Копирање {source} у {dest}",
-            "servercopy_progress": "[Удаљена копија] Копирање {source} у {dest} (објекти: {done}/{total})"
+            "servercopy_progress": "[Удаљена копија] Копирање {source} у {dest} (објекти: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Изабери протокол...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Нема поддиректоријума",
             "browseChildren": "Прегледај подфасцикле",
             "ariaLabel": "Навигациона путања",
-            "syncBoundaryTitle": "{path} (граница синхронизације)"
+            "syncBoundaryTitle": "{path} (граница синхронизације)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Провера {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay је закључан због неактивности. Поново отворите трезор да наставите.",
             "aerovaultOverlaySource": "AeroVault слој активан ({source})",
             "fileOperationsLabel": "Операције са датотекама",
-            "overlayBadge": "СЛОЈ"
+            "overlayBadge": "СЛОЈ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

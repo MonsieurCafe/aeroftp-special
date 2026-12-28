@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Egy korábbi csatlakozási kísérletet nem sikerült leállítani, és még fut, ezért ez a kapcsolat nem indult el. Próbálja újra, amint befejeződött.",
             "copyStopped": "Másolás leállítva",
             "stillConnectingBrowser": "Az AeroFTP arra vár, hogy befejezze a bejelentkezést a böngészőjében. Várjon tovább, vagy szakítsa meg a kapcsolatot (az Esc billentyűt is megnyomhatja).",
-            "stillConnectingEmail": "Lehetséges, hogy a(z) {provider} arra vár, hogy e-mailben jóváhagyja ezt a bejelentkezést. Ellenőrizze a beérkező üzeneteit, frissítse azokat, és hagyja jóvá az üzenetet a folytatáshoz."
+            "stillConnectingEmail": "Lehetséges, hogy a(z) {provider} arra vár, hogy e-mailben jóváhagyja ezt a bejelentkezést. Ellenőrizze a beérkező üzeneteit, frissítse azokat, és hagyja jóvá az üzenetet a folytatáshoz.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Több mint FTP. Teljes fejlesztői eszközkészlet.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "{filename} letöltése sikertelen: {reason}",
             "upload_error_reason": "{filename} feltöltése sikertelen: {reason}",
             "servercopy_start": "[Távoli másolás] {source} másolása ide: {dest}",
-            "servercopy_progress": "[Távoli másolás] {source} másolása ide: {dest} (objektumok: {done}/{total})"
+            "servercopy_progress": "[Távoli másolás] {source} másolása ide: {dest} (objektumok: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Protokoll kiválasztása...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Nincsenek alkönyvtárak",
             "browseChildren": "Almappák böngészése",
             "ariaLabel": "Navigációs útvonal",
-            "syncBoundaryTitle": "{path} (szinkronizálási határ)"
+            "syncBoundaryTitle": "{path} (szinkronizálási határ)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} ellenőrzése…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "Az AeroVault Overlay inaktivitás miatt zárolva. A folytatáshoz nyissa meg újra a széfet.",
             "aerovaultOverlaySource": "AeroVault réteg aktív ({source})",
             "fileOperationsLabel": "Fájlműveletek",
-            "overlayBadge": "RÉTEG"
+            "overlayBadge": "RÉTEG",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

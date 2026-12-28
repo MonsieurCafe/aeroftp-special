@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Jaribio la awali la kuunganisha halikuweza kusimamishwa na bado linaendelea, kwa hiyo muunganisho huu haukuanzishwa. Jaribu tena likimalizika.",
             "copyStopped": "Kunakili kumesimamishwa",
             "stillConnectingBrowser": "AeroFTP inasubiri ukamilishe kuingia kwenye kivinjari chako. Endelea kusubiri, au ghairi muunganisho (unaweza pia kubonyeza Esc).",
-            "stillConnectingEmail": "{provider} inaweza kuwa inasubiri uidhinishe kuingia huku kwa barua pepe. Angalia kikasha chako cha barua pepe, fanya upya kikasha hicho na uidhinishe ujumbe ili kuendelea."
+            "stillConnectingEmail": "{provider} inaweza kuwa inasubiri uidhinishe kuingia huku kwa barua pepe. Angalia kikasha chako cha barua pepe, fanya upya kikasha hicho na uidhinishe ujumbe ili kuendelea.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Zaidi ya FTP. Zana kamili za msanidi.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Ndani] Imeshindikana kupakua {filename}: {reason}",
             "upload_error_reason": "[Mbali] Imeshindikana kupakia {filename}: {reason}",
             "servercopy_start": "[Nakala ya mbali] Inanakili {source} hadi {dest}",
-            "servercopy_progress": "[Nakala ya mbali] Inanakili {source} hadi {dest} (vipengee: {done}/{total})"
+            "servercopy_progress": "[Nakala ya mbali] Inanakili {source} hadi {dest} (vipengee: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Chagua itifaki...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Hakuna saraka ndogo",
             "browseChildren": "Vinjari saraka ndogo",
             "ariaLabel": "Njia ya urambazaji",
-            "syncBoundaryTitle": "{path} (mpaka wa usawazishaji)"
+            "syncBoundaryTitle": "{path} (mpaka wa usawazishaji)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Inakagua {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "Tabaka la AeroVault limefungwa kutokana na kutotumika. Fungua tena hazina ili kuendelea.",
             "aerovaultOverlaySource": "Tabaka la AeroVault linatumika ({source})",
             "fileOperationsLabel": "Shughuli za faili",
-            "overlayBadge": "TABAKA"
+            "overlayBadge": "TABAKA",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Aiempaa yhteydenottoyritystä ei voitu pysäyttää ja se on yhä käynnissä, joten tätä yhteyttä ei aloitettu. Yritä uudelleen, kun se on päättynyt.",
             "copyStopped": "Kopiointi pysäytetty",
             "stillConnectingBrowser": "AeroFTP odottaa kirjautumisen viimeistelemistä selaimessasi. Jatka odottamista tai peruuta yhteys (voit myös painaa Esc).",
-            "stillConnectingEmail": "{provider} saattaa odottaa, että hyväksyt tämän kirjautumisen sähköpostitse. Tarkista sähköpostilaatikkosi, päivitä se ja hyväksy viesti jatkaaksesi."
+            "stillConnectingEmail": "{provider} saattaa odottaa, että hyväksyt tämän kirjautumisen sähköpostitse. Tarkista sähköpostilaatikkosi, päivitä se ja hyväksy viesti jatkaaksesi.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Enemmän kuin FTP. Täydellinen kehittäjän työkalupakki.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Tiedoston {filename} lataus epäonnistui: {reason}",
             "upload_error_reason": "Tiedoston {filename} lähetys epäonnistui: {reason}",
             "servercopy_start": "[Etäkopio] Kopioidaan {source} kohteeseen {dest}",
-            "servercopy_progress": "[Etäkopio] Kopioidaan {source} kohteeseen {dest} (objektit: {done}/{total})"
+            "servercopy_progress": "[Etäkopio] Kopioidaan {source} kohteeseen {dest} (objektit: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Valitse protokolla...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Ei alihakemistoja",
             "browseChildren": "Selaa alihakemistoja",
             "ariaLabel": "Murupolku",
-            "syncBoundaryTitle": "{path} (synkronoinnin raja)"
+            "syncBoundaryTitle": "{path} (synkronoinnin raja)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Tarkistetaan {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay on lukittu käyttämättömyyden vuoksi. Avaa holvi uudelleen jatkaaksesi.",
             "aerovaultOverlaySource": "AeroVault-peite käytössä ({source})",
             "fileOperationsLabel": "Tiedostotoiminnot",
-            "overlayBadge": "PEITE"
+            "overlayBadge": "PEITE",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

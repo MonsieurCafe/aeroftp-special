@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Ekki tókst að stöðva fyrri tengingartilraun og hún er enn í gangi, því var þessi tenging ekki ræst. Reyndu aftur þegar henni lýkur.",
             "copyStopped": "Afritun stöðvuð",
             "stillConnectingBrowser": "AeroFTP bíður eftir að þú klárir innskráningu í vafranum þínum. Haltu áfram að bíða eða hættu við tenginguna (þú getur líka ýtt á Esc).",
-            "stillConnectingEmail": "{provider} bíður kannski eftir að þú samþykkir þessa innskráningu með tölvupósti. Skoðaðu pósthólfið þitt, endurnýjaðu það og samþykktu skilaboðin til að halda áfram."
+            "stillConnectingEmail": "{provider} bíður kannski eftir að þú samþykkir þessa innskráningu með tölvupósti. Skoðaðu pósthólfið þitt, endurnýjaðu það og samþykktu skilaboðin til að halda áfram.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Meira en FTP. Heildarverkfærapakki fyrir þróunaraðila.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Staðbundinn] Niðurhal {filename} mistókst: {reason}",
             "upload_error_reason": "[Fjartengdur] Upphleðsla {filename} mistókst: {reason}",
             "servercopy_start": "[Fjartengd afritun] Afrita {source} í {dest}",
-            "servercopy_progress": "[Fjartengd afritun] Afrita {source} í {dest} (hlutir: {done}/{total})"
+            "servercopy_progress": "[Fjartengd afritun] Afrita {source} í {dest} (hlutir: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Veldu samskiptareglu...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Engar undirmöppur",
             "browseChildren": "Skoða undirmöppur",
             "ariaLabel": "Slóðaleiðsögn",
-            "syncBoundaryTitle": "{path} (samstillingarmörk)"
+            "syncBoundaryTitle": "{path} (samstillingarmörk)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Athuga {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay læst vegna aðgerðaleysis. Opnaðu hvelfinguna aftur til að halda áfram.",
             "aerovaultOverlaySource": "AeroVault-yfirlag virkt ({source})",
             "fileOperationsLabel": "Skráaaðgerðir",
-            "overlayBadge": "YFIRLAG"
+            "overlayBadge": "YFIRLAG",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

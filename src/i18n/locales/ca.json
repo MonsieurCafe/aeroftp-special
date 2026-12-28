@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "No s'ha pogut aturar un intent de connexió anterior i encara s'està executant, per això aquesta connexió no s'ha iniciat. Torneu-ho a provar quan acabi.",
             "copyStopped": "Còpia aturada",
             "stillConnectingBrowser": "AeroFTP està esperant que acabi d'iniciar sessió al navegador. Continuï esperant o cancel·li la connexió (també pot prémer Esc).",
-            "stillConnectingEmail": "{provider} pot ser que estigui esperant que aprovi aquest inici de sessió per correu electrònic. Revisi la seva safata d'entrada, actualitzi-la i aprovi el missatge per continuar."
+            "stillConnectingEmail": "{provider} pot ser que estigui esperant que aprovi aquest inici de sessió per correu electrònic. Revisi la seva safata d'entrada, actualitzi-la i aprovi el missatge per continuar.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Més que FTP. Un conjunt complet d'eines per a desenvolupadors.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "La baixada de {filename} ha fallat: {reason}",
             "upload_error_reason": "La pujada de {filename} ha fallat: {reason}",
             "servercopy_start": "[Còpia remota] Copiant {source} a {dest}",
-            "servercopy_progress": "[Còpia remota] Copiant {source} a {dest} (objectes: {done}/{total})"
+            "servercopy_progress": "[Còpia remota] Copiant {source} a {dest} (objectes: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Seleccioni protocol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "No hi ha subdirectoris",
             "browseChildren": "Explora subcarpetes",
             "ariaLabel": "Ruta de navegació",
-            "syncBoundaryTitle": "{path} (límit de sincronització)"
+            "syncBoundaryTitle": "{path} (límit de sincronització)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Comprovant {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay s'ha bloquejat per inactivitat. Torni a obrir la caixa forta per continuar.",
             "aerovaultOverlaySource": "Superposició AeroVault activa ({source})",
             "fileOperationsLabel": "Operacions de fitxers",
-            "overlayBadge": "SUPERPOSICIÓ"
+            "overlayBadge": "SUPERPOSICIÓ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

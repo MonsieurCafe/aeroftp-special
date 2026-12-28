@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Попередню спробу підключення не вдалося зупинити, і вона досі виконується, тому це підключення не було запущено. Повторіть спробу після її завершення.",
             "copyStopped": "Копіювання зупинено",
             "stillConnectingBrowser": "AeroFTP чекає, коли ви завершите вхід у браузері. Продовжуйте чекати або скасуйте підключення (можна також натиснути Esc).",
-            "stillConnectingEmail": "{provider} може чекати, щоб ви схвалили цей вхід електронною поштою. Перевірте свою поштову скриньку, оновіть її і схваліть повідомлення, щоб продовжити."
+            "stillConnectingEmail": "{provider} може чекати, щоб ви схвалили цей вхід електронною поштою. Перевірте свою поштову скриньку, оновіть її і схваліть повідомлення, щоб продовжити.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Більше ніж FTP. Повний набір інструментів розробника.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Локально] Не вдалося завантажити {filename}: {reason}",
             "upload_error_reason": "[Віддалено] Не вдалося завантажити {filename}: {reason}",
             "servercopy_start": "[Віддалене копіювання] Копіювання {source} до {dest}",
-            "servercopy_progress": "[Віддалене копіювання] Копіювання {source} до {dest} (об'єкти: {done}/{total})"
+            "servercopy_progress": "[Віддалене копіювання] Копіювання {source} до {dest} (об'єкти: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Виберіть протокол...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Немає підкаталогів",
             "browseChildren": "Переглянути підкаталоги",
             "ariaLabel": "Навігаційний ланцюжок",
-            "syncBoundaryTitle": "{path} (межа синхронізації)"
+            "syncBoundaryTitle": "{path} (межа синхронізації)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Перевірка {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay заблоковано через неактивність. Відкрийте сховище знову, щоб продовжити.",
             "aerovaultOverlaySource": "Оверлей AeroVault активний ({source})",
             "fileOperationsLabel": "Операції з файлами",
-            "overlayBadge": "ОВЕРЛЕЙ"
+            "overlayBadge": "ОВЕРЛЕЙ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

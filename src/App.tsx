@@ -463,7 +463,7 @@ import {
   Archive, Image, FileType, Code, Database, Clock,
   Copy, Clipboard, ClipboardPaste, ClipboardList, Scissors, ExternalLink, List, LayoutGrid, CheckCircle2, AlertTriangle, Share2, Send, Info,
   Lock, LockOpen, Unlock, Server, XCircle, History, Users, FolderSync, Replace, PanelLeft, Rows3, Zap,
-  MoreHorizontal, Tag, Layers, Snowflake, Bot, Terminal, Star, MessageSquare, FileSpreadsheet, Presentation, LinkIcon, ArrowRight, ArrowRightLeft, Columns2, FileKey, KeyRound
+  MoreHorizontal, Tag, Layers, Snowflake, Bot, Terminal, Star, MessageSquare, FileSpreadsheet, Presentation, LinkIcon, ArrowRight, ArrowRightLeft, Columns2, FileKey, KeyRound, PlugZap, Save
 } from 'lucide-react';
 
 const isMegaCmdQuotaProfile = (
@@ -603,6 +603,12 @@ import {
   resolveEffectiveFolderDecision,
   folderMergeActionToBackend,
 } from './utils/queueConflictPolicy';
+import {
+  type ServerLocalPathIdentity,
+  getRememberedServerLocalPath,
+  rememberServerLocalPath,
+  formatPortKnockingPorts,
+} from './utils/serverLocalPathMemory';
 import { useDragAndDrop, type RemoteDragTarget } from './hooks/useDragAndDrop';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import type { FormsGuard } from './components/IntroHub/formDraft';
@@ -6748,6 +6754,26 @@ const App: React.FC = () => {
     }));
   });
 
+  // Deduplicate port-knocking log entries emitted by Rust when the frontend
+  // already logged the sequence right before the connect call.
+  const lastPortKnockLogRef = useRef<{ ports: string; at: number } | null>(null);
+  const logPortKnockingIfConfigured = useCallback((options?: ConnectionParams['options']) => {
+    if (!options?.portKnockingEnabled) return;
+    const ports = formatPortKnockingPorts(options.portKnockingSequence);
+    if (!ports) return;
+    lastPortKnockLogRef.current = { ports, at: Date.now() };
+    humanLog.logRaw('activity.port_knocking', 'CONNECT', { ports }, 'success');
+  }, [humanLog]);
+
+  useTauriListener<{ host: string; ip: string; ports: string }>('port-knock-executed', (event) => {
+    const ports = event.payload?.ports?.trim();
+    if (!ports) return;
+    const last = lastPortKnockLogRef.current;
+    if (last && last.ports === ports && Date.now() - last.at < 2500) return;
+    lastPortKnockLogRef.current = { ports, at: Date.now() };
+    humanLog.logRaw('activity.port_knocking', 'CONNECT', { ports }, 'success');
+  });
+
   // Auto-enable debug mode when Cyber theme is active, disable when switching away
   useEffect(() => {
     const isCyber = getEffectiveTheme(theme, isDark) === 'cyber';
@@ -9265,6 +9291,7 @@ const App: React.FC = () => {
     port: number,
     protocol: string,
     attemptToken?: string | null,
+    options?: ConnectionParams['options'],
   ): Promise<{ resolvedIp: string | null; connectingLogId: string | null; hostname: string | null }> => {
     if (!server || CLOUD_API_PROTOCOLS.includes(protocol)) return { resolvedIp: null, connectingLogId: null, hostname: null };
     // The bare host, from a full URL, a host with a path or query, a port or
@@ -9274,6 +9301,7 @@ const App: React.FC = () => {
     if (!hostname) return { resolvedIp: null, connectingLogId: null, hostname: null };
     // A local bridge is never looked up and gets no DNS row (isLocalBridge).
     if (isLocalBridge(server, port)) {
+      logPortKnockingIfConfigured(options);
       const connectingLogId = humanLog.logRaw('activity.connecting_to', 'CONNECT', { ip: hostname, port: String(port) }, 'running');
       return { resolvedIp: null, connectingLogId, hostname };
     }
@@ -9294,6 +9322,7 @@ const App: React.FC = () => {
       const error = outcome.kind === 'failed' ? outcome.error : t('ai.coding.timedOutAfter', { seconds: DNS_LOG_TIMEOUT_MS / 1000 });
       humanLog.updateEntry(dnsLogId, { status: 'error', message: t('activity.dns_failed', { hostname, error }) });
     }
+    logPortKnockingIfConfigured(options);
     const connectingLogId = humanLog.logRaw('activity.connecting_to', 'CONNECT',
       { ip: resolvedIp || hostname, port: String(port) }, 'running');
     return { resolvedIp, connectingLogId, hostname };
@@ -9948,10 +9977,14 @@ const App: React.FC = () => {
           }
         } catch { /* best-effort: keep the generic name / global dir */ }
       }
-      // Navigate to initial local directory if specified
-      if (oauthLocalDir) {
-        oauthLocalDir = await safeChangeLocalDirectory(oauthLocalDir);
-      }
+      // Navigate to initial local directory if specified, or restore remembered per-server local path
+      oauthLocalDir = await resolveConnectLocalDirectory(oauthLocalDir, {
+        savedServerId: effectiveParams.savedServerId,
+        protocol: effectiveParams.protocol,
+        server: effectiveParams.server,
+        port: effectiveParams.port,
+        username: effectiveParams.username,
+      });
       // Create session: profile name titles the tab, fresh files avoid stale closure
       if (await createSession(
         oauthTabName,
@@ -10254,7 +10287,7 @@ const App: React.FC = () => {
           heldProbeToken = holdConnectAttempt();
         }
         const connHost = connectLogHost(protocol, effectiveParams.server, providerParams, () => getProviderHostFallback(protocol, effectiveParams.username));
-        const { resolvedIp: connIp, hostname: connLogHost, connectingLogId } = await logConnectionSteps(connHost, effectiveParams.port || 443, protocol, heldProbeToken);
+        const { resolvedIp: connIp, hostname: connLogHost, connectingLogId } = await logConnectionSteps(connHost, effectiveParams.port || 443, protocol, heldProbeToken, effectiveParams.options);
         const providerReceipt: ConnectReceipt = { phase: connectPhase };
         await connectUnderRow(connectingLogId, () => runConnect('provider_connect', providerParams, undefined, providerReceipt, heldProbeToken));
         const providerReplacedAt = providerReceipt.mark!;
@@ -10431,11 +10464,14 @@ const App: React.FC = () => {
           connectListingLogIdRef.current = logListingComplete(response.current_path, files.length);
         }
 
-        // Navigate to initial local directory if specified
-        let providerLocalPath = currentLocalPath;
-        if (quickConnectDirs.localDir) {
-          providerLocalPath = await safeChangeLocalDirectory(quickConnectDirs.localDir);
-        }
+        // Navigate to initial local directory if specified, or restore remembered per-server local path
+        const providerLocalPath = await resolveConnectLocalDirectory(quickConnectDirs.localDir, {
+          savedServerId: effectiveParams.savedServerId,
+          protocol,
+          server: effectiveParams.server,
+          port: effectiveParams.port,
+          username: effectiveParams.username,
+        });
 
         // Given no folder, the connect landed in the login folder the server
         // picks: the start of a profile that names none, kept with the tab.
@@ -10568,7 +10604,7 @@ const App: React.FC = () => {
         return;
       }
       ftpHeldToken = holdConnectAttempt();
-      const { resolvedIp: ftpIp, hostname: ftpLogHost, connectingLogId: ftpConnLogId } = await logConnectionSteps(effectiveParams.server, effectiveParams.port || 21, ftpProto, ftpHeldToken);
+      const { resolvedIp: ftpIp, hostname: ftpLogHost, connectingLogId: ftpConnLogId } = await logConnectionSteps(effectiveParams.server, effectiveParams.port || 21, ftpProto, ftpHeldToken, effectiveParams.options);
       const ftpReceipt: ConnectReceipt = { phase: connectPhase };
       await connectUnderRow(ftpConnLogId, () => runConnect('connect_ftp', {
         ...(effectiveParams as unknown as Record<string, unknown>),
@@ -10614,11 +10650,14 @@ const App: React.FC = () => {
       if (ftpResponse) {
         logListingComplete(ftpResponse.current_path || '/', ftpResponse.files?.length || 0);
       }
-      // Navigate to initial local directory if specified
-      let ftpLocalPath = currentLocalPath;
-      if (quickConnectDirs.localDir) {
-        ftpLocalPath = await safeChangeLocalDirectory(quickConnectDirs.localDir);
-      }
+      // Navigate to initial local directory if specified, or restore remembered per-server local path
+      const ftpLocalPath = await resolveConnectLocalDirectory(quickConnectDirs.localDir, {
+        savedServerId: effectiveParams.savedServerId,
+        protocol: effectiveParams.protocol,
+        server: effectiveParams.server,
+        port: effectiveParams.port,
+        username: effectiveParams.username,
+      });
       // Create session tab for FTP/FTPS/SFTP connections: pass fresh files to avoid stale closure
       if (await createSession(
         effectiveParams.displayName || effectiveParams.server,
@@ -10906,17 +10945,32 @@ const App: React.FC = () => {
   // refused host key, a cancel or a failed reconnect resolve false, so a
   // caller that acts on the tab next (a launch's navigation) does not act on
   // the tab the user is still on.
-  const switchSession = async (sessionId: string, connectScope = new ConnectScope(), launch?: LaunchConnectOpts): Promise<boolean> => {
+  const switchSession = async (sessionId: string, connectScope = new ConnectScope(), launch?: LaunchConnectOpts, forceReconnect = false): Promise<boolean> => {
     connectScope.assert();
     // Find the target session from current sessions state
-    const targetSession = sessions.find(s => s.id === sessionId);
-    if (!targetSession) return false;
+    const rawTargetSession = sessions.find(s => s.id === sessionId);
+    if (!rawTargetSession) return false;
 
-    // If already on this session but in AeroFile mode, just restore remote panel
-    if (activeSessionId === sessionId) {
+    // If already on this session and not forcing reconnect, just restore remote panel
+    if (activeSessionId === sessionId && !forceReconnect) {
       if (!showRemotePanel) setShowRemotePanel(true);
       return true;
     }
+
+    // When forcing a reconnect on the active tab, preserve the live folder paths
+    // rather than an older snapshot stored before recent navigation.
+    const targetSession = activeSessionId === sessionId
+      ? {
+          ...rawTargetSession,
+          remotePath: currentRemotePath,
+          localPath: currentLocalPath,
+          remoteFiles: [...remoteFiles],
+          localFiles: [...localFiles],
+          isSyncNavigation,
+          syncBasePaths,
+          aeroVaultOverlaySession,
+        }
+      : rawTargetSession;
     // Once the switch has started replacing the backend, a switch that fails
     // or is cancelled leaves nothing active (the target tab goes back to
     // `cached`): the tab it left has lost the backend too, so either tab
@@ -11099,7 +11153,7 @@ const App: React.FC = () => {
       // use it from here on (review on #1712). A live slot reuse and the
       // other branches rebuild nothing and keep the tab's own.
       let reconnectedParams: ConnectionParams | null = null;
-      if (!targetSession.cryptOverlay) {
+      if (!targetSession.cryptOverlay && !forceReconnect) {
         try {
           stillAlive = await connectScope.step(() => invoke<boolean>('provider_probe_alive', probeAliveArgs(targetSession.connectionParams, protocol)));
         } catch { connectScope.assert();
@@ -11288,6 +11342,7 @@ const App: React.FC = () => {
               : null;
 
             logger.debug('[switchSession] provider protocol:', providerParams.protocol);
+            logPortKnockingIfConfigured(openedParams.options);
             await connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, switchReceipt));
             switchReplacedAt = switchReceipt.mark!.replacements;
             loggedIn = true;
@@ -11321,6 +11376,7 @@ const App: React.FC = () => {
         } catch { connectScope.assert();
           // Ignore if not connected to OAuth
         }
+        logPortKnockingIfConfigured(targetSession.connectionParams.options);
         await connectScope.step(() => runConnect('connect_ftp', {
           ...(targetSession.connectionParams as unknown as Record<string, unknown>),
           trustPasvAddress: loadedOptionOn(targetSession.connectionParams.options, 'trustPasvAddress'),
@@ -12954,6 +13010,19 @@ const App: React.FC = () => {
     humanLog.logNavigate(opened, false);
     addRecentPath(opened);
     settleLocalFolder(opened);
+    if (isConnected && showRemotePanel && activeSessionId) {
+      const currentTab = sessions.find(s => s.id === activeSessionId);
+      if (currentTab) {
+        rememberServerLocalPath({
+          savedServerId: currentTab.savedServerId || currentTab.connectionParams.savedServerId,
+          protocol: currentTab.connectionParams.protocol,
+          server: currentTab.connectionParams.server,
+          port: currentTab.connectionParams.port,
+          username: currentTab.connectionParams.username,
+        }, opened);
+        setSessions(prev => prev.map(s => s.id === activeSessionId ? { ...s, localPath: opened } : s));
+      }
+    }
     if (opened !== path) return opened;
 
     // Navigation Sync: mirror to remote panel if enabled.
@@ -13132,6 +13201,50 @@ const App: React.FC = () => {
     remoteFiles,
     selectedRemoteFiles,
   ]);
+
+  // Silently restore a remembered per-server local path if it still exists on disk.
+  // If it no longer exists or is unreachable, keep the current local path unchanged.
+  const tryRestoreRememberedLocalDirectory = async (path: string): Promise<string> => {
+    const before = loadLocalNavigationRef.current;
+    const home = await homeDir().catch(() => systemRoot());
+    if (loadLocalNavigationRef.current !== before) return currentLocalPathRef.current;
+    const folder = localFolderHere(path, home);
+    if (!folder) return currentLocalPathRef.current;
+    try {
+      const files = await invoke<LocalFile[]>('get_local_files', {
+        path: folder,
+        showHidden: showHiddenFiles,
+      });
+      if (loadLocalNavigationRef.current !== before) return currentLocalPathRef.current;
+      setLocalFiles(files);
+      setCurrentLocalPath(folder);
+      currentLocalPathRef.current = folder;
+      humanLog.logNavigate(folder, false);
+      addRecentPath(folder);
+      settleLocalFolder(folder);
+      return folder;
+    } catch {
+      return currentLocalPathRef.current;
+    }
+  };
+
+  // Resolve the local folder to open upon connecting:
+  // 1) Explicit profile/form "Local Path" if configured (with normal fallback warning if missing)
+  // 2) Otherwise, last remembered local path for this server (silently keeping current local path if gone)
+  const resolveConnectLocalDirectory = async (
+    explicitLocalDir: string | undefined,
+    identity: ServerLocalPathIdentity,
+  ): Promise<string> => {
+    const explicit = explicitLocalDir?.trim();
+    if (explicit) {
+      return await safeChangeLocalDirectory(explicit);
+    }
+    const remembered = getRememberedServerLocalPath(identity);
+    if (remembered) {
+      return await tryRestoreRememberedLocalDirectory(remembered);
+    }
+    return currentLocalPathRef.current;
+  };
 
   // Safe local path navigation with fallback for invalid paths
   // (e.g. imported backup from another PC with different directory structure)
@@ -24761,7 +24874,7 @@ const App: React.FC = () => {
                       savedHeldProbeToken = holdConnectAttempt();
                     }
                     const savedConnHost = connectLogHost(connectedParams.protocol, connectedParams.server, providerParams, () => getProviderHostFallback(connectedParams.protocol, connectedParams.username));
-                    const { resolvedIp: savedIp, hostname: savedConnLogHost, connectingLogId: savedConnLogId } = await connectScope.step(() => logConnectionSteps(savedConnHost, connectedParams.port || 443, connectedParams.protocol || 'ftp', savedHeldProbeToken));
+                    const { resolvedIp: savedIp, hostname: savedConnLogHost, connectingLogId: savedConnLogId } = await connectScope.step(() => logConnectionSteps(savedConnHost, connectedParams.port || 443, connectedParams.protocol || 'ftp', savedHeldProbeToken, connectedParams.options));
                       const savedProviderReceipt: ConnectReceipt = { phase: connectPhase };
                       await connectUnderRow(savedConnLogId, () => connectScope.step(() => runConnect('provider_connect', providerParams, connectScope, savedProviderReceipt, savedHeldProbeToken)));
                       const savedProviderReplacedAt = savedProviderReceipt.mark!;
@@ -24852,10 +24965,13 @@ const App: React.FC = () => {
                       connectListingLogIdRef.current = logListingComplete(response.current_path, files.length);
                     }
 
-                    let resolvedLocalPath2 = currentLocalPath;
-                    if (localInitialPath) {
-                      resolvedLocalPath2 = await connectScope.step(() => safeChangeLocalDirectory(localInitialPath));
-                    }
+                    const resolvedLocalPath2 = await connectScope.step(() => resolveConnectLocalDirectory(localInitialPath, {
+                      savedServerId: connectedParams.savedServerId || normalizedParams.savedServerId,
+                      protocol: connectedParams.protocol,
+                      server: connectedParams.server,
+                      port: connectedParams.port,
+                      username: connectedParams.username,
+                    }));
 
                     // Given no folder, the connect landed in the login folder
                     // the server picks: the start of a profile that names none.
@@ -24970,7 +25086,7 @@ const App: React.FC = () => {
                     return 'failed' as const;
                   }
                   savedFtpHeldToken = holdConnectAttempt();
-                  const { resolvedIp: savedFtpIp, hostname: savedFtpLogHost, connectingLogId: savedFtpConnLogId } = await connectScope.step(() => logConnectionSteps(params.server, params.port || 21, savedFtpProto, savedFtpHeldToken));
+                  const { resolvedIp: savedFtpIp, hostname: savedFtpLogHost, connectingLogId: savedFtpConnLogId } = await connectScope.step(() => logConnectionSteps(params.server, params.port || 21, savedFtpProto, savedFtpHeldToken, params.options));
                   const savedFtpReceipt: ConnectReceipt = { phase: connectPhase };
                   await connectUnderRow(savedFtpConnLogId, () => connectScope.step(() => runConnect('connect_ftp', {
                     ...(params as unknown as Record<string, unknown>),
@@ -25007,10 +25123,13 @@ const App: React.FC = () => {
                     logListingComplete(savedFtpResponse.current_path || '/', savedFtpResponse.files?.length || 0);
                   }
 
-                  let resolvedLocalPath3 = currentLocalPath;
-                  if (localInitialPath) {
-                    resolvedLocalPath3 = await connectScope.step(() => safeChangeLocalDirectory(localInitialPath));
-                  }
+                  const resolvedLocalPath3 = await connectScope.step(() => resolveConnectLocalDirectory(localInitialPath, {
+                    savedServerId: params.savedServerId,
+                    protocol: params.protocol,
+                    server: params.server,
+                    port: params.port,
+                    username: params.username,
+                  }));
                   // Use displayName if provided, otherwise extract from server
                   const sessionName = params.displayName || serverHost(params.server);
                   if (await connectScope.step(() => createSession(
@@ -25129,6 +25248,18 @@ const App: React.FC = () => {
                   <button data-testid={TID.toolbarRefresh} data-panel={activePanel} onClick={() => activePanel === 'remote' ? loadRemoteFiles() : loadLocalFiles(currentLocalPath)} className="group px-3 py-1.5 bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500 rounded-lg text-sm flex items-center gap-1.5 transition-all hover:scale-105 hover:shadow-md" aria-label={t('common.refresh')}>
                     <RefreshCw size={16} className="group-hover:rotate-180 transition-transform duration-500" /> {t('common.refresh')}
                   </button>
+                  {isConnected && showRemotePanel && activeSessionId && (
+                    <button
+                      data-testid="toolbar-reconnect"
+                      onClick={() => { void switchSession(activeSessionId, new ConnectScope(), undefined, true); }}
+                      disabled={loading || remoteListLoading}
+                      className="group px-3 py-1.5 bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg text-sm flex items-center gap-1.5 transition-all hover:scale-105 hover:shadow-md"
+                      title={t('toolbar.reconnectTooltip')}
+                      aria-label={t('toolbar.reconnect')}
+                    >
+                      <PlugZap size={16} className="group-hover:scale-110 transition-transform" /> {t('toolbar.reconnect')}
+                    </button>
+                  )}
                   <button data-testid={TID.toolbarMkdir} data-panel={activePanel} onClick={() => createFolder(activePanel === 'remote')} className="group px-3 py-1.5 bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500 rounded-lg text-sm flex items-center gap-1.5 transition-all hover:scale-105 hover:shadow-md" aria-label={t('common.new')}>
                     <FolderPlus size={16} className="group-hover:scale-110 transition-transform" /> {t('common.new')}
                   </button>
@@ -26340,6 +26471,34 @@ const App: React.FC = () => {
                   currentPath={currentLocalPath}
                   onNavigate={changeLocalDirectory}
                   onRefresh={loadLocalFiles}
+                  savedLocalPath={(() => {
+                    if (!isConnected || !showRemotePanel || !activeSessionId) return undefined;
+                    const activeTab = sessions.find(s => s.id === activeSessionId);
+                    const savedId = activeTab?.savedServerId || activeTab?.connectionParams.savedServerId;
+                    if (!savedId) return undefined;
+                    const profile = endpointSelectorProfiles.find(p => p.id === savedId);
+                    return profile?.localInitialPath?.trim() || '';
+                  })()}
+                  onSaveLocalPath={(() => {
+                    if (!isConnected || !showRemotePanel || !activeSessionId) return undefined;
+                    const activeTab = sessions.find(s => s.id === activeSessionId);
+                    const savedId = activeTab?.savedServerId || activeTab?.connectionParams.savedServerId;
+                    if (!savedId) return undefined;
+                    return async () => {
+                      const pathToSave = currentLocalPathRef.current || currentLocalPath;
+                      if (!pathToSave) return;
+                      try {
+                        const updated = await mergeSavedServerProfile(savedId, (profile) => ({
+                          ...profile,
+                          localInitialPath: pathToSave,
+                        }));
+                        setEndpointSelectorProfiles(updated);
+                        notify.success(t('toast.localPathSaved'), pathToSave);
+                      } catch (error) {
+                        notify.error(t('common.error'), String(error));
+                      }
+                    };
+                  })()}
                   isPathCoherent={isLocalPathCoherent}
                   isSyncPathMismatch={isSyncPathMismatch}
                   isSyncNavigation={isSyncNavigation}

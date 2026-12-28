@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Ein früherer Verbindungsversuch konnte nicht gestoppt werden und läuft noch, daher wurde diese Verbindung nicht gestartet. Versuchen Sie es erneut, sobald er beendet ist.",
             "copyStopped": "Kopieren gestoppt",
             "stillConnectingBrowser": "AeroFTP wartet darauf, dass Sie die Anmeldung in Ihrem Browser abschließen. Warten Sie weiter oder brechen Sie die Verbindung ab (Sie können auch Esc drücken).",
-            "stillConnectingEmail": "{provider} wartet möglicherweise darauf, dass Sie diese Anmeldung per E-Mail bestätigen. Prüfen Sie Ihr Postfach, aktualisieren Sie es und bestätigen Sie die Nachricht, um fortzufahren."
+            "stillConnectingEmail": "{provider} wartet möglicherweise darauf, dass Sie diese Anmeldung per E-Mail bestätigen. Prüfen Sie Ihr Postfach, aktualisieren Sie es und bestätigen Sie die Nachricht, um fortzufahren.",
+            "localPathSaved": "Lokaler Pfad gespeichert"
         },
         "about": {
             "tagline": "Mehr als FTP. Ein komplettes Entwickler-Toolkit.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Download von {filename} fehlgeschlagen: {reason}",
             "upload_error_reason": "Upload von {filename} fehlgeschlagen: {reason}",
             "servercopy_start": "[Remote-Kopie] {source} wird nach {dest} kopiert",
-            "servercopy_progress": "[Remote-Kopie] {source} wird nach {dest} kopiert (Objekte: {done}/{total})"
+            "servercopy_progress": "[Remote-Kopie] {source} wird nach {dest} kopiert (Objekte: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Protokoll auswählen...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Keine Unterverzeichnisse",
             "browseChildren": "Unterordner durchsuchen",
             "ariaLabel": "Pfadnavigation",
-            "syncBoundaryTitle": "{path} (Synchronisierungsgrenze)"
+            "syncBoundaryTitle": "{path} (Synchronisierungsgrenze)",
+            "saveLocalPathEmpty": "Diesen Ordner als lokalen Pfad des Servers speichern",
+            "saveLocalPathSaved": "Gespeicherter lokaler Pfad: {path} (zum Aktualisieren klicken)"
         },
         "bridge": {
             "checking": "{app} wird geprüft…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay wurde wegen Inaktivität gesperrt. Öffnen Sie den Tresor erneut, um fortzufahren.",
             "aerovaultOverlaySource": "AeroVault-Overlay aktiv ({source})",
             "fileOperationsLabel": "Dateioperationen",
-            "overlayBadge": "OVERLAY"
+            "overlayBadge": "OVERLAY",
+            "reconnect": "Neu verbinden",
+            "reconnectTooltip": "Verbindung neu aufbauen, ohne den Tab zu schließen"
         },
         "security": {
             "totp": {

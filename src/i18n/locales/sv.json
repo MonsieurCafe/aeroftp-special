@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Ett tidigare anslutningsförsök kunde inte stoppas och pågår fortfarande, så den här anslutningen startades inte. Försök igen när det har avslutats.",
             "copyStopped": "Kopieringen stoppad",
             "stillConnectingBrowser": "AeroFTP väntar på att du slutför inloggningen i din webbläsare. Fortsätt vänta eller avbryt anslutningen (du kan också trycka på Esc).",
-            "stillConnectingEmail": "{provider} väntar kanske på att du godkänner den här inloggningen via e-post. Kontrollera din inkorg, uppdatera den och godkänn meddelandet för att fortsätta."
+            "stillConnectingEmail": "{provider} väntar kanske på att du godkänner den här inloggningen via e-post. Kontrollera din inkorg, uppdatera den och godkänn meddelandet för att fortsätta.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Mer än FTP. En komplett utvecklarverktygslåda.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Nedladdning av {filename} misslyckades: {reason}",
             "upload_error_reason": "Uppladdning av {filename} misslyckades: {reason}",
             "servercopy_start": "[Fjärrkopia] Kopierar {source} till {dest}",
-            "servercopy_progress": "[Fjärrkopia] Kopierar {source} till {dest} (objekt: {done}/{total})"
+            "servercopy_progress": "[Fjärrkopia] Kopierar {source} till {dest} (objekt: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Välj protokoll...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Inga underkataloger",
             "browseChildren": "Bläddra i underkataloger",
             "ariaLabel": "Sökvägsnavigering",
-            "syncBoundaryTitle": "{path} (synkroniseringsgräns)"
+            "syncBoundaryTitle": "{path} (synkroniseringsgräns)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Kontrollerar {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay låst på grund av inaktivitet. Öppna valvet igen för att fortsätta.",
             "aerovaultOverlaySource": "AeroVault-överlägg aktivt ({source})",
             "fileOperationsLabel": "Filåtgärder",
-            "overlayBadge": "ÖVERLÄGG"
+            "overlayBadge": "ÖVERLÄGG",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

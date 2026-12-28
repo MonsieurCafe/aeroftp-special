@@ -6,7 +6,7 @@ import { TID, type GuiPanelId } from '../utils/testIds';
 import * as React from 'react';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { HardDrive, ChevronRight, Pencil, Check, Folder, AlertTriangle, MoreHorizontal } from 'lucide-react';
+import { HardDrive, ChevronRight, Pencil, Check, Folder, AlertTriangle, MoreHorizontal, Save } from 'lucide-react';
 
 interface SubDirectory {
   name: string;
@@ -40,6 +40,10 @@ interface BreadcrumbBarProps {
    * Omitted by the remote pane, where those actions are local-only.
    */
   onSegmentContextMenu?: (e: React.MouseEvent, path: string) => void;
+  /** Currently saved "Local Path" on the connected server profile (empty string if unset, undefined if not applicable). */
+  savedLocalPath?: string;
+  /** Save the current local path into the connected server profile's "Local Path" setting. */
+  onSaveLocalPath?: () => void;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 
@@ -112,6 +116,8 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
   listSubdirectories,
   rootIcon,
   onSegmentContextMenu,
+  savedLocalPath,
+  onSaveLocalPath,
   t,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
@@ -599,6 +605,33 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
       >
         <Pencil size={12} />
       </button>
+
+      {/* Save local path to connected server profile button */}
+      {onSaveLocalPath && (
+        <button
+          type="button"
+          data-testid="breadcrumb-save-local-path"
+          data-saved={savedLocalPath ? 'true' : 'false'}
+          onClick={onSaveLocalPath}
+          className={`flex-shrink-0 p-1 rounded transition-colors ml-0.5 ${
+            savedLocalPath
+              ? 'text-blue-500 hover:text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:text-blue-300 dark:hover:bg-blue-900/30'
+              : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700/50'
+          }`}
+          title={
+            savedLocalPath
+              ? t('breadcrumb.saveLocalPathSaved', { path: savedLocalPath })
+              : t('breadcrumb.saveLocalPathEmpty')
+          }
+          aria-label={
+            savedLocalPath
+              ? t('breadcrumb.saveLocalPathSaved', { path: savedLocalPath })
+              : t('breadcrumb.saveLocalPathEmpty')
+          }
+        >
+          <Save size={12} />
+        </button>
+      )}
     </nav>
   );
 };

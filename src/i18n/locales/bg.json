@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Предишен опит за свързване не можа да бъде спрян и все още се изпълнява, затова това свързване не беше стартирано. Опитайте отново, когато приключи.",
             "copyStopped": "Копирането е спряно",
             "stillConnectingBrowser": "AeroFTP очаква да завършите влизането в браузъра си. Изчакайте още или отменете връзката (може да натиснете и Esc).",
-            "stillConnectingEmail": "{provider} може да очаква да одобрите това влизане по имейл. Проверете пощата си, обновете я и одобрете съобщението, за да продължите."
+            "stillConnectingEmail": "{provider} може да очаква да одобрите това влизане по имейл. Проверете пощата си, обновете я и одобрете съобщението, за да продължите.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Повече от FTP. Пълен набор инструменти за разработчици.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Локално] Изтеглянето на {filename} неуспешно: {reason}",
             "upload_error_reason": "[Отдалечено] Качването на {filename} неуспешно: {reason}",
             "servercopy_start": "[Отдалечено копиране] Копиране на {source} в {dest}",
-            "servercopy_progress": "[Отдалечено копиране] Копиране на {source} в {dest} (обекти: {done}/{total})"
+            "servercopy_progress": "[Отдалечено копиране] Копиране на {source} в {dest} (обекти: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Избери протокол...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Няма поддиректории",
             "browseChildren": "Преглед на подпапки",
             "ariaLabel": "Навигационен път",
-            "syncBoundaryTitle": "{path} (граница на синхронизация)"
+            "syncBoundaryTitle": "{path} (граница на синхронизация)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Проверка на {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay е заключен поради неактивност. Отворете отново трезора, за да продължите.",
             "aerovaultOverlaySource": "Слой AeroVault е активен ({source})",
             "fileOperationsLabel": "Файлови операции",
-            "overlayBadge": "СЛОЙ"
+            "overlayBadge": "СЛОЙ",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

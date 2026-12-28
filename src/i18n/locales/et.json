@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Varasemat ühendumiskatset ei õnnestunud peatada ja see on endiselt käimas, seega seda ühendust ei alustatud. Proovige uuesti, kui see on lõppenud.",
             "copyStopped": "Kopeerimine peatatud",
             "stillConnectingBrowser": "AeroFTP ootab teid, kuni lõpetate sisselogimise oma brauseris. Oodake edasi või tühistage ühendus (võite vajutada ka Esc).",
-            "stillConnectingEmail": "{provider} võib oodata, et kinnitate selle sisselogimise e-posti teel. Kontrollige oma postkasti, värskendage seda ja kinnitage sõnum, et jätkata."
+            "stillConnectingEmail": "{provider} võib oodata, et kinnitate selle sisselogimise e-posti teel. Kontrollige oma postkasti, värskendage seda ja kinnitage sõnum, et jätkata.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Rohkem kui FTP. Täielik arendustööriistade komplekt.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Faili {filename} allalaadimine ebaõnnestus: {reason}",
             "upload_error_reason": "Faili {filename} üleslaadimine ebaõnnestus: {reason}",
             "servercopy_start": "[Kaugkoopia] Kopeeritakse {source} asukohta {dest}",
-            "servercopy_progress": "[Kaugkoopia] Kopeeritakse {source} asukohta {dest} (objektid: {done}/{total})"
+            "servercopy_progress": "[Kaugkoopia] Kopeeritakse {source} asukohta {dest} (objektid: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Vali protokoll...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Alamkatalooge pole",
             "browseChildren": "Sirvi alamkaustu",
             "ariaLabel": "Asukohariba",
-            "syncBoundaryTitle": "{path} (sünkroonimise piir)"
+            "syncBoundaryTitle": "{path} (sünkroonimise piir)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} kontrollimine…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay on mitteaktiivsuse tõttu lukustatud. Jätkamiseks ava varahoidla uuesti.",
             "aerovaultOverlaySource": "AeroVaulti ülekate aktiivne ({source})",
             "fileOperationsLabel": "Failitoimingud",
-            "overlayBadge": "ÜLEKATE"
+            "overlayBadge": "ÜLEKATE",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

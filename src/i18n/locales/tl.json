@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Hindi naihinto ang naunang pagtatangkang kumonekta at tumatakbo pa rin ito, kaya hindi sinimulan ang koneksyong ito. Subukang muli kapag natapos na ito.",
             "copyStopped": "Itinigil ang pagkopya",
             "stillConnectingBrowser": "Hinihintay ng AeroFTP na tapusin mo ang pag-sign in sa iyong browser. Magpatuloy sa paghihintay, o kanselahin ang koneksyon (maaari mo ring pindutin ang Esc).",
-            "stillConnectingEmail": "Maaaring hinihintay ng {provider} na aprubahan mo ang pag-sign in na ito sa pamamagitan ng email. Suriin ang iyong inbox, i-refresh ito, at aprubahan ang mensahe upang magpatuloy."
+            "stillConnectingEmail": "Maaaring hinihintay ng {provider} na aprubahan mo ang pag-sign in na ito sa pamamagitan ng email. Suriin ang iyong inbox, i-refresh ito, at aprubahan ang mensahe upang magpatuloy.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "Higit pa sa FTP. Isang kumpletong developer toolkit.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "Hindi na-download ang {filename}: {reason}",
             "upload_error_reason": "Hindi na-upload ang {filename}: {reason}",
             "servercopy_start": "[Remote na kopya] Kinokopya ang {source} papunta sa {dest}",
-            "servercopy_progress": "[Remote na kopya] Kinokopya ang {source} papunta sa {dest} (mga object: {done}/{total})"
+            "servercopy_progress": "[Remote na kopya] Kinokopya ang {source} papunta sa {dest} (mga object: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Pumili ng protocol...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Walang mga subdirectory",
             "browseChildren": "Mag-browse ng mga subdirectory",
             "ariaLabel": "Landas ng nabigasyon",
-            "syncBoundaryTitle": "{path} (hangganan ng pag-sync)"
+            "syncBoundaryTitle": "{path} (hangganan ng pag-sync)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "Sinusuri ang {app}…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "Naka-lock ang AeroVault Overlay dahil sa kawalan ng aktibidad. Buksan muli ang vault upang magpatuloy.",
             "aerovaultOverlaySource": "Aktibo ang overlay ng AeroVault ({source})",
             "fileOperationsLabel": "Mga operasyon sa file",
-            "overlayBadge": "OVERLAY"
+            "overlayBadge": "OVERLAY",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

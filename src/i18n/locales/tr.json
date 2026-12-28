@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "Önceki bir bağlantı denemesi durdurulamadı ve hâlâ çalışıyor, bu nedenle bu bağlantı başlatılmadı. Sona erdiğinde tekrar deneyin.",
             "copyStopped": "Kopyalama durduruldu",
             "stillConnectingBrowser": "AeroFTP, tarayıcınızda girişi tamamlamanızı bekliyor. Beklemeye devam edin veya bağlantıyı iptal edin (Esc tuşuna da basabilirsiniz).",
-            "stillConnectingEmail": "{provider} bu girişi e-postayla onaylamanızı bekliyor olabilir. Gelen kutunuzu kontrol edin, kutuyu yenileyin ve devam etmek için mesajı onaylayın."
+            "stillConnectingEmail": "{provider} bu girişi e-postayla onaylamanızı bekliyor olabilir. Gelen kutunuzu kontrol edin, kutuyu yenileyin ve devam etmek için mesajı onaylayın.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "FTP'den fazlası. Tam bir geliştirici araç seti.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "{filename} indirilemedi: {reason}",
             "upload_error_reason": "{filename} yüklenemedi: {reason}",
             "servercopy_start": "[Uzak kopya] {source}, {dest} konumuna kopyalanıyor",
-            "servercopy_progress": "[Uzak kopya] {source}, {dest} konumuna kopyalanıyor (nesneler: {done}/{total})"
+            "servercopy_progress": "[Uzak kopya] {source}, {dest} konumuna kopyalanıyor (nesneler: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "Protokol seç...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "Alt dizin yok",
             "browseChildren": "Alt klasörlere göz at",
             "ariaLabel": "İçerik haritası",
-            "syncBoundaryTitle": "{path} (eşitleme sınırı)"
+            "syncBoundaryTitle": "{path} (eşitleme sınırı)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} denetleniyor…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault Overlay hareketsizlik nedeniyle kilitlendi. Devam etmek için kasayı yeniden açın.",
             "aerovaultOverlaySource": "AeroVault katmanı etkin ({source})",
             "fileOperationsLabel": "Dosya işlemleri",
-            "overlayBadge": "KATMAN"
+            "overlayBadge": "KATMAN",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

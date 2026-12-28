@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "წინა დაკავშირების მცდელობის შეჩერება ვერ მოხერხდა და ის ჯერ კიდევ მიმდინარეობს, ამიტომ ეს კავშირი არ დაიწყო. სცადეთ ხელახლა, როცა ის დასრულდება.",
             "copyStopped": "კოპირება შეჩერდა",
             "stillConnectingBrowser": "AeroFTP ელოდება, რომ დაასრულოთ შესვლა თქვენს ბრაუზერში. განაგრძეთ ლოდინი ან გააუქმეთ კავშირი (შეგიძლიათ დააჭიროთ Esc-საც).",
-            "stillConnectingEmail": "შესაძლოა, {provider} ელოდება, რომ ელფოსტით დაამტკიცოთ ეს შესვლა. შეამოწმეთ თქვენი შემოსული ფოსტა, განაახლეთ ის და დაამტკიცეთ შეტყობინება გასაგრძელებლად."
+            "stillConnectingEmail": "შესაძლოა, {provider} ელოდება, რომ ელფოსტით დაამტკიცოთ ეს შესვლა. შეამოწმეთ თქვენი შემოსული ფოსტა, განაახლეთ ის და დაამტკიცეთ შეტყობინება გასაგრძელებლად.",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "მეტი ვიდრე FTP. სრული დეველოპერის ინსტრუმენტარიუმი.",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[ლოკალური] {filename}-ის ჩამოტვირთვა ვერ მოხერხდა: {reason}",
             "upload_error_reason": "[დისტანციური] {filename}-ის ატვირთვა ვერ მოხერხდა: {reason}",
             "servercopy_start": "[დისტანციური კოპირება] კოპირდება {source} {dest}-ში",
-            "servercopy_progress": "[დისტანციური კოპირება] კოპირდება {source} {dest}-ში (ობიექტები: {done}/{total})"
+            "servercopy_progress": "[დისტანციური კოპირება] კოპირდება {source} {dest}-ში (ობიექტები: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "აირჩიეთ პროტოკოლი...",
@@ -4036,7 +4038,9 @@
             "noSubdirectories": "ქვესაქაღალდეები არ არის",
             "browseChildren": "ქვედირექტორიების დათვალიერება",
             "ariaLabel": "ნავიგაციის ბილიკი",
-            "syncBoundaryTitle": "{path} (სინქრონიზაციის საზღვარი)"
+            "syncBoundaryTitle": "{path} (სინქრონიზაციის საზღვარი)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app}-ის შემოწმება…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "AeroVault გადაფარვა დაბლოკილია უმოქმედობის გამო. გასაგრძელებლად ხელახლა გახსენით სეიფი.",
             "aerovaultOverlaySource": "AeroVault ფენა აქტიურია ({source})",
             "fileOperationsLabel": "ფაილური ოპერაციები",
-            "overlayBadge": "ფენა"
+            "overlayBadge": "ფენა",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {

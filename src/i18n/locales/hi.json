@@ -1702,7 +1702,8 @@
             "connectEarlierNotStopped": "पिछला कनेक्शन प्रयास रोका नहीं जा सका और अभी भी चल रहा है, इसलिए यह कनेक्शन शुरू नहीं किया गया। उसके समाप्त होने पर दोबारा प्रयास करें।",
             "copyStopped": "कॉपी रोकी गई",
             "stillConnectingBrowser": "AeroFTP आपके द्वारा अपने ब्राउज़र में साइन इन पूरा करने की प्रतीक्षा कर रहा है। प्रतीक्षा करते रहें, या कनेक्शन रद्द करें (आप Esc भी दबा सकते हैं)।",
-            "stillConnectingEmail": "{provider} इस साइन इन को ईमेल से स्वीकृत करने के लिए आपकी प्रतीक्षा कर रहा हो सकता है। अपना इनबॉक्स जांचें, उसे रिफ्रेश करें और आगे बढ़ने के लिए संदेश को स्वीकृत करें।"
+            "stillConnectingEmail": "{provider} इस साइन इन को ईमेल से स्वीकृत करने के लिए आपकी प्रतीक्षा कर रहा हो सकता है। अपना इनबॉक्स जांचें, उसे रिफ्रेश करें और आगे बढ़ने के लिए संदेश को स्वीकृत करें।",
+            "localPathSaved": "Local path saved"
         },
         "about": {
             "tagline": "FTP से अधिक। एक पूर्ण डेवलपर टूलकिट।",
@@ -2017,7 +2018,8 @@
             "download_error_reason": "[Local] {filename} का डाउनलोड विफल रहा: {reason}",
             "upload_error_reason": "[Remote] {filename} का अपलोड विफल रहा: {reason}",
             "servercopy_start": "[दूरस्थ कॉपी] {source} को {dest} में कॉपी किया जा रहा है",
-            "servercopy_progress": "[दूरस्थ कॉपी] {source} को {dest} में कॉपी किया जा रहा है (ऑब्जेक्ट: {done}/{total})"
+            "servercopy_progress": "[दूरस्थ कॉपी] {source} को {dest} में कॉपी किया जा रहा है (ऑब्जेक्ट: {done}/{total})",
+            "port_knocking": "KNOCKING PORT : {ports}"
         },
         "protocol": {
             "selectProtocol": "प्रोटोकॉल चुनें...",
@@ -4036,7 +4038,9 @@
             "loading": "लोड हो रहा है...",
             "browseChildren": "उप-निर्देशिकाएँ ब्राउज़ करें",
             "ariaLabel": "नेविगेशन पथ",
-            "syncBoundaryTitle": "{path} (सिंक सीमा)"
+            "syncBoundaryTitle": "{path} (सिंक सीमा)",
+            "saveLocalPathEmpty": "Save this folder as the server's Local Path",
+            "saveLocalPathSaved": "Saved Local Path: {path} (click to update)"
         },
         "bridge": {
             "checking": "{app} की जाँच की जा रही है…",
@@ -4809,7 +4813,9 @@
             "aerovaultOverlayExpired": "निष्क्रियता के कारण AeroVault Overlay लॉक हो गया है। जारी रखने के लिए वॉल्ट को फिर से खोलें।",
             "aerovaultOverlaySource": "AeroVault ओवरले सक्रिय ({source})",
             "fileOperationsLabel": "फ़ाइल संचालन",
-            "overlayBadge": "ओवरले"
+            "overlayBadge": "ओवरले",
+            "reconnect": "Reconnect",
+            "reconnectTooltip": "Force reconnect without closing the tab"
         },
         "security": {
             "totp": {
