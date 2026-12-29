@@ -53,13 +53,27 @@ jobs:
         run: |
           set -euo pipefail
           NOTES=$(cat <<EOF
-          Binaires compilés depuis le run Actions #${RUN_ID} (Windows, macOS & Linux).
+          Basé sur **AeroFTP v4.3.0** officiel, avec les améliorations **AeroFTP Special** (Windows, macOS & Linux).
 
           ### Nouveautés de ce fork
-          - Détection automatique des URLs FTP / FTPS / FTPES / SFTP / SCP dans le champ Serveur (hôte, port, login, mot de passe, protocole et fragments \`#port:tcp#port:udp\`)
-          - Connexion FTP normale sans chiffrement par défaut
-          - Support du **Port Knocking** (TCP / UDP) pour FTP, FTPS, SFTP et SCP
-          - 5 icônes **Kocka** (Bleu, Magenta, Orange, Rouge, Vert) intégrées par défaut
+          - **Détection automatique d'URLs** dans le champ Serveur (\`ftp://\`, \`ftps://\`, \`ftpes://\`, \`sftp://\`, \`scp://\` : hôte, port, login, mot de passe, protocole et fragments \`#port:tcp#port:udp\`)
+          - **FTP / FTPS** :
+            - Connexion FTP normale sans chiffrement par défaut
+            - Option « Accepter les certificats invalides ou auto-signés » cochée automatiquement lors du choix FTP avec TLS
+            - Barre d'état : **cadenas fermé** pour toutes les connexions chiffrées et icône d'alerte **\`!\`** uniquement pour les connexions en clair
+          - **Port Knocking (TCP / UDP)** pour FTP, FTPS, SFTP et SCP :
+            - Exécuté à la connexion, sur les connexions parallèles de transfert **et** lors des reconnexions automatiques après coupure en veille (idle)
+            - Affiché dans le Journal d'activité (\`KNOCKING PORT : ...\`) avant la connexion
+          - **Bouton « Reconnecter »** à côté d'« Actualiser » : force une déconnexion/reconnexion propre sans fermer l'onglet en renvoyant le Port Knocking
+          - **Gestion des conflits & File d'attente** :
+            - Prise en charge complète des conflits de dossiers en file d'attente (même lorsque le démarrage automatique des transferts est désactivé) avec application des stratégies de fusion
+            - Case à cocher **« Faire la même chose pour les autres dossiers »** dans la modale de conflit de dossiers
+            - Boutons **« Toujours écraser »** et **« Toujours ignorer »** dans la modale de conflit de fichiers
+            - Menu déroulant de **politique de conflit de session** dans la file d'attente (*Par défaut*, *Toujours demander*, *Toujours ignorer*, *Toujours écraser*, *Toujours fusionner et ignorer les fichiers identiques*, *Toujours fusionner et écraser si plus récent*), réinitialisé à chaque session sans modifier les paramètres
+          - **Chemin local intelligent** :
+            - Mémoire persistante du dernier dossier local visité par serveur (restauré automatiquement à la reconnexion si « Local Chemin » n'est pas défini, avec repli silencieux sur le dossier courant s'il n'existe plus)
+            - Bouton icône **Sauvegarder** dans la barre de chemin local (à droite du crayon) pour enregistrer directement le dossier courant dans « Local Chemin » du profil serveur (gris si vide, bleu si enregistré)
+          - **5 icônes Kocka** (Bleu, Magenta, Orange, Rouge, Vert) intégrées par défaut
 
           ### Téléchargements
           - **Windows** : ZIP portable (\`AeroFTP-*-portable-windows-x64.zip\`), installateur \`.exe\` ou \`.msi\`
