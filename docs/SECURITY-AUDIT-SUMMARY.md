@@ -5,7 +5,7 @@
 
 This document summarizes historical security and quality audits at their stated
 release revisions. It is not a fresh audit or a complete security status for
-v4.2.9. Use the [public evidence index](security-evidence/README.md) for later
+v4.3.0. Use the [public evidence index](security-evidence/README.md) for later
 release packs and dependency evaluations, and [SECURITY.md](../SECURITY.md) for
 the current architecture and reporting policy. Historical counts, planned fixes
 and grades below remain attached to their original scope.
@@ -701,6 +701,7 @@ All cryptographic algorithms are published, peer-reviewed standards implemented 
 | v2.0.0 | 7 Feb 2026 | Multi-phase review | Pass |
 | v1.9.0 | Feb 2026 | Dual audit | B+ |
 
+> [!NOTE]
 > The v4.0.x rounds above run Claude Opus 4.8 with multiple parallel sub-agents alongside GPT-5.5 Codex, both at Extra High / Max reasoning, using dual-blind review with an adversarial counter-audit pass. The v3.0–v4.0.6 release-line audits (several run on the L1 station) are still being consolidated into this table and will be backfilled as records are reconciled.
 
 Evidence packs: `docs/security-evidence/`

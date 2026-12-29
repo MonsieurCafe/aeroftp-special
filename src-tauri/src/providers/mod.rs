@@ -3681,6 +3681,13 @@ pub trait StorageProvider: Send + Sync {
         None
     }
 
+    /// The container this connection opened, for a provider that chooses it at
+    /// each connect from what the account lists. `None` when the profile alone
+    /// says what is opened.
+    fn opened_container(&self) -> Option<String> {
+        None
+    }
+
     /// Stable identity for the process-global transfer governor. Prefer the
     /// case-sensitive authenticated namespace, then fall back to the account
     /// display label. Implementations with richer authority data may override
@@ -3714,6 +3721,16 @@ pub trait StorageProvider: Send + Sync {
     /// internal walks and protected operations keep using `list`.
     async fn list_for_display(&mut self, path: &str) -> Result<Vec<RemoteEntry>, ProviderError> {
         self.list(path).await
+    }
+
+    /// [`Self::list`] for a scan that can delete what the listing does not
+    /// name. The flag is true when the provider left out rows it could not
+    /// read: such a scan is incomplete. A wrapper forwards it.
+    async fn list_with_gaps(
+        &mut self,
+        path: &str,
+    ) -> Result<(Vec<RemoteEntry>, bool), ProviderError> {
+        Ok((self.list(path).await?, false))
     }
 
     /// Get current working directory
@@ -3829,6 +3846,18 @@ pub trait StorageProvider: Send + Sync {
         size_hint: Option<u64>,
         on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
     ) -> Result<(), ProviderError> {
+        self.download_checked_preflight(remote_path, local_path, size_hint, on_progress)
+            .await
+    }
+
+    /// The standard first attempt, also used by S3 when ranges are possible.
+    async fn download_checked_preflight(
+        &mut self,
+        remote_path: &str,
+        local_path: &str,
+        size_hint: Option<u64>,
+        on_progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    ) -> Result<(), ProviderError> {
         seen_local::ensure_not_refused(local_path)?;
         let Some(expected) = self.content_digest(remote_path, size_hint).await else {
             log::debug!("[content-check] {local_path}: no usable hash, size alone decides");
@@ -3845,6 +3874,22 @@ pub trait StorageProvider: Send + Sync {
         if !check.differs() {
             return result;
         }
+        self.retry_changed_download(remote_path, local_path, size_hint, rest, expected, result)
+            .await
+    }
+
+    /// Only a digest mismatch reaches here. Keep the replacement policy identical
+    /// whether the first digest came from a preflight or the response itself.
+    async fn retry_changed_download(
+        &mut self,
+        remote_path: &str,
+        local_path: &str,
+        size_hint: Option<u64>,
+        rest: Option<Box<dyn Fn(u64, u64) + Send>>,
+        expected: content_check::ContentDigest,
+        result: Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        seen_local::ensure_not_refused(local_path)?;
         let fresh = match self.content_digest(remote_path, size_hint).await {
             Some(fresh) if fresh != expected => fresh,
             _ => return result,

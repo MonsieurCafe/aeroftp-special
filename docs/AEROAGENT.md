@@ -1,13 +1,13 @@
 # AeroAgent - AI Assistant Documentation
 
-> _Last updated: 2026-10-26_
+_Last updated: 2026-12-28_
 
 **Status**: Public architecture overview
 **Tool catalog**: Built-in tool suite + extensible via plugins
 
 For the code-grounded status of the MCP client, scoped workers, GUI control and
 the remaining 2.0 proposals, see the [AeroAgent roadmap](AEROAGENT-ROADMAP.md).
-This overview targets AeroFTP v4.2.9; AeroAgent has its own product version (1.7).
+This overview targets AeroFTP v4.3.0; AeroAgent has its own product version (1.7).
 
 ---
 
@@ -266,7 +266,7 @@ AeroAgent supports runtime plugins for custom tool extensions:
 ### Plugin Management
 
 Available in AI Settings > Plugins tab:
-- Browse and install from registry
+- Browse and install from the remote registry (temporarily disabled until signed client-side registry verification ships)
 - View installed plugins with update status
 - Enable/disable individual plugins
 - Plugin tools appear in AeroAgent with their own danger levels

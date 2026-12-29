@@ -1,6 +1,6 @@
 # Universal Credential Vault - Technical Documentation
 
-> AeroFTP v4.2.9 - reviewed 17 December 2026
+AeroFTP v4.3.0 - reviewed 28 December 2026
 
 ---
 
@@ -175,6 +175,7 @@ The credential database is a JSON object encrypted per-entry with AES-256-GCM:
 | WebDAV password | `server_{id}` | Same as server |
 | S3 secret key | `server_{id}` | Same as server |
 
+> [!NOTE]
 > **v1.9.0 expansion**: `profile_*`, `ai_settings_*`, and `config_*` entries are new in v1.9.0 and correspond to data previously stored in browser localStorage.
 
 ---
@@ -334,7 +335,7 @@ Activity updated on:
 | Primitive | Library | Usage |
 |-----------|---------|-------|
 | AES-256-GCM | `aes-gcm 0.10` | vault.db per-entry encryption, vault.key passphrase encryption (master mode) |
-| Argon2id | `argon2 0.5` | Master password → KEK derivation |
+| Argon2id | `argon2 0.6` | Master password → KEK derivation |
 | HKDF-SHA256 | `hkdf 0.12` + `sha2 0.10` | Passphrase → vault key derivation |
 | CSPRNG | `rand 0.8` | Passphrase generation, nonce generation, salt generation |
 | OS keyring | `keyring 3` | Default-mode passphrase storage in gnome-keyring / Windows Credential Manager / macOS Keychain |
@@ -390,7 +391,7 @@ await secureStorage.removeItem('profile_srv_abc');
 | Connection profiles | `profile_` | Yes | Host, port, username, protocol config |
 | AI API keys | `ai_apikey_` | Yes | OpenAI, Anthropic, Gemini keys |
 | AI settings | `ai_settings_` | Yes | Model, provider, temperature |
-| OAuth tokens | `oauth_` | Yes | Access/refresh tokens for 5 OAuth providers |
+| OAuth tokens | `oauth_` | Yes | Access/refresh tokens for OAuth providers |
 | Config entries | `config_` | Yes | Theme, locale, UI preferences |
 
 ---
@@ -471,7 +472,7 @@ Import flow:
 |-----------|-------|
 | KDF | Argon2id |
 | Memory | 128 MiB (131072 KiB) |
-| Iterations | 3 |
+| Iterations | 4 |
 | Parallelism | 4 |
 | Salt | 32 random bytes |
 | Encryption | AES-256-GCM (12-byte nonce) |
