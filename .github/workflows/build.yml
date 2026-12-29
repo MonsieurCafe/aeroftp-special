@@ -569,12 +569,19 @@ jobs:
           set -euo pipefail
           baseline_dir="${RUNNER_TEMP}/aeroftp-dmg-baseline"
           mkdir -p "$baseline_dir"
-          baseline_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)
-          if [[ -z "$baseline_tag" || "$baseline_tag" == "null" ]]; then
-            echo "No published release yet in $GITHUB_REPOSITORY; skipping baseline DMG comparison."
+          # The newest published release that has a DMG for this architecture:
+          # a release can go out without its Mac packages (v4.3.0 did).
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$baseline_dir/releases.json" 2>/dev/null || echo '[]' > "$baseline_dir/releases.json"
+          baseline_tag=$(jq -rs --arg suffix "_${PACKAGE_ARCH}.dmg" --arg current "${GITHUB_REF_NAME:-}" '
+            [.[][] | select((.draft or .prerelease) | not)
+                 | select(.tag_name != $current)
+                 | select(any(.assets[]; .name | endswith($suffix)))
+                 | .tag_name][0] // empty' "$baseline_dir/releases.json")
+          if [[ -z "$baseline_tag" ]]; then
+            echo "No published release yet with a ${PACKAGE_ARCH} DMG in $GITHUB_REPOSITORY; skipping baseline DMG comparison."
             exit 0
           fi
-          echo "Comparing against latest published release: $baseline_tag"
+          echo "Comparing against the latest published release with a DMG: $baseline_tag"
           gh release download "$baseline_tag" --repo "$GITHUB_REPOSITORY" \
             --pattern "*_${PACKAGE_ARCH}.dmg" --dir "$baseline_dir"
           expected_arch=arm64
@@ -971,7 +978,7 @@ jobs:
       # Every shipped Windows bin must embed windows/app.manifest: tauri-build
       # links one resource file into all bins, and the Store certification kit
       # (WACK test 92) flags an executable without a DPI awareness declaration.
-      # aeroftp-dispatch.exe is the source of aftp.exe in the MSIX.
+      # aeroftp-dispatch.exe is the source of aftp.exe in the NSIS installer.
       - name: Check embedded manifest of the Windows executables
         if: matrix.target == 'windows'
         shell: pwsh
