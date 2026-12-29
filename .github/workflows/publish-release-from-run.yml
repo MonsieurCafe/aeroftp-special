@@ -52,8 +52,9 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
+          APP_VERSION=$(node -p "require('./package.json').version" 2>/dev/null || echo "4.3.1")
           NOTES=$(cat <<EOF
-          Basé sur **AeroFTP v4.3.0** officiel, avec les améliorations **AeroFTP Special** (Windows, macOS & Linux).
+          Basé sur **AeroFTP v${APP_VERSION}** officiel, avec toutes les améliorations **AeroFTP Special** (Windows, macOS Apple Silicon & Intel, Linux).
 
           ### Nouveautés de ce fork
           - **Détection automatique d'URLs** dans le champ Serveur (\`ftp://\`, \`ftps://\`, \`ftpes://\`, \`sftp://\`, \`scp://\` : hôte, port, login, mot de passe, protocole et fragments \`#port:tcp#port:udp\`)
@@ -76,9 +77,9 @@ jobs:
           - **5 icônes Kocka** (Bleu, Magenta, Orange, Rouge, Vert) intégrées par défaut
 
           ### Téléchargements
-          - **Windows** : ZIP portable (\`AeroFTP-*-portable-windows-x64.zip\`), installateur \`.exe\` ou \`.msi\`
-          - **macOS** : \`.dmg\` Apple Silicon (\`aarch64\`) ou Intel (\`x64\`) — *au premier lancement si Gatekeeper bloque : \`xattr -rd com.apple.quarantine /Applications/AeroFTP.app\`*
-          - **Linux** : \`.deb\`, \`.rpm\` ou \`.AppImage\`
+          - **Windows (x64)** : ZIP portable (\`AeroFTP-${APP_VERSION}-portable-windows-x64.zip\`), installateur \`.exe\` ou \`.msi\`
+          - **macOS** : \`.dmg\` Apple Silicon (\`AeroFTP_${APP_VERSION}_aarch64.dmg\`) ou Intel (\`AeroFTP_${APP_VERSION}_x64.dmg\`) — *au premier lancement si Gatekeeper bloque : \`xattr -rd com.apple.quarantine /Applications/AeroFTP.app\`*
+          - **Linux (x64)** : \`.deb\`, \`.rpm\` ou \`.AppImage\`
           EOF
           )
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
